@@ -141,19 +141,32 @@ impl Vault {
         schema_version: u32,
         plaintext: &[u8],
     ) -> Result<Sealed, VaultError> {
-        let key = less_safe(&self.current)?;
         let rng = rand::SystemRandom::new();
-        let mut nonce_bytes = [0_u8; NONCE_LEN];
-        rng.fill(&mut nonce_bytes)
+        let mut nonce = [0_u8; NONCE_LEN];
+        rng.fill(&mut nonce)
             .map_err(|_| VaultError::OperationFailed)?;
+        self.seal_with_nonce(nonce, aad(cred_id, conn_id, schema_version), plaintext)
+    }
+
+    /// Seals under the current key with an explicit nonce and AAD block.
+    ///
+    /// Only [`Vault::seal`] calls this outside tests, with a fresh random
+    /// nonce; tests pin the nonce to check published GCM vectors through
+    /// the same key-handling path.
+    fn seal_with_nonce(
+        &self,
+        nonce_bytes: [u8; NONCE_LEN],
+        aad: Vec<u8>,
+        plaintext: &[u8],
+    ) -> Result<Sealed, VaultError> {
+        let key = less_safe(&self.current)?;
         let nonce = aead::Nonce::assume_unique_for_key(nonce_bytes);
-        let mut in_out = Zeroizing::new(plaintext.to_vec());
-        key.seal_in_place_append_tag(
-            nonce,
-            aead::Aad::from(aad(cred_id, conn_id, schema_version)),
-            &mut *in_out,
-        )
-        .map_err(|_| VaultError::OperationFailed)?;
+        // Room for the tag up front: appending it must not reallocate and
+        // leave a copy of the plaintext behind un-zeroized.
+        let mut in_out = Zeroizing::new(Vec::with_capacity(plaintext.len() + aead::MAX_TAG_LEN));
+        in_out.extend_from_slice(plaintext);
+        key.seal_in_place_append_tag(nonce, aead::Aad::from(aad), &mut *in_out)
+            .map_err(|_| VaultError::OperationFailed)?;
         Ok(Sealed {
             key_id: self.current.id,
             nonce: nonce_bytes,
@@ -177,6 +190,16 @@ impl Vault {
         conn_id: &[u8],
         schema_version: u32,
     ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        self.open_with_aad(sealed, aad(cred_id, conn_id, schema_version))
+    }
+
+    /// Opens an envelope against an explicit AAD block (see
+    /// [`Vault::seal_with_nonce`]).
+    fn open_with_aad(
+        &self,
+        sealed: &Sealed,
+        aad: Vec<u8>,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
         let entry = if sealed.key_id == self.current.id {
             &self.current
         } else {
@@ -189,11 +212,7 @@ impl Vault {
         let nonce = aead::Nonce::assume_unique_for_key(sealed.nonce);
         let mut in_out = Zeroizing::new(sealed.ciphertext.clone());
         let opened = key
-            .open_in_place(
-                nonce,
-                aead::Aad::from(aad(cred_id, conn_id, schema_version)),
-                &mut in_out,
-            )
+            .open_in_place(nonce, aead::Aad::from(aad), &mut in_out)
             .map_err(|_| VaultError::OperationFailed)?;
         let len = opened.len();
         in_out.truncate(len);
@@ -269,20 +288,158 @@ mod tests {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("valid hex"))
+            .collect()
+    }
+
+    /// Official AES-256-GCM vectors (McGrew & Viega, "The Galois/Counter
+    /// Mode of Operation", Appendix B, test cases 15 and 16: the
+    /// vectors NIST SP 800-38D points to, also used by CAVP). They run
+    /// through `Vault`'s own seal and open paths with a pinned nonce.
+    const GCM_KEY: &str = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308";
+    const GCM_IV: &str = "cafebabefacedbaddecaf888";
+    const GCM_PLAINTEXT_60: &str = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39";
+    const GCM_AAD_20: &str = "feedfacedeadbeeffeedfacedeadbeefabaddad2";
+    const GCM_CIPHERTEXT_60: &str = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662";
+    const GCM_TAG_WITH_AAD: &str = "76fc6ece0f4e1768cddf8853bb2d551b";
+
+    fn gcm_vault() -> Vault {
+        let key = MasterKey::from_base64(&STANDARD.encode(unhex(GCM_KEY))).expect("32-byte key");
+        Vault::new(&key, 1)
+    }
+
+    fn gcm_iv() -> [u8; NONCE_LEN] {
+        unhex(GCM_IV).try_into().expect("96-bit IV")
+    }
+
+    #[test]
+    fn matches_the_official_gcm_vector_with_aad() {
+        // Test case 16: 60-byte plaintext and 20-byte AAD.
+        let vault = gcm_vault();
+        let sealed = vault
+            .seal_with_nonce(gcm_iv(), unhex(GCM_AAD_20), &unhex(GCM_PLAINTEXT_60))
+            .expect("seal works");
+        assert_eq!(
+            hex(&sealed.ciphertext),
+            format!("{GCM_CIPHERTEXT_60}{GCM_TAG_WITH_AAD}")
+        );
+        let opened = vault
+            .open_with_aad(&sealed, unhex(GCM_AAD_20))
+            .expect("official vector opens");
+        assert_eq!(opened.as_slice(), unhex(GCM_PLAINTEXT_60).as_slice());
+        // One flipped AAD byte breaks authentication.
+        let mut wrong_aad = unhex(GCM_AAD_20);
+        wrong_aad[0] ^= 1;
+        assert_eq!(
+            vault.open_with_aad(&sealed, wrong_aad),
+            Err(VaultError::OperationFailed)
+        );
+    }
+
+    #[test]
+    fn matches_the_official_gcm_vector_without_aad() {
+        // Test case 15: 64-byte plaintext, no AAD.
+        let plaintext_64 = unhex(
+            "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255",
+        );
+        let vault = gcm_vault();
+        let sealed = vault
+            .seal_with_nonce(gcm_iv(), Vec::new(), &plaintext_64)
+            .expect("seal works");
+        assert_eq!(
+            hex(&sealed.ciphertext),
+            "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015adb094dac5d93471bdec1a502270e3cc6c"
+        );
+        assert_eq!(
+            vault
+                .open_with_aad(&sealed, Vec::new())
+                .expect("official vector opens")
+                .as_slice(),
+            plaintext_64.as_slice()
+        );
+    }
+
     #[test]
     fn matches_nist_sp_800_38d_empty_vector() {
-        // NIST SP 800-38D, section F.5 (GCM test cases), 256-bit case with
-        // empty plaintext and empty AAD: key and IV all zero, so the output
-        // is the authentication tag alone. Cross-checked against OpenSSL
-        // (`node:crypto` AES-256-GCM), which agrees with `ring` here.
-        let key = aead::LessSafeKey::new(
-            aead::UnboundKey::new(&aead::AES_256_GCM, &[0_u8; 32]).expect("zero key is valid"),
+        // Empty plaintext and AAD, zero key and IV (McGrew-Viega test case
+        // 13): the output is the tag alone.
+        let vault = Vault::new(
+            &MasterKey::from_base64(&STANDARD.encode([0_u8; 32])).expect("zero key is valid"),
+            1,
         );
-        let nonce = aead::Nonce::assume_unique_for_key([0_u8; NONCE_LEN]);
-        let mut in_out = Vec::new();
-        key.seal_in_place_append_tag(nonce, aead::Aad::empty(), &mut in_out)
+        let sealed = vault
+            .seal_with_nonce([0_u8; NONCE_LEN], Vec::new(), b"")
             .expect("sealing empty input works");
-        assert_eq!(hex(&in_out), "530f8afbc74536b9a963b4f1c4cb738b");
+        assert_eq!(hex(&sealed.ciphertext), "530f8afbc74536b9a963b4f1c4cb738b");
+    }
+
+    #[test]
+    fn aad_concatenation_is_unambiguous() {
+        let vault = Vault::new(&master(50), 1);
+        let sealed = vault
+            .seal(b"ab", b"c", 1, b"fake secret")
+            .expect("seal works");
+        assert_eq!(
+            vault.unseal(&sealed, b"a", b"bc", 1),
+            Err(VaultError::OperationFailed)
+        );
+        assert_eq!(
+            vault.unseal(&sealed, b"abc", b"", 1),
+            Err(VaultError::OperationFailed)
+        );
+        assert!(vault.unseal(&sealed, b"ab", b"c", 1).is_ok());
+    }
+
+    #[test]
+    fn truncated_ciphertext_fails_without_panicking() {
+        let vault = Vault::new(&master(60), 1);
+        let sealed = vault
+            .seal(b"cred", b"conn", 1, b"fake secret")
+            .expect("seal works");
+        for len in [
+            0,
+            1,
+            aead::MAX_TAG_LEN - 1,
+            aead::MAX_TAG_LEN,
+            sealed.ciphertext.len() - 1,
+        ] {
+            let mut cut = sealed.clone();
+            cut.ciphertext.truncate(len);
+            assert_eq!(
+                vault.unseal(&cut, b"cred", b"conn", 1),
+                Err(VaultError::OperationFailed),
+                "len={len}"
+            );
+        }
+    }
+
+    #[test]
+    fn key_id_tampering_is_rejected() {
+        let vault = Vault::new(&master(70), 1);
+        let mut sealed = vault
+            .seal(b"cred", b"conn", 1, b"fake secret")
+            .expect("seal works");
+        sealed.key_id = 2;
+        assert_eq!(
+            vault.unseal(&sealed, b"cred", b"conn", 1),
+            Err(VaultError::UnknownKeyId)
+        );
+        // Under rotation the previous id exists, but the key is wrong for
+        // this row: it still fails closed.
+        let mut vault = Vault::new(&master(70), 1);
+        let row = vault
+            .seal(b"cred", b"conn", 1, b"fake secret")
+            .expect("seal works");
+        vault.rotate(&master(80), 2).expect("rotation works");
+        let mut forged = row.clone();
+        forged.key_id = 2;
+        assert_eq!(
+            vault.unseal(&forged, b"cred", b"conn", 1),
+            Err(VaultError::OperationFailed)
+        );
     }
 
     #[test]
