@@ -46,6 +46,8 @@ getrandom = "0.4"
 http-body-util = "0.1"
 # CIDR parsing for SOLDE_TRUSTED_PROXIES (already in the graph via reqwest).
 ipnet = "2"
+# Property-based tests (core-domain dev-dependency only).
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 regex = "1"
 # TLS through rustls with the ring provider only (no OpenSSL, no aws-lc).
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }

@@ -523,25 +523,7 @@ fn kept_magnitude_is_odd(int_part: &str, kept_frac: &str, digits: u32) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Tiny deterministic PRNG (xorshift64*) so sweeps are reproducible
-    /// without new dependencies.
-    struct Rng(u64);
-
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            let mut x = self.0 | 1;
-            x ^= x >> 12;
-            x ^= x << 25;
-            x ^= x >> 27;
-            self.0 = x;
-            x.wrapping_mul(0x2545_F491_4F6C_DD1D)
-        }
-
-        fn below(&mut self, bound: u64) -> u64 {
-            self.next() % bound
-        }
-    }
+    use proptest::prelude::*;
 
     #[test]
     fn currency_parsing() {
@@ -670,36 +652,30 @@ mod tests {
         );
     }
 
-    #[test]
-    fn addition_sweep() {
-        // Associativity and commutativity over thousands of pseudo-random
-        // amounts: whenever both parenthesizations are defined, they agree.
+    fn any_currency() -> impl Strategy<Value = Currency> {
         let jpy = Currency::new("JPY").expect("JPY must parse");
-        let currencies = [Currency::EUR, Currency::USD, jpy];
-        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-        let mut checked = 0;
-        for _ in 0..20_000 {
-            let currency = currencies[rng.below(3) as usize];
-            let mut amount = || {
-                let magnitude = rng.below(2_000_001) as i64;
-                let signed = if rng.below(2) == 0 {
-                    magnitude
-                } else {
-                    -magnitude
-                };
-                Money::from_minor(signed, currency)
-            };
-            let (a, b, c) = (amount(), amount(), amount());
-            if let (Ok(ab), Ok(bc)) = (a.checked_add(b), b.checked_add(c))
-                && let (Ok(left), Ok(right)) = (ab.checked_add(c), a.checked_add(bc))
-            {
-                assert_eq!(left, right);
-                checked += 1;
-            }
-            if let (Ok(ab), Ok(ba)) = (a.checked_add(b), b.checked_add(a)) {
-                assert_eq!(ab, ba);
-            }
+        prop_oneof![Just(Currency::EUR), Just(Currency::USD), Just(jpy)]
+    }
+
+    proptest! {
+        // Associativity and commutativity: whenever both parenthesizations
+        // are defined, they agree.
+        #[test]
+        fn addition_is_associative_and_commutative(
+            currency in any_currency(),
+            a in -2_000_000_i64..=2_000_000,
+            b in -2_000_000_i64..=2_000_000,
+            c in -2_000_000_i64..=2_000_000,
+        ) {
+            let (a, b, c) = (
+                Money::from_minor(a, currency),
+                Money::from_minor(b, currency),
+                Money::from_minor(c, currency),
+            );
+            let left = a.checked_add(b).and_then(|ab| ab.checked_add(c));
+            let right = b.checked_add(c).and_then(|bc| a.checked_add(bc));
+            prop_assert_eq!(left, right);
+            prop_assert_eq!(a.checked_add(b), b.checked_add(a));
         }
-        assert!(checked > 15_000, "sweep must mostly stay in range");
     }
 }
