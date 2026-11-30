@@ -13,6 +13,7 @@ use crate::dto::{RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransacti
 use crate::http::HttpClient;
 use crate::interaction::{InteractionError, LoginContext};
 use crate::secret::SessionBlob;
+use crate::ws::WsClient;
 
 /// Static description of a connector.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,12 +61,14 @@ impl Capabilities {
 
 /// What the app hands a connector when it builds one instance for one bank
 /// connection: its own [`HttpClient`] (with that connection's rate limiter),
-/// a [`BrowserClient`] if the browser helper is available, and the [`Clock`].
+/// a [`BrowserClient`] if the browser helper is available, a [`WsClient`] for
+/// banks that stream over WebSocket, and the [`Clock`].
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ConnectorEnv {
     pub http: HttpClient,
     pub browser: Option<BrowserClient>,
+    pub ws: Option<WsClient>,
     pub clock: Clock,
 }
 
@@ -74,12 +77,18 @@ impl ConnectorEnv {
         Self {
             http,
             browser: None,
+            ws: None,
             clock,
         }
     }
 
     pub fn with_browser(mut self, browser: BrowserClient) -> Self {
         self.browser = Some(browser);
+        self
+    }
+
+    pub fn with_ws(mut self, ws: WsClient) -> Self {
+        self.ws = Some(ws);
         self
     }
 }

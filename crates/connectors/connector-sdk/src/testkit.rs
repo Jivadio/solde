@@ -38,6 +38,7 @@ use crate::interaction::{
     Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext,
 };
 use crate::secret::{CredentialSet, SecretString, SessionBlob};
+use crate::ws::{WsBackend, WsClient, WsConnection, WsMessage, WsRequest};
 
 /// The marker put in test credentials; it must never show up in logs,
 /// errors or recorded fixtures.
@@ -673,6 +674,133 @@ impl BrowserBackend for ScriptedBrowser {
             .lock()
             .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
         *closed += 1;
+        Ok(())
+    }
+}
+
+/// One thing the scripted server does on a connection.
+#[derive(Debug)]
+pub enum WsStep {
+    /// Sends a frame to the connector.
+    Message(WsMessage),
+    /// Fails the next `recv` with this error (e.g. a dropped connection).
+    Fail(ConnectorError),
+}
+
+#[derive(Default)]
+struct WsLog {
+    connects: Vec<String>,
+    sent: Vec<WsMessage>,
+    closed: usize,
+}
+
+/// An offline [`WsBackend`]: each `connect` takes the next script, then the
+/// connection replays its steps on `recv` (and returns `None` once they run
+/// out, like a clean server close). Frames the connector sends are recorded.
+/// Wrap it with [`ScriptedWs::client`].
+pub struct ScriptedWs {
+    scripts: Mutex<VecDeque<Vec<WsStep>>>,
+    log: Arc<Mutex<WsLog>>,
+}
+
+impl ScriptedWs {
+    /// One script per expected connection, in order.
+    pub fn new(scripts: Vec<Vec<WsStep>>) -> Arc<Self> {
+        Arc::new(Self {
+            scripts: Mutex::new(scripts.into()),
+            log: Arc::new(Mutex::new(WsLog::default())),
+        })
+    }
+
+    /// A [`WsClient`] backed by this script.
+    pub fn client(self: &Arc<Self>) -> WsClient {
+        WsClient::from_backend(self.clone())
+    }
+
+    /// `host + redacted path` of every accepted connection, oldest first.
+    pub fn connects(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .map(|l| l.connects.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every frame the connector sent, oldest first.
+    pub fn sent(&self) -> Vec<WsMessage> {
+        self.log.lock().map(|l| l.sent.clone()).unwrap_or_default()
+    }
+
+    /// How many `close` calls were made.
+    pub fn closed(&self) -> usize {
+        self.log.lock().map(|l| l.closed).unwrap_or_default()
+    }
+}
+
+struct ScriptedConnection {
+    steps: VecDeque<WsStep>,
+    log: Arc<Mutex<WsLog>>,
+    closed: bool,
+}
+
+#[async_trait]
+impl WsBackend for ScriptedWs {
+    async fn connect(&self, request: WsRequest) -> Result<Box<dyn WsConnection>, ConnectorError> {
+        let steps = self
+            .scripts
+            .lock()
+            .map_err(|_| ConnectorError::broken("poisoned"))?
+            .pop_front()
+            .ok_or_else(|| ConnectorError::Network("no scripted connection left".to_owned()))?;
+        self.log
+            .lock()
+            .map_err(|_| ConnectorError::broken("poisoned"))?
+            .connects
+            .push(format!(
+                "{}{}",
+                request.url().host_str().unwrap_or_default(),
+                crate::http::redact_path(request.url().path())
+            ));
+        Ok(Box::new(ScriptedConnection {
+            steps: steps.into(),
+            log: self.log.clone(),
+            closed: false,
+        }))
+    }
+}
+
+#[async_trait]
+impl WsConnection for ScriptedConnection {
+    async fn send(&mut self, message: WsMessage) -> Result<(), ConnectorError> {
+        if self.closed {
+            return Err(ConnectorError::Network("connection closed".to_owned()));
+        }
+        self.log
+            .lock()
+            .map_err(|_| ConnectorError::broken("poisoned"))?
+            .sent
+            .push(message);
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<Option<WsMessage>, ConnectorError> {
+        if self.closed {
+            return Ok(None);
+        }
+        match self.steps.pop_front() {
+            Some(WsStep::Message(m)) => Ok(Some(m)),
+            Some(WsStep::Fail(e)) => Err(e),
+            None => Ok(None),
+        }
+    }
+
+    async fn close(&mut self) -> Result<(), ConnectorError> {
+        if !self.closed {
+            self.closed = true;
+            self.log
+                .lock()
+                .map_err(|_| ConnectorError::broken("poisoned"))?
+                .closed += 1;
+        }
         Ok(())
     }
 }
