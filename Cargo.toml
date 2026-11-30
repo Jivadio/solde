@@ -61,6 +61,8 @@ sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
 toml = "1"
 tower = { version = "0.5", features = ["util"] }
+# Compile-fail tests (the facade keeps MCP away from the interactive sync).
+trybuild = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 # OpenAPI description of the REST API, generated from the handlers.

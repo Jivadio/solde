@@ -2,24 +2,31 @@
 //! Narrow interface to `solde-sync` for `solde-api` and `solde-mcp`, so
 //! neither reaches `solde-sync` nor `solde-secrets` (see AGENTS.md).
 //!
-//! Two feature-gated traits share secret-free DTOs:
+//! Feature-gated traits share secret-free DTOs:
 //!
-//! - `trigger`: [`SyncTrigger`] starts a sync and reads its status. This is
-//!   all `solde-mcp` ever enables: the MCP server must never see credentials
-//!   or 2FA challenges. Background syncs always run unattended.
+//! - `trigger`: [`SyncTrigger`] starts an unattended sync and reads its
+//!   status. This is all `solde-mcp` ever enables: the MCP server must never
+//!   see credentials or 2FA challenges. Background syncs always run
+//!   unattended.
 //! - `intake`: [`CredentialIntake`] takes new bank credentials,
 //!   [`ChallengeIntake`] surfaces and answers 2FA challenges, and
-//!   [`SyncTrigger::request_interactive_sync`] (visible only with both
-//!   `trigger` and `intake`) is the sole entry point that may yield a
-//!   challenge. Only a sync requested by the connection owner through the
-//!   API may carry an interactive challenge.
+//!   [`InteractiveSync`] is the sole entry point that may yield a challenge.
+//!   Only a sync requested by the connection owner through the API may carry
+//!   an interactive challenge.
 //!
-//! Method selection replaces any declarative "origin" parameter: a caller
-//! compiled with `trigger` only cannot even name the interactive entry
-//! point. The M3b engine must still verify ownership engine-side (build an
-//! interactive login context only for an owner-initiated job of the
-//! connection owner) and prove it with an OTP-counter test on fake-bank:
-//! background callers (MCP, scheduled, co-member) never start a challenge.
+//! The interactive entry point lives in its own trait, not in
+//! [`SyncTrigger`]. Cargo unifies features across a build, so the `mcp`
+//! crate is compiled with `intake` in the server binary; a method gated by
+//! `cfg(feature = "intake")` inside [`SyncTrigger`] would still be callable
+//! through the `SyncTrigger` value `mcp` holds. With a separate trait,
+//! `mcp` receives only a `SyncTrigger` implementation and has no method to
+//! call, whatever features are unified. A compile-fail test pins this
+//! (`tests/ui/mcp_cannot_request_interactive_sync.rs`). `cargo xtask
+//! check-deps` (rule 5) additionally keeps `mcp` from reaching `intake`. The
+//! M3b engine must still verify ownership engine-side (build an interactive
+//! login context only for an owner-initiated job of the connection owner)
+//! and prove it with an OTP-counter test on fake-bank: background callers
+//! (MCP, scheduled, co-member) never start a challenge.
 
 use std::fmt;
 
@@ -195,16 +202,11 @@ impl fmt::Display for FacadeError {
 
 impl std::error::Error for FacadeError {}
 
-/// Starts syncs and reads their status (feature `trigger`).
+/// Starts unattended syncs and reads their status (feature `trigger`).
 ///
 /// This is the whole surface `solde-mcp` sees: a background sync never
-/// starts an interactive 2FA/SCA challenge. The interactive entry point
-/// ([`SyncTrigger::request_interactive_sync`]) only exists when `intake` is
-/// also enabled, so a `trigger`-only caller cannot call it by construction.
-/// The M3b engine must additionally verify ownership engine-side: build an
-/// interactive login context only for an owner-initiated job of the
-/// connection owner (MCP, scheduled and co-member jobs stay unattended),
-/// proven by an OTP-counter test on fake-bank.
+/// starts an interactive 2FA/SCA challenge, and no method here can ask for
+/// one (see [`InteractiveSync`] and the crate docs).
 #[cfg(feature = "trigger")]
 pub trait SyncTrigger: Send + Sync {
     /// Starts an unattended sync of `connection` for `requester`.
@@ -218,23 +220,28 @@ pub trait SyncTrigger: Send + Sync {
         connection: ConnectionId,
     ) -> impl std::future::Future<Output = Result<SyncJobView, FacadeError>> + Send;
 
-    /// Requests an interactive sync of `connection` for `requester`
-    /// (features `trigger` + `intake`).
-    ///
-    /// Reserved for the connection owner through the API: this is the sole
-    /// facade entry point that may yield a 2FA challenge.
-    #[cfg(feature = "intake")]
-    fn request_interactive_sync(
-        &self,
-        requester: Requester,
-        connection: ConnectionId,
-    ) -> impl std::future::Future<Output = Result<SyncJobView, FacadeError>> + Send;
-
     /// Reads one job started earlier.
     fn get_job(
         &self,
         requester: Requester,
         job_id: &str,
+    ) -> impl std::future::Future<Output = Result<SyncJobView, FacadeError>> + Send;
+}
+
+/// Requests an interactive sync (feature `intake`).
+///
+/// Reserved for the connection owner through the API: the sole facade entry
+/// point that may yield a 2FA challenge. Deliberately not part of
+/// [`SyncTrigger`], so a holder of a `SyncTrigger` (MCP) cannot call it
+/// even when Cargo unifies `intake` into its build. Read the resulting job
+/// with `SyncTrigger::get_job`.
+#[cfg(feature = "intake")]
+pub trait InteractiveSync: Send + Sync {
+    /// Requests an interactive sync of `connection` for `requester`.
+    fn request_interactive_sync(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
     ) -> impl std::future::Future<Output = Result<SyncJobView, FacadeError>> + Send;
 }
 

@@ -23,6 +23,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+# Compile-fail test: a `SyncTrigger` holder cannot request an interactive sync.
+trybuild.workspace = true
 
 [lints]
 workspace = true
