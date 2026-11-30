@@ -15,6 +15,13 @@ ignore = [
     # this entry as soon as an sqlx release allows libsqlite3-sys >= 0.39.
     # Mirrored in .cargo/audit.toml for `cargo audit`.
     { id = "RUSTSEC-2026-0459", reason = "local-only, needs attacker-written db+wal pair; no sqlx release with the fix yet" },
+    # chrono and chrono-tz were flagged "unmaintained" on 2026-11-17 (informational,
+    # no vulnerability, all versions affected). They are direct dependencies of
+    # api/services/storage and sqlx's chrono feature; migrating to jiff/time is
+    # a separate, larger change. Remove these entries once that is done.
+    # Mirrored in .cargo/audit.toml for `cargo audit`.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained notice, no vulnerability; migration tracked separately" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained notice, no vulnerability; migration tracked separately" },
 ]
 
 [licenses]

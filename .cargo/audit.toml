@@ -7,4 +7,8 @@ ignore = [
     # Local-only, needs an attacker-written database + WAL pair.
     # Remove once an sqlx release allows libsqlite3-sys >= 0.39.
     "RUSTSEC-2026-0459",
+    # chrono / chrono-tz "unmaintained" notices (2026-11-17), no vulnerability.
+    # See deny.toml; remove once migrated to jiff/time.
+    "RUSTSEC-2026-0543",
+    "RUSTSEC-2026-0555",
 ]
