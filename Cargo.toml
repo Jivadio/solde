@@ -22,6 +22,9 @@ members = [
     "apps/server",
     "xtask",
 ]
+# Throwaway feasibility spikes (`spikes/`): their own crates and lockfiles, so
+# `cargo build --workspace`, clippy, deny and vet never see them.
+exclude = ["spikes"]
 
 [workspace.package]
 version = "0.1.0"
