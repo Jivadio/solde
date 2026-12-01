@@ -44,7 +44,7 @@ impl Session {
     pub fn save(&self, state_dir: &Path) -> Result<()> {
         std::fs::create_dir_all(state_dir)?;
         let text = serde_json::to_string_pretty(self)?;
-        std::fs::write(Self::path(state_dir), text)?;
+        write_private(&Self::path(state_dir), &text)?;
         Ok(())
     }
 
@@ -130,6 +130,30 @@ fn split_cookie(header: &str) -> Option<(&str, &str)> {
     Some((name, value.trim()))
 }
 
+/// Writes a file only its owner can read on Unix: it holds a refresh token, and
+/// the state directory may sit in a shared checkout. The file is *created* with
+/// `0600` (not written and then tightened), and a pre-existing one is fixed too.
+/// On Windows there is no equivalent: the file inherits the profile's ACLs.
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(contents.as_bytes())?;
+    file.sync_all()
+}
+
 /// Reads a state file that must exist (the probes need a login first).
 pub fn load_required(state_dir: &Path) -> Result<Session> {
     Session::load(state_dir)?.ok_or_else(|| {
@@ -138,4 +162,35 @@ pub fn load_required(state_dir: &Path) -> Result<Session> {
             state_dir.display()
         ))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = std::env::temp_dir().join("tr-spike-session-mode");
+        let session = Session::default();
+        session.save(&dir).expect("save the session");
+        let mode = std::fs::metadata(Session::path(&dir))
+            .expect("read the metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn a_cookie_header_is_split_at_the_attributes() {
+        assert_eq!(
+            split_cookie("tr_session=abc; Path=/api; Secure"),
+            Some(("tr_session", "abc"))
+        );
+        assert_eq!(split_cookie("novalue"), None);
+    }
 }

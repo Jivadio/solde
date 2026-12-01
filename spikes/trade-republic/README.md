@@ -69,12 +69,23 @@ which is what tells a **row** limit from a **time window**: the report's
 `.state/session.json` holds the session cookies. It is a credential bundle:
 
 - it is **gitignored** (`spikes/**/.state/`), like `recordings/raw/`;
+- on Unix it is created `0600`, so only its owner can read it (on Windows it
+  inherits the user profile's ACLs);
 - it is never printed, and the report only says how many cookies there are and
   how old they are;
 - delete it when the spike is over, and log out from Trade Republic's web app
   if you want the session gone server-side.
 
 Nothing else is written. No fixture, no raw payload, no log file.
+
+## Reproducibility
+
+`spikes/**/Cargo.lock` is gitignored, so the probe's dependency versions are
+**not pinned by the repository**: `cargo build` resolves them fresh. That is
+deliberate for a throwaway probe (no lockfile churn, nothing for `cargo vet` to
+review), and it is the price of keeping a throwaway crate out of the workspace.
+If the probe is ever promoted into a real connector, it moves into the workspace
+and takes the workspace lockfile.
 
 ## What it prints
 
