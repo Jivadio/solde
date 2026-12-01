@@ -12,7 +12,13 @@ solde-sync-facade = { path = "../sync-facade", features = ["trigger", "intake"] 
 solde-services = { path = "../services" }
 solde-secrets = { path = "../secrets" }
 solde-connector-registry = { path = "../connectors/registry" }
+solde-connector-sdk = { path = "../connectors/connector-sdk" }
 solde-pricing = { path = "../pricing" }
+
+[dev-dependencies]
+# Source-choice tests replay Fake Bank's fixtures through the SDK testkit.
+solde-connector-fake-bank = { path = "../connectors/fake-bank" }
+solde-connector-sdk = { path = "../connectors/connector-sdk", features = ["testkit"] }
 
 [lints]
 workspace = true

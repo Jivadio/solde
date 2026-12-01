@@ -17,6 +17,7 @@ directory on top of it (`FixtureSet::from_dirs`).
 | `looping/` | Broken pagination: page 1 points to page 1 again. |
 | `bad-currency/` | The bank returns an unknown currency code. |
 | `otp-rejected/` | The SMS code is refused (`401` on `/api/login/otp`). |
+| `broken/` | The bank changed its accounts API: `/api/accounts` answers in a shape the connector does not know (`Broken`). Used by the sync engine's source-choice tests. |
 
 The session token and the `SID` cookie in `day1/03-login-otp.json` contain the
 test canary `CANARY-7f3a9c`: tests check it never reaches the logs.

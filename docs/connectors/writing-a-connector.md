@@ -119,6 +119,12 @@ Data rules:
 - `CredentialSet`, `SessionBlob` and `SecretString` cannot be printed, cloned
   or serialized. Read them with `expose*()` only where you need the value, and
   never put a secret, a name or an IBAN in a `ConnectorError`.
+- Return `ConnectorError::Broken` only when the bank changed something the
+  connector cannot handle (an unknown response shape, a status it never
+  sends). The sync engine treats it as "this connector is broken": the user
+  is notified once and offered to switch the bank to Enable Banking (never
+  switched automatically). An expired session, a needed 2FA, a network error
+  or a rate limit have their own variants and do not count.
 
 ## 4. 2FA: the one rule you must not break
 
