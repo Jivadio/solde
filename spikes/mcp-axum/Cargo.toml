@@ -1,0 +1,43 @@
+[package]
+name = "mcp-axum-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway probe for the S6 feasibility spike (issue #36): rmcp over Streamable HTTP in Axum, bearer and Origin checks, stdio for local clients."
+
+# Not a workspace member (see `exclude` in the root `Cargo.toml`): this crate is
+# disposable, keeps its own lockfile and is never built by CI.
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+# Defaults off: no chrono, no OAuth. Only what the two transports need.
+rmcp = { version = "3.12", default-features = false, features = [
+    "macros",
+    "server",
+    "transport-io",
+    "transport-streamable-http-server",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+zeroize = "1"
+
+[dev-dependencies]
+http-body-util = "0.1"
+# Client side of the protocol, used by the tests only (in-process transport).
+rmcp = { version = "3.12", default-features = false, features = [
+    "client",
+    "macros",
+    "server",
+    "transport-io",
+] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
