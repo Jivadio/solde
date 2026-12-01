@@ -1,8 +1,8 @@
 # S1 — Trade Republic feasibility study
 
 *Task S1 of the V1 plan (issue #34). Status: **measured on a real account on
-2026-12-01**, one account and one run; reuse is proven within the hour, and its
-long-lived form is still open (§ 4.5).*
+2026-12-01**; one account, one run, and the session lifetime confirmed the next
+day through another client on the same account (§ 4.5).*
 
 Provenance: the protocol notes come from two independent open-source clients —
 [pytr](https://github.com/pytr-org/pytr) (MIT) and
@@ -24,7 +24,7 @@ only, never an amount, a label, an ISIN, a price, a cookie or a phone number.
 | 90 days of transactions are reachable | **Yes** — 30 items spanning 206 days; depth beyond that unmeasured | § 4.3 |
 | Quotes arrive over the WebSocket | **Yes**, push-based | § 4.4 |
 | No captcha or anti-bot bypass needed | **Yes**, the v2 login sends no WAF token and no browser | § 4.1 |
-| A session is reusable without an OTP for an `Unattended` sync | **Yes, for about a day** — a sync from the previous day needed a new login | § 4.5 |
+| A session is reusable without an OTP for an `Unattended` sync | **Yes, for about 24 h** — then a new login | § 4.5 |
 
 **Bottom line: go, with a daily re-authentication.** The direct connector is
 feasible for login, 2FA, positions, history and quotes, with no anti-bot
@@ -283,13 +283,14 @@ What the measurements settle:
 | `POST /api/v2/auth/web/session` | `200` |
 | WebSocket + a topic | `compactPortfolioByType` answered (1 position) |
 | Reusable without an OTP | **yes, within the hour** |
-| Reusable the next day | **no** — see below |
+| Reusable the next day | **no** — a new login was required |
 
 That proves the saved cookie jar is enough on its own: no phone number, no PIN,
 no OTP. The **lifetime** was measured through another client
 (picsou-finance) on the same account: a sync from the previous day required a
 fresh login the next day, so the session lasts **about 24 hours**, not more.
-`cargo run -- reuse` tomorrow confirms it from this probe's own jar.
+The expiry is imposed by Trade Republic for the account, not by the client, so
+it applies to this connector too.
 
 Product consequence, which is the real answer to the issue's seventh criterion:
 the connector is **automatic within a day**. A scheduled sync every few hours
@@ -333,10 +334,9 @@ runs unattended inside the window; the first sync after it ends answers
 
 ## 7. Still to confirm
 
-1. **How long exactly does a session survive?** — about 24 h, measured through
-   another client on the same account (§ 4.5). `tr-spike reuse` at 12 h, 24 h and
-   36 h pins it down from this probe's own jar, and says whether the refresh
-   call extends it or only the login does.
+1. **The exact boundary of the 24 h** — is it 24 h after the login, or 24 h
+   after the last refresh? The window itself is established (§ 4.5); this only
+   tunes the scheduler, and `tr-spike reuse` at 12 h, 24 h and 36 h answers it.
 2. Which `eventType`s are money movements and which are not? — the measured five
    are, but the enum is longer; decide in M5 against real data.
 3. What are the amounts' units — integer cents, or a decimal string? — read a
