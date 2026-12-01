@@ -1,0 +1,12 @@
+{
+  "request": { "method": "GET", "path": "/api/accounts" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "items": [
+        { "accountId": "CHK-001", "category": "checking", "label": "Current account" }
+      ]
+    }
+  }
+}

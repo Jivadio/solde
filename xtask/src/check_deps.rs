@@ -78,6 +78,8 @@ const ALLOWED_EDGES: &[(&str, &[&str])] = &[
             "solde-secrets",
             "solde-connector-registry",
             "solde-connector-sdk",
+            // Dev-dependency only: tests replay the reference connector.
+            "solde-connector-fake-bank",
             "solde-pricing",
             "solde-core-domain",
         ],

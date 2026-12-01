@@ -1909,7 +1909,9 @@ dependencies = [
 name = "solde-sync"
 version = "0.1.0"
 dependencies = [
+ "solde-connector-fake-bank",
  "solde-connector-registry",
+ "solde-connector-sdk",
  "solde-pricing",
  "solde-secrets",
  "solde-services",
