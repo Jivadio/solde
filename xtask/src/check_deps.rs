@@ -17,6 +17,13 @@
 //! 4. bank connector crates pass the guardrails of [`crate::connector_lint`]
 //!    (no build script, no lint opt-outs, no `std::process`/`std::env`...).
 //!
+//! 5. the `solde-sync-facade` features each dependent reaches stay within
+//!    [`FACADE_FEATURE_POLICY`]. They come from `cargo tree -p <crate>
+//!    --all-features`, i.e. cargo's own resolution, so a feature turned on
+//!    through another crate, `[workspace.dependencies]`, `default-features`,
+//!    a rename, a target table or a `[features]` alias is seen. In particular
+//!    `solde-mcp` stays trigger-only.
+//!
 //! The closure of a crate includes its own dev-dependencies, then follows only
 //! normal and build dependencies (dev-dependencies of dependencies are never
 //! compiled into it).
@@ -248,6 +255,86 @@ pub fn check(graph: &Graph, connector_allowed_external: &BTreeSet<String>) -> Ve
     violations
 }
 
+/// `solde-sync-facade` features each dependent crate may reach: the
+/// dependent package name and its allowed features.
+///
+/// `solde-mcp` is trigger-only by policy: the MCP server may start a sync
+/// and read its status, but must never see credentials or challenges. `api`
+/// and `sync` may additionally enable `intake` (wired in M3b).
+const FACADE_FEATURE_POLICY: &[(&str, &[&str])] = &[
+    ("solde-api", &["trigger", "intake"]),
+    ("solde-mcp", &["trigger"]),
+    ("solde-sync", &["trigger", "intake"]),
+];
+
+/// Features of `solde-sync-facade` as cargo resolves them for `package`
+/// alone (all of its own features on, every target, normal, build and dev
+/// edges). This is cargo's own resolver, so it sees every path that turns a
+/// feature on: the package's manifest, a crate it depends on, a
+/// `[workspace.dependencies]` entry, `default-features`, renames and
+/// `[features]` aliases. Unification with other workspace members is left
+/// out on purpose: the question is what `package` reaches by itself.
+fn facade_features_reached(
+    manifest_path: &Path,
+    package: &str,
+) -> anyhow::Result<BTreeSet<String>> {
+    let output =
+        std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["tree", "--manifest-path"])
+            .arg(manifest_path)
+            .args(["-p", package, "--all-features", "--target", "all"])
+            .args([
+                "-e",
+                "normal,build,dev",
+                "--prefix",
+                "none",
+                "-f",
+                "{p}|{f}",
+            ])
+            .output()
+            .context("cannot run cargo tree")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "cargo tree -p {package} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).context("cargo tree output is not UTF-8")?;
+    let mut features = BTreeSet::new();
+    for line in text.lines() {
+        let Some((pkg, rest)) = line.split_once('|') else {
+            continue;
+        };
+        if pkg.split_whitespace().next() != Some("solde-sync-facade") {
+            continue;
+        }
+        let list = rest.split_whitespace().next().unwrap_or("");
+        features.extend(
+            list.split(',')
+                .filter(|f| !f.is_empty() && *f != "default")
+                .map(str::to_owned),
+        );
+    }
+    Ok(features)
+}
+
+/// Checks rule 5: the `solde-sync-facade` features each dependent reaches
+/// (through any path) stay within [`FACADE_FEATURE_POLICY`].
+pub fn check_facade_feature_gates(root: &Path) -> anyhow::Result<Vec<String>> {
+    let manifest_path = root.join("Cargo.toml");
+    let mut violations = Vec::new();
+    for (package, allowed) in FACADE_FEATURE_POLICY {
+        for feature in facade_features_reached(&manifest_path, package)? {
+            if !allowed.contains(&feature.as_str()) {
+                violations.push(format!(
+                    "{package}: reaches sync-facade feature \"{feature}\" (allowed: [{}]; mcp must stay trigger-only)",
+                    allowed.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(violations)
+}
+
 /// Builds the graph of the current workspace from `cargo metadata`.
 pub fn workspace_graph() -> anyhow::Result<Graph> {
     graph_for(None)
@@ -329,6 +416,7 @@ pub fn run() -> anyhow::Result<()> {
     let graph = workspace_graph()?;
     let allowed = load_allowed_deps(workspace_root())?;
     let mut violations = check(&graph, &allowed);
+    violations.extend(check_facade_feature_gates(workspace_root())?);
     violations.extend(crate::connector_lint::check_workspace(workspace_root())?);
     if violations.is_empty() {
         println!(
@@ -560,5 +648,211 @@ mod tests {
             v.iter().any(|m| m.starts_with("solde-new: not declared")),
             "{v:?}"
         );
+    }
+
+    /// Writes a throwaway workspace with a stub `solde-sync-facade` (features
+    /// `trigger` and `intake`) and the given extra members: `(dir, manifest)`.
+    /// Dependents are named like the real ones (`solde-api`, `solde-mcp`...).
+    fn facade_workspace(members: &[(&str, &str)]) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static N: AtomicU64 = AtomicU64::new(0);
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!(
+            "solde-facade-gates-{}-{n}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let facade = "[package]\nname = \"solde-sync-facade\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                      [features]\ndefault = []\ntrigger = []\nintake = []\n";
+        let mut all: Vec<(&str, &str)> = vec![("crates/sync-facade", facade)];
+        all.extend_from_slice(members);
+        let dirs: Vec<String> = all.iter().map(|(d, _)| format!("\"{d}\"")).collect();
+        for (dir, manifest) in &all {
+            std::fs::create_dir_all(root.join(dir).join("src")).unwrap();
+            std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
+            std::fs::write(root.join(dir).join("src/lib.rs"), "").unwrap();
+        }
+        std::fs::write(
+            root.join("Cargo.toml"),
+            format!(
+                "[workspace]\nresolver = \"3\"\nmembers = [{}]\n",
+                dirs.join(", ")
+            ),
+        )
+        .unwrap();
+        root
+    }
+
+    /// Manifest of a dependent crate; `extra` is appended verbatim.
+    fn dependent(name: &str, facade_spec: &str, extra: &str) -> String {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\nsolde-sync-facade = {facade_spec}\n{extra}"
+        )
+    }
+
+    const FACADE_PATH: &str = "path = \"../sync-facade\"";
+
+    fn gate_violations(members: &[(&str, &str)]) -> Vec<String> {
+        let root = facade_workspace(members);
+        let v = check_facade_feature_gates(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        v
+    }
+
+    const MCP_VIOLATION: &str = "solde-mcp: reaches sync-facade feature \"intake\" (allowed: [trigger]; mcp must stay trigger-only)";
+
+    fn three_crates(mcp: String) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "crates/api",
+                dependent(
+                    "solde-api",
+                    &format!("{{ {FACADE_PATH}, features = [\"trigger\", \"intake\"] }}"),
+                    "",
+                ),
+            ),
+            ("crates/mcp", mcp),
+            (
+                "crates/sync",
+                dependent(
+                    "solde-sync",
+                    &format!("{{ {FACADE_PATH}, features = [\"trigger\", \"intake\"] }}"),
+                    "",
+                ),
+            ),
+        ]
+    }
+
+    fn run_gates(members: Vec<(&str, String)>) -> Vec<String> {
+        let refs: Vec<(&str, &str)> = members.iter().map(|(d, m)| (*d, m.as_str())).collect();
+        gate_violations(&refs)
+    }
+
+    #[test]
+    fn facade_trigger_only_policy_passes() {
+        let mcp = dependent(
+            "solde-mcp",
+            &format!("{{ {FACADE_PATH}, features = [\"trigger\"] }}"),
+            "",
+        );
+        assert_eq!(run_gates(three_crates(mcp)), Vec::<String>::new());
+    }
+
+    #[test]
+    fn facade_intake_on_mcp_fails() {
+        let mcp = dependent(
+            "solde-mcp",
+            &format!("{{ {FACADE_PATH}, features = [\"intake\"] }}"),
+            "",
+        );
+        assert!(
+            run_gates(three_crates(mcp))
+                .iter()
+                .any(|m| m == MCP_VIOLATION)
+        );
+    }
+
+    #[test]
+    fn facade_intake_through_workspace_dependency_fails() {
+        // The feature is added in `[workspace.dependencies]`, not in mcp's manifest.
+        let mcp = dependent(
+            "solde-mcp",
+            "{ workspace = true, features = [\"trigger\"] }",
+            "",
+        );
+        let members = three_crates(mcp);
+        let root_extra = "\n[workspace.dependencies]\nsolde-sync-facade = { path = \"crates/sync-facade\", features = [\"intake\"] }\n";
+        let refs: Vec<(&str, &str)> = members.iter().map(|(d, m)| (*d, m.as_str())).collect();
+        let root = facade_workspace(&refs);
+        let ws = root.join("Cargo.toml");
+        let mut text = std::fs::read_to_string(&ws).unwrap();
+        text.push_str(root_extra);
+        std::fs::write(&ws, text).unwrap();
+        let v = check_facade_feature_gates(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(v.iter().any(|m| m == MCP_VIOLATION), "{v:?}");
+    }
+
+    #[test]
+    fn facade_intake_through_another_crate_fails() {
+        // mcp only asks for `trigger`, but depends on a crate that enables `intake`.
+        let helper = dependent(
+            "solde-helper",
+            &format!("{{ {FACADE_PATH}, features = [\"intake\"] }}"),
+            "",
+        );
+        let mcp = dependent(
+            "solde-mcp",
+            &format!("{{ {FACADE_PATH}, features = [\"trigger\"] }}"),
+            "solde-helper = { path = \"../helper\" }\n",
+        );
+        let mut members = three_crates(mcp);
+        members.push(("crates/helper", helper));
+        assert!(run_gates(members).iter().any(|m| m == MCP_VIOLATION));
+    }
+
+    #[test]
+    fn facade_target_gated_intake_on_mcp_fails() {
+        let mcp = dependent(
+            "solde-mcp",
+            &format!("{{ {FACADE_PATH}, features = [\"trigger\"] }}"),
+            &format!(
+                "\n[target.'cfg(windows)'.dependencies]\nsolde-sync-facade = {{ {FACADE_PATH}, features = [\"intake\"] }}\n"
+            ),
+        );
+        assert!(
+            run_gates(three_crates(mcp))
+                .iter()
+                .any(|m| m == MCP_VIOLATION)
+        );
+    }
+
+    #[test]
+    fn facade_feature_alias_forwarding_intake_on_mcp_fails() {
+        let mcp = dependent(
+            "solde-mcp",
+            &format!("{{ {FACADE_PATH}, features = [\"trigger\"] }}"),
+            "\n[features]\nmcp = [\"wire\"]\nwire = [\"solde-sync-facade/intake\"]\n",
+        );
+        assert!(
+            run_gates(three_crates(mcp))
+                .iter()
+                .any(|m| m == MCP_VIOLATION)
+        );
+    }
+
+    #[test]
+    fn facade_renamed_dependency_is_checked() {
+        let mcp = format!(
+            "[package]\nname = \"solde-mcp\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+             [dependencies]\nfacade = {{ package = \"solde-sync-facade\", {FACADE_PATH}, features = [\"intake\"] }}\n"
+        );
+        assert!(
+            run_gates(three_crates(mcp))
+                .iter()
+                .any(|m| m == MCP_VIOLATION)
+        );
+    }
+
+    #[test]
+    fn facade_default_feature_intake_on_mcp_fails() {
+        // `default-features` is on: a facade whose defaults include `intake` leaks it.
+        let mcp = dependent("solde-mcp", &format!("{{ {FACADE_PATH} }}"), "");
+        let members = three_crates(mcp);
+        let refs: Vec<(&str, &str)> = members.iter().map(|(d, m)| (*d, m.as_str())).collect();
+        let root = facade_workspace(&refs);
+        let facade = root.join("crates/sync-facade/Cargo.toml");
+        let text = std::fs::read_to_string(&facade)
+            .unwrap()
+            .replace("default = []", "default = [\"intake\"]");
+        std::fs::write(&facade, text).unwrap();
+        let v = check_facade_feature_gates(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(v.iter().any(|m| m == MCP_VIOLATION), "{v:?}");
     }
 }
