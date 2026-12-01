@@ -155,6 +155,49 @@ jobs:
       - run: pnpm --dir apps/web test
       - run: pnpm --dir apps/web build
 
+  browser-helper:
+    name: browser-helper
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/browser-helper
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The helper lives outside the pnpm workspace with its own lockfile.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: services/browser-helper/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      # The tests launch Chromium with its own process sandbox on. Ubuntu 24.04
+      # runners block the unprivileged user namespaces it needs by default.
+      - name: Allow Chromium's user-namespace sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: npm test
+      - name: Build the image
+        run: docker build -t solde-browser-helper:ci .
+      # Starts the image under the shipped seccomp profile: a profile that
+      # Docker refuses, or a container that cannot start, fails here.
+      - name: Start the image with the seccomp profile
+        run: |
+          docker run -d --name browser-helper \
+            --security-opt seccomp=seccomp_profile.json \
+            -e SOLDE_BROWSER_HELPER_TOKEN="$(openssl rand -hex 24)" \
+            solde-browser-helper:ci
+          for _ in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' browser-helper)
+            if [ "$status" = healthy ]; then docker rm -f browser-helper; exit 0; fi
+            sleep 2
+          done
+          docker logs browser-helper >&2
+          echo "the image never became healthy ($status)" >&2
+          exit 1
+
   docker-build:
     name: docker-build
     runs-on: ubuntu-latest
