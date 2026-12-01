@@ -187,7 +187,7 @@ jobs:
         run: |
           docker run -d --name browser-helper \
             --security-opt seccomp=seccomp_profile.json \
-            -e SOLDE_BROWSER_HELPER_TOKEN="$(head -c 24 /dev/urandom | base64 | tr -d '/+=\n')" \
+            -e SOLDE_BROWSER_HELPER_TOKEN="$(openssl rand -hex 24)" \
             solde-browser-helper:ci
           for _ in $(seq 1 30); do
             status=$(docker inspect --format '{{.State.Health.Status}}' browser-helper)
