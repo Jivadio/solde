@@ -2,7 +2,7 @@
 
 Thanks for trying Solde! This page walks you through running your own instance with Docker Compose, keeping it safe, and upgrading it.
 
-A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions and sharing all work. Bank connections don't exist yet, so there is nothing to sync and no bank credentials to store. Please don't rely on it as your only record of anything just yet.
+A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions and sharing all work. The sync engine is in place (jobs, leases, retries, idempotent ingestion) but there is no way to add a bank connection yet, so there is nothing to sync and no bank credentials to store. Please don't rely on it as your only record of anything just yet.
 
 ## Quickstart
 

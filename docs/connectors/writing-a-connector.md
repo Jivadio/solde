@@ -99,15 +99,18 @@ Data rules:
 - If the bank gives no stable transaction id, leave `remote_id: None` and call
   `ids::synthesize_remote_ids(transactions, last_complete_day)`, once per
   account: synthetic ids are unique per account, not across accounts (the
-  engine keys transactions on `(account, remote_id)`). Read
+  engine keys transactions on `(account, remote_id, occurrence_index)`). Read
   `let last_complete_day = clock.last_complete_day();` once, at the start of
   `transactions`, before the first request, so a sync that runs across
   midnight stays consistent. It keeps
-  identical twins (two coffees on the same day) and only indexes complete
-  booking days: today's id-less transactions are dropped and come back on the
-  next sync. Use the `Clock` from the `ConnectorEnv`, never the system time.
-  Id-less pending transactions keep `remote_id: None`; the sync engine
-  replaces them as a set.
+  identical twins (two coffees on the same day) by giving them the same
+  synthetic `remote_id` and `occurrence_index` 0, 1, ..., and only indexes
+  complete booking days: today's id-less transactions are dropped and come
+  back on the next sync. Use the `Clock` from the `ConnectorEnv`, never the
+  system time. A bank id is unique within the account, so it gets occurrence
+  index 0; `with_remote_id(..)` does that for you.
+  Id-less pending transactions keep `remote_id: None` (and no occurrence
+  index); the sync engine replaces them as a set.
 - Build URLs with `Url::path_segments_mut()` and `query_pairs_mut()`, never by
   concatenating bank values.
 - Guard pagination: cap the number of pages and treat a `next` page that does

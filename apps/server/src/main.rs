@@ -89,12 +89,16 @@ fn serve() -> anyhow::Result<()> {
         .enable_all()
         .build()
         .context("cannot start the async runtime")?
-        .block_on(run(config, web))?;
+        .block_on(run(config, web, &master_key))?;
     drop(master_key);
     Ok(())
 }
 
-async fn run(mut config: Config, web: solde_server::WebAssets) -> anyhow::Result<()> {
+async fn run(
+    mut config: Config,
+    web: solde_server::WebAssets,
+    master_key: &solde_sync::MasterKey,
+) -> anyhow::Result<()> {
     if config.api.insecure_cookies {
         tracing::warn!(
             "SOLDE_INSECURE_COOKIES is set: the session cookie is sent over plain HTTP. \
@@ -117,20 +121,39 @@ async fn run(mut config: Config, web: solde_server::WebAssets) -> anyhow::Result
     );
 
     config.api.setup_code = solde_server::setup_code(&*store).await?;
-    let app = solde_server::app(store, config.api, web)?;
+    let app = solde_server::app(store.clone(), config.api, web)?;
+
+    // The sync engine owns the master key. Only this process runs the
+    // scheduler: a second replica would just contend on the same jobs, which
+    // the one-active-job-per-connection rule already makes safe.
+    let engine = std::sync::Arc::new(solde_sync::SyncEngine::new(
+        store,
+        master_key,
+        1,
+        std::sync::Arc::new(solde_sync::RegistryConnectors::new()),
+        solde_sync::SyncConfig::default(),
+    ));
+    let (stop_scheduler, stop_receiver) = tokio::sync::watch::channel(false);
+    let scheduler =
+        solde_sync::spawn_scheduler(engine, solde_sync::SCHEDULER_INTERVAL, stop_receiver);
 
     let listener = tokio::net::TcpListener::bind(config.listen_addr)
         .await
         .with_context(|| format!("cannot bind {}", config.listen_addr))?;
     tracing::info!(addr = %config.listen_addr, version = solde_server::VERSION, "listening");
 
-    axum::serve(
+    let served = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
-    .await
-    .context("server error")?;
+    .await;
+
+    // Stop claiming new jobs; a running one finishes its atomic phase, and
+    // any lease left behind expires on its own.
+    let _ = stop_scheduler.send(true);
+    let _ = scheduler.await;
+    served.context("server error")?;
     Ok(())
 }
 

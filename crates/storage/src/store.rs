@@ -10,15 +10,16 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use solde_core_domain::{
-    Account, AccountAccess, AccountId, Household, HouseholdId, Transaction, TransactionId, User,
-    UserId,
+    Account, AccountAccess, AccountId, AccountSource, Connection, ConnectionId, Date, Household,
+    HouseholdId, SyncJobId, Transaction, TransactionId, User, UserId,
 };
 
 use crate::StoreError;
 use crate::model::{
-    AccountChanges, ApiToken, ApiTokenId, Invitation, InvitationId, NewAccount, NewApiToken,
-    NewInvitation, NewMember, NewSession, NewTransaction, NewUser, Session, Timestamp,
-    UserCredentials,
+    AccountChanges, ApiToken, ApiTokenId, ConnectionSecrets, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
+    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -282,4 +283,175 @@ pub trait Store: Send + Sync {
         &self,
         household_id: HouseholdId,
     ) -> Result<HashMap<AccountId, i128>, StoreError>;
+
+    // --- Bank connections --------------------------------------------
+
+    /// Records a connection with its sealed credentials.
+    /// [`StoreError::MissingReference`] when the household or owner is
+    /// unknown.
+    async fn create_connection(&self, connection: NewConnection) -> Result<Connection, StoreError>;
+
+    async fn get_connection(&self, id: ConnectionId) -> Result<Option<Connection>, StoreError>;
+
+    /// Every connection of the household, oldest first.
+    async fn list_connections(
+        &self,
+        household_id: HouseholdId,
+    ) -> Result<Vec<Connection>, StoreError>;
+
+    /// The connection's sealed blobs, for the sync engine only.
+    async fn connection_secrets(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<ConnectionSecrets>, StoreError>;
+
+    /// Replaces the sealed session; `None` clears it. Returns whether the
+    /// connection exists.
+    async fn set_connection_session(
+        &self,
+        id: ConnectionId,
+        sealed_session: Option<String>,
+    ) -> Result<bool, StoreError>;
+
+    /// Replaces a connection's sealed credentials (the owner re-entered
+    /// them). Returns whether the connection exists.
+    async fn set_connection_credentials(
+        &self,
+        id: ConnectionId,
+        sealed_credentials: String,
+    ) -> Result<bool, StoreError>;
+
+    // --- Account sources ---------------------------------------------
+
+    /// Records (or updates) the source feeding one account from one
+    /// connection, keyed by `(connection_id, remote_account_id)`. Setting a
+    /// source `authoritative` clears the flag on the connection's other
+    /// sources, so an account never has two.
+    async fn upsert_account_source(
+        &self,
+        source: NewAccountSource,
+    ) -> Result<AccountSource, StoreError>;
+
+    /// Every source of one connection, oldest first.
+    async fn list_connection_sources(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Vec<AccountSource>, StoreError>;
+
+    /// The account one bank account of a connection feeds, if any.
+    async fn connection_source_account(
+        &self,
+        connection_id: ConnectionId,
+        remote_account_id: &str,
+    ) -> Result<Option<AccountId>, StoreError>;
+
+    /// Every source feeding one account.
+    async fn list_account_sources(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<AccountSource>, StoreError>;
+
+    // --- Sync jobs and schedules -------------------------------------
+
+    /// Records a job, or returns the connection's active one when there is
+    /// already one. Atomic: two concurrent calls never create two active
+    /// jobs, on either backend.
+    async fn ensure_sync_job(&self, job: NewSyncJob) -> Result<SyncJob, StoreError>;
+
+    async fn get_sync_job(&self, id: SyncJobId) -> Result<Option<SyncJob>, StoreError>;
+
+    /// The connection's active job, if any.
+    async fn active_sync_job(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncJob>, StoreError>;
+
+    /// Claims the oldest due job (`queued` and due, or `running` with an
+    /// expired lease) for `worker`, until `lease_until`. Bumps the fencing
+    /// token. `None` when nothing is due. Because the job is keyed on its
+    /// connection, the following two claims never overlap on one connection.
+    async fn claim_due_sync_job(
+        &self,
+        worker: &str,
+        now: Timestamp,
+        lease_until: Timestamp,
+    ) -> Result<Option<SyncJobLease>, StoreError>;
+
+    /// Extends the lease held under `lease.token`. Returns `false` when the
+    /// claim is stale (another worker took the job): the caller must not
+    /// finish it.
+    async fn renew_sync_job_lease(
+        &self,
+        lease: &SyncJobLease,
+        lease_until: Timestamp,
+    ) -> Result<bool, StoreError>;
+
+    /// Finishes the job held under `lease.token`, atomically. Returns
+    /// `false` when the claim is stale: nothing changed.
+    async fn finish_sync_job(
+        &self,
+        lease: &SyncJobLease,
+        outcome: SyncJobOutcome,
+        now: Timestamp,
+    ) -> Result<bool, StoreError>;
+
+    /// Re-queues the connection's `needs_user_action` job for its owner's
+    /// interactive retry. [`StoreError::NotFound`] when `actor` does not own
+    /// the connection (the same answer as an unknown connection), and
+    /// [`StoreError::Conflict`] when the job is not waiting for its owner.
+    async fn resume_sync_job(
+        &self,
+        actor: UserId,
+        connection_id: ConnectionId,
+        now: Timestamp,
+    ) -> Result<SyncJob, StoreError>;
+
+    /// Creates or replaces a connection's schedule.
+    async fn set_sync_schedule(&self, schedule: SyncSchedule) -> Result<SyncSchedule, StoreError>;
+
+    /// Enables or disables a connection's schedule. Returns whether one
+    /// existed.
+    async fn set_sync_schedule_enabled(
+        &self,
+        connection_id: ConnectionId,
+        enabled: bool,
+    ) -> Result<bool, StoreError>;
+
+    /// The enabled schedule with the earliest run time that is due at
+    /// `now`, if any.
+    async fn due_sync_schedule(&self, now: Timestamp) -> Result<Option<SyncSchedule>, StoreError>;
+
+    /// Moves a schedule's next run to `next_run_at`. Returns whether one
+    /// existed.
+    async fn advance_sync_schedule(
+        &self,
+        connection_id: ConnectionId,
+        next_run_at: Timestamp,
+    ) -> Result<bool, StoreError>;
+
+    // --- Ingestion ----------------------------------------------------
+
+    /// Ingests one account's successful fetch, atomically.
+    ///
+    /// - Rows carrying a bank id are upserted on
+    ///   `(account_id, remote_id, occurrence_index)`; a booked row never
+    ///   regresses and a second booked import is a no-op.
+    /// - A pending row whose booked version arrives under another (or no)
+    ///   id is paired one-to-one by booking date, amount and currency and
+    ///   keeps its local id.
+    /// - Pending rows without an id are replaced as a set.
+    /// - An identified pending row inside the fetched window that this fetch
+    ///   no longer returns is deleted. The window is `covered_from ..
+    ///   covered_through`: a day the fetch did not ask about is never
+    ///   touched, so a short window cannot delete anything.
+    ///
+    /// Call it only after a fetch that succeeded for the whole account.
+    async fn ingest_transactions(
+        &self,
+        account_id: AccountId,
+        incoming: Vec<IncomingTransaction>,
+        covered_from: Date,
+        covered_through: Date,
+        now: Timestamp,
+    ) -> Result<(), StoreError>;
 }

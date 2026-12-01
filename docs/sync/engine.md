@@ -1,0 +1,198 @@
+# The sync engine
+
+How Solde runs a bank sync: which job runs, on which connection, what it may
+ask the user, how failures are retried, and how fetched transactions land in
+the ledger without duplicates. Code: `crates/sync` (engine) and
+`crates/storage` (the tables the engine drives). Issue: M3 step 3.
+
+## Jobs
+
+A **sync job** is one run of one bank connection. It never holds credentials:
+it only records how it was started and where it stands.
+
+| Field | Meaning |
+|---|---|
+| `trigger_kind` | `scheduled` (the scheduler), `mcp` (the MCP server), `user_interactive` (the connection owner clicked "sync now") |
+| `status` | `queued`, `running`, `needs_user_action`, `succeeded`, `failed` |
+| `attempts` | how many times a worker claimed it (the first run is attempt 1) |
+| `next_attempt_at` | when a queued job becomes claimable (retry backoff) |
+| `worker`, `fencing_token`, `lease_expires_at` | who holds the lease, and the fence that proves the claim is current |
+
+**At most one active job per connection.** Active means `queued`, `running`
+or `needs_user_action`. A partial unique index enforces it on both backends,
+so two simultaneous triggers (a schedule tick and an MCP call, say) create
+one job: the second call returns the job already there.
+
+Only terminal jobs (`succeeded`, `failed`) free the connection for a new one.
+
+## Leases and fencing
+
+A worker claims a due job with
+`Store::claim_due_sync_job(worker, now, lease_until)`. The claim flips the job
+to `running`, records the worker, bumps `fencing_token` and sets
+`lease_expires_at`.
+
+While the job runs, a background task renews the lease every 10 seconds
+(lease: 30 seconds), **including while a 2FA challenge waits**. That is what
+keeps a four-minute challenge from losing its job to another worker.
+
+Every renewal and every finish carries the fencing token
+(`renew_sync_job_lease`, `finish_sync_job`). A worker whose token moved —
+because its lease expired and another worker claimed the job — can no longer
+write anything: it leaves the job alone. A stale worker can never double-store
+transactions.
+
+A job killed mid-run (process restart) is reclaimed once its lease expires:
+`claim_due_sync_job` also picks `running` jobs whose lease ran out.
+
+## Scheduler
+
+`SyncEngine::poll_once(now)` does two things:
+
+1. turns every due schedule into a `scheduled` job (and moves the schedule to
+   its next run);
+2. claims and runs at most one due job.
+
+A schedule is one row per connection (`sync_schedules`): a fixed interval
+(v1: no cron; the suggested default is one sync every six hours, so at most
+four a day), `next_run_at` and an `enabled` flag. A disabled schedule never
+runs. Nothing creates schedule rows yet: `Store::set_sync_schedule` is what
+the connection API (M3b) will call when a connection is added, and the
+scheduler is ready for it.
+
+`spawn_scheduler` runs `poll_once` every 5 seconds. On shutdown the server
+stops claiming new jobs; a running job finishes its atomic phase, and any
+lease left behind expires on its own. Nothing else to clean up.
+
+## Who may ask for what
+
+- Any sync of a connection is reserved to its **owner** (`owner_user_id`),
+  in their household. Another member gets `NotFound`, exactly like an unknown
+  id: nothing about the connection leaks.
+- `SyncTrigger` (what MCP holds) starts **unattended** syncs only.
+  `InteractiveSync` is a separate trait, so a `SyncTrigger` holder has no
+  method that could ask for a 2FA challenge, even when Cargo unifies the
+  `intake` feature into the build (`tests/ui/mcp_cannot_request_interactive_sync.rs`).
+- The engine checks ownership again when it runs the job: an interactive job
+  it started for someone other than the connection owner runs unattended.
+
+## Two-factor authentication
+
+A connector gets a `LoginContext`:
+
+- **Interactive** only for a `user_interactive` job requested by the
+  connection owner. The context has the credentials and a `Challenge` sink;
+  the engine's `ChallengeRegistry` parks each challenge under an id and waits
+  for `ChallengeIntake::answer_challenge` (up to the SDK's five-minute
+  timeout). Only codes and app approvals can be answered today.
+- **Unattended** for everything else. No credentials, no interaction: a
+  connector that would need strong authentication returns
+  `ConnectorError::ScaRequired` before sending anything, and the job goes to
+  `needs_user_action`.
+
+`needs_user_action` stays active: it blocks new jobs for the connection,
+schedule ticks included. The next unattended trigger finds that job instead of
+creating another. Only the owner resumes it, with
+`Store::resume_sync_job`, which flips it back to `queued` with the
+`user_interactive` trigger; there is no way (and no plan) to force a fresh job
+while one waits.
+
+## Failures and retries
+
+`attempts` counts claims; retries follow `attempts - 1` delays: 1 s, 4 s,
+16 s. A job whose budget is spent fails.
+
+| `ConnectorError` | Outcome |
+|---|---|
+| `Network` | retry (backoff above), then failed |
+| `RateLimited { retry_after }` | retry after that delay (capped at 6 h), else the backoff |
+| `ScaRequired`, `SessionExpired` (unattended) | `needs_user_action`, no OTP, no automatic retry |
+| `OtpRejected`, `ChallengeCancelled`, `ChallengeTimeout`, `CallbackRejected` | `needs_user_action` (the owner must act again) |
+| `AuthFailed`, `Broken`, `Unsupported` | failed, no retry |
+| any future variant | failed (fail closed) |
+
+A store failure (a busy lock, a hiccup) is treated as transient and retried.
+Data the ledger cannot map (`InvalidIngestion`, an unmappable date or
+currency) fails the job without retrying.
+
+## Where the credentials live
+
+The engine is the only user of `solde-secrets`. A connection row holds two
+opaque ciphertexts, sealed with the instance vault (AES-256-GCM, key id in the
+envelope, see `docs/adr/0002-crypto-rotation.md`):
+
+- `sealed_credentials`: the credential blob the API/MCP delivered as one
+  string (the fake bank's `{"username": ..., "password": ...}`), sealed under
+  the `credentials` AAD domain;
+- `sealed_session`: the connector's `SessionBlob` bytes, sealed under the
+  `session` domain.
+
+The session is persisted as soon as a login succeeds, so the next unattended
+run reuses it without any credential and without any 2FA. Credentials are
+opened only for an interactive run.
+
+## Account mapping
+
+Each fetched bank account is looked up by `(connection_id,
+remote_account_id)` in `account_sources`. On first sight the engine creates a
+local account (kind, name, IBAN, currency, balance as reported) owned by the
+connection owner, and one authoritative source for it. Later syncs reuse the
+same local account.
+
+Matching a fetched account to an existing **manual** account by IBAN, and the
+"pending claim" state for an account another member owns, belong to M3c; the
+engine does not claim an existing manual account yet.
+
+## Idempotent ingestion
+
+`Store::ingest_transactions(account_id, rows, covered_from, covered_through, now)`
+runs atomically, inside the store's serialized write transaction.
+
+- **Key**: `(account_id, remote_id, occurrence_index)`, enforced by a partial
+  unique index when both id fields are present. `remote_id` alone is not
+  enough: identical twins share a synthetic `remote_id` and differ by
+  `occurrence_index`.
+- **Booked never regresses.** Importing a booked row whose key already exists
+  is a no-op; a pending row becomes booked in place, keeping its local id.
+- **Pending → booked under a new id.** The bank may book a pending row under
+  a different id (or none). Booked rows whose key is new are paired one-to-one
+  with pending rows of the same booking date, amount and currency, pending
+  first by local id (creation order), booked by `(remote_id,
+  occurrence_index)`. A paired row adopts the booked key and status, so its
+  local id survives. If more than one candidate exists on a side, the pairing
+  is deterministic but arbitrary — the honest outcome for genuinely identical
+  twins.
+- **Id-less pending rows** (`remote_id` and `occurrence_index` both empty)
+  are one replaceable set: deleted and re-inserted on each successful fetch.
+- **Identified pending rows** inside the fetched window that a successful
+  fetch no longer returns were cancelled or amended: deleted. The window is
+  `covered_from ..= covered_through` (`covered_through` is the last complete
+  booking day, `covered_from` is the start of the requested history), so a day
+  the fetch did not ask about is never touched. An incomplete fetch must not
+  call ingestion at all.
+- **Invalid input is refused**: a booked row without an id, an id without an
+  occurrence index (or the reverse), a blank id, or the same key twice in one
+  batch. Nothing is written.
+
+The engine asks for `backfill_days` (14) of history from the connector's
+clock, so the first sync of an account has some history; a longer outage is a
+documented limitation (the window only moves forward with the clock).
+
+## Re-running after an interruption
+
+A job that failed halfway is retried from the start. Ingestion is idempotent,
+so rows already stored are recognised by their key, missing ones are added,
+and the id-less pending set is replaced atomically. Cleanup of identified
+pending rows happens only after a successful, complete fetch.
+
+## Acceptance
+
+`crates/sync/tests/acceptance.rs` replays the fake bank offline and checks the
+issue's scenario:
+
+- a connection with no reusable session, synced by the scheduler, ends in
+  `needs_user_action` and never surfaces a 2FA challenge;
+- an MCP trigger finds that same job, still without a challenge;
+- the owner resumes it: exactly one OTP, then a successful sync;
+- a second sync stores nothing twice;
+- another member gets `not found` and creates nothing.

@@ -284,6 +284,12 @@ pub struct Transaction {
     pub status: TransactionStatus,
     /// The bank's stable id, if it provides one.
     pub remote_id: Option<String>,
+    /// Which of several identical, id-less bank rows this is: the rank among
+    /// its twins (same booking date, amount, currency and normalized label),
+    /// as computed by the connector SDK. Only meaningful together with
+    /// [`Transaction::remote_id`]; pending rows the bank gives no id keep both
+    /// fields empty.
+    pub occurrence_index: Option<u32>,
     /// Budget category, if assigned. The category tree itself ships in M4.
     pub category: Option<CategoryId>,
     /// How the category was assigned.

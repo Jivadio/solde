@@ -483,21 +483,26 @@ pub fn assert_sends_nothing(report: &UnattendedReport) {
     );
 }
 
-/// Panics unless every booked transaction has a `remote_id` and all ids are
-/// unique. Pass ONE account's transactions: ids only need to be unique within
-/// an account (the engine keys them on `(account, remote_id)`).
+/// Panics unless every booked transaction has a `(remote_id,
+/// occurrence_index)` key and all keys are unique. Pass ONE account's
+/// transactions: keys only need to be unique within an account (the engine
+/// keys them on `(account, remote_id, occurrence_index)`).
 pub fn assert_unique_ids(transactions: &[RemoteTransaction]) {
     let mut seen = BTreeMap::new();
     for tx in transactions {
-        match &tx.remote_id {
-            Some(id) => {
-                if let Some(other) = seen.insert(id.clone(), tx) {
-                    panic!("duplicate remote_id {id}: {other:?} and {tx:?}");
+        match (&tx.remote_id, tx.occurrence_index) {
+            (Some(id), Some(index)) => {
+                if let Some(other) = seen.insert((id.clone(), index), tx) {
+                    panic!("duplicate transaction key ({id}, {index}): {other:?} and {tx:?}");
                 }
             }
-            None => assert!(
+            (Some(id), None) => panic!("remote_id {id} without an occurrence index: {tx:?}"),
+            (None, Some(index)) => {
+                panic!("occurrence index {index} without a remote_id: {tx:?}")
+            }
+            (None, None) => assert!(
                 tx.status == TransactionStatus::Pending,
-                "booked transaction without remote_id: {tx:?}"
+                "booked transaction without a remote_id: {tx:?}"
             ),
         }
     }
@@ -529,14 +534,17 @@ pub fn assert_twins_preserved(transactions: &[RemoteTransaction], min_groups: us
     );
 }
 
-/// Panics unless both runs produced exactly the same set of transaction ids.
+/// Panics unless both runs produced exactly the same set of transaction keys.
 pub fn assert_ids_stable(a: &[RemoteTransaction], b: &[RemoteTransaction]) {
-    let ids = |txs: &[RemoteTransaction]| {
-        let mut v: Vec<String> = txs.iter().filter_map(|t| t.remote_id.clone()).collect();
+    let keys = |txs: &[RemoteTransaction]| {
+        let mut v: Vec<(String, u32)> = txs
+            .iter()
+            .filter_map(|t| t.remote_id.clone().zip(t.occurrence_index))
+            .collect();
         v.sort();
         v
     };
-    assert_eq!(ids(a), ids(b), "transaction ids differ between runs");
+    assert_eq!(keys(a), keys(b), "transaction ids differ between runs");
 }
 
 /// Panics unless some pending transaction of `before` reappears in `after`

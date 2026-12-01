@@ -43,10 +43,12 @@ use std::sync::Arc;
 pub use error::{StoreError, StoreErrorClass};
 pub use migrate::{Migration, SCHEMA_VERSION};
 pub use model::{
-    AccountChanges, ApiToken, ApiTokenId, Invitation, InvitationId, NewAccount, NewApiToken,
-    NewInvitation, NewMember, NewSession, NewTransaction, NewUser, Session, SessionId, Timestamp,
-    UserCredentials,
+    AccountChanges, ApiToken, ApiTokenId, ConnectionSecrets, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
+    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Session, SessionId, SyncJob,
+    SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
+pub use solde_core_domain::SyncJobId;
 pub use sql::SqlStore;
 pub use store::{Backend, Store};
 

@@ -3,7 +3,10 @@
 //! backends (`TEXT` plus `CHECK` in the schema, never native enums).
 
 use chrono::NaiveDate;
-use solde_core_domain::{CategorySource, Date, Permission, Role, TransactionStatus};
+use solde_core_domain::{
+    CategorySource, Date, Permission, Role, SourceState, SyncJobStatus, SyncTriggerKind,
+    TransactionStatus,
+};
 
 use crate::StoreError;
 
@@ -68,6 +71,59 @@ pub(crate) fn category_source_from_text(text: &str) -> Result<CategorySource, St
         "manual" => Ok(CategorySource::Manual),
         "none" => Ok(CategorySource::None),
         _ => Err(StoreError::Corrupt("category source")),
+    }
+}
+
+pub(crate) fn source_state_to_text(state: SourceState) -> &'static str {
+    match state {
+        SourceState::Active => "active",
+        SourceState::PendingClaim => "pending_claim",
+    }
+}
+
+pub(crate) fn source_state_from_text(text: &str) -> Result<SourceState, StoreError> {
+    match text {
+        "active" => Ok(SourceState::Active),
+        "pending_claim" => Ok(SourceState::PendingClaim),
+        _ => Err(StoreError::Corrupt("account source state")),
+    }
+}
+
+pub(crate) fn job_status_to_text(status: SyncJobStatus) -> &'static str {
+    match status {
+        SyncJobStatus::Queued => "queued",
+        SyncJobStatus::Running => "running",
+        SyncJobStatus::NeedsUserAction => "needs_user_action",
+        SyncJobStatus::Succeeded => "succeeded",
+        SyncJobStatus::Failed => "failed",
+    }
+}
+
+pub(crate) fn job_status_from_text(text: &str) -> Result<SyncJobStatus, StoreError> {
+    match text {
+        "queued" => Ok(SyncJobStatus::Queued),
+        "running" => Ok(SyncJobStatus::Running),
+        "needs_user_action" => Ok(SyncJobStatus::NeedsUserAction),
+        "succeeded" => Ok(SyncJobStatus::Succeeded),
+        "failed" => Ok(SyncJobStatus::Failed),
+        _ => Err(StoreError::Corrupt("sync job status")),
+    }
+}
+
+pub(crate) fn trigger_kind_to_text(kind: SyncTriggerKind) -> &'static str {
+    match kind {
+        SyncTriggerKind::Scheduled => "scheduled",
+        SyncTriggerKind::Mcp => "mcp",
+        SyncTriggerKind::UserInteractive => "user_interactive",
+    }
+}
+
+pub(crate) fn trigger_kind_from_text(text: &str) -> Result<SyncTriggerKind, StoreError> {
+    match text {
+        "scheduled" => Ok(SyncTriggerKind::Scheduled),
+        "mcp" => Ok(SyncTriggerKind::Mcp),
+        "user_interactive" => Ok(SyncTriggerKind::UserInteractive),
+        _ => Err(StoreError::Corrupt("sync trigger kind")),
     }
 }
 

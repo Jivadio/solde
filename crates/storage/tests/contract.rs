@@ -18,12 +18,15 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountAccess, AccountId, AccountKind, CategorySource, Currency, Date, HouseholdId, Money,
-    Permission, Role, TransactionId, TransactionStatus, UserId, permission_on,
+    AccountAccess, AccountId, AccountKind, CategorySource, ConnectionId, Currency, Date,
+    HouseholdId, Money, Permission, Role, SourceState, SyncJobStatus, SyncTriggerKind,
+    TransactionId, TransactionStatus, UserId, permission_on,
 };
 use solde_storage::{
-    AccountChanges, Backend, NewAccount, NewApiToken, NewInvitation, NewMember, NewSession,
-    NewTransaction, NewUser, SCHEMA_VERSION, SqlStore, Store, StoreError, Timestamp,
+    AccountChanges, Backend, IncomingTransaction, NewAccount, NewAccountSource, NewApiToken,
+    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
+    SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule,
+    Timestamp,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -169,6 +172,7 @@ mod postgres_repeatable_read {
         concurrent_delete_and_revoke,
         concurrent_update_and_demote,
         concurrent_transaction_and_revoke,
+        concurrent_sync_job,
     );
 }
 
@@ -201,6 +205,10 @@ contracts!(
     transactions,
     booked_totals,
     q_date,
+    connections_and_sources,
+    sync_jobs,
+    sync_schedules,
+    ingestion,
     concurrent_bootstrap,
     last_owner,
     concurrent_last_owner,
@@ -209,6 +217,7 @@ contracts!(
     concurrent_share_and_revoke,
     concurrent_delete_and_revoke,
     concurrent_transaction_and_revoke,
+    concurrent_sync_job,
 );
 
 // --- Helpers ----------------------------------------------------------
@@ -260,6 +269,45 @@ fn manual(account_id: AccountId, booking: Date, minor: i64, label: &str) -> NewT
         amount: Money::from_minor(minor, Currency::EUR),
         label: label.to_owned(),
         status: TransactionStatus::Booked,
+    }
+}
+
+/// A fake bank connection owned by `owner`, with opaque sealed blobs.
+fn connection(home: HouseholdId, owner: UserId) -> NewConnection {
+    NewConnection {
+        household_id: home,
+        owner_user_id: owner,
+        connector_id: "fake-bank".to_owned(),
+        sealed_credentials: "sealed-fake-credentials".to_owned(),
+        sealed_session: None,
+    }
+}
+
+/// A job trigger with no requester.
+fn job(home: HouseholdId, connection_id: ConnectionId) -> NewSyncJob {
+    NewSyncJob {
+        connection_id,
+        household_id: home,
+        requested_by: None,
+        trigger: SyncTriggerKind::Scheduled,
+    }
+}
+
+/// One transaction as a connector would report it.
+fn incoming(
+    remote: Option<(&str, u32)>,
+    booking: Date,
+    minor: i64,
+    status: TransactionStatus,
+) -> IncomingTransaction {
+    IncomingTransaction {
+        remote_id: remote.map(|(id, _)| id.to_owned()),
+        occurrence_index: remote.map(|(_, index)| index),
+        booking_date: booking,
+        value_date: None,
+        amount: Money::from_minor(minor, Currency::EUR),
+        label: "Fake entry".to_owned(),
+        status,
     }
 }
 
@@ -1435,6 +1483,745 @@ async fn q_date(store: Arc<dyn Store>) {
             .len(),
         2,
         "refused dates wrote nothing"
+    );
+}
+
+async fn connections_and_sources(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let created = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    assert_eq!(created.household_id, home);
+    assert_eq!(created.owner_user_id, alice);
+    assert_eq!(created.connector_id, "fake-bank");
+    assert_eq!(
+        store.get_connection(created.id).await.expect("get"),
+        Some(created.clone())
+    );
+    assert_eq!(
+        store.list_connections(home).await.expect("list"),
+        vec![created.clone()]
+    );
+    assert_eq!(
+        store
+            .get_connection(ConnectionId::from_u128(999))
+            .await
+            .expect("unknown"),
+        None
+    );
+
+    // The owner must belong to the household.
+    let foreign = store
+        .create_connection(NewConnection {
+            household_id: HouseholdId::from_u128(999),
+            ..connection(home, alice)
+        })
+        .await;
+    assert!(
+        matches!(foreign, Err(StoreError::MissingReference)),
+        "{foreign:?}"
+    );
+
+    // Sealed blobs round-trip untouched: storage never reads them.
+    let secrets = store
+        .connection_secrets(created.id)
+        .await
+        .expect("secrets")
+        .expect("exists");
+    assert_eq!(secrets.sealed_credentials, "sealed-fake-credentials");
+    assert_eq!(secrets.sealed_session, None);
+    assert!(
+        store
+            .set_connection_session(created.id, Some("sealed-session-1".to_owned()))
+            .await
+            .expect("session")
+    );
+    assert!(
+        store
+            .set_connection_credentials(created.id, "sealed-credentials-2".to_owned())
+            .await
+            .expect("credentials")
+    );
+    let secrets = store
+        .connection_secrets(created.id)
+        .await
+        .expect("secrets")
+        .expect("exists");
+    assert_eq!(secrets.sealed_credentials, "sealed-credentials-2");
+    assert_eq!(secrets.sealed_session.as_deref(), Some("sealed-session-1"));
+    assert!(
+        !store
+            .set_connection_session(ConnectionId::from_u128(998), None)
+            .await
+            .expect("unknown")
+    );
+
+    // Account sources: keyed by the bank's account id within the
+    // connection, so a second sync updates one row.
+    let account = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("account");
+    let source = NewAccountSource {
+        account_id: account.id,
+        connection_id: created.id,
+        remote_account_id: "CHK-001".to_owned(),
+        authoritative: true,
+        state: SourceState::Active,
+    };
+    let stored = store
+        .upsert_account_source(source.clone())
+        .await
+        .expect("source");
+    assert_eq!(stored.account_id, account.id);
+    assert!(stored.authoritative);
+    assert_eq!(stored.state, SourceState::Active);
+    let updated = store
+        .upsert_account_source(NewAccountSource {
+            state: SourceState::PendingClaim,
+            ..source.clone()
+        })
+        .await
+        .expect("update");
+    assert_eq!(updated.id, stored.id, "same bank account, same row");
+    assert_eq!(updated.state, SourceState::PendingClaim);
+    assert_eq!(
+        store
+            .list_connection_sources(created.id)
+            .await
+            .expect("sources"),
+        vec![updated]
+    );
+    assert_eq!(
+        store
+            .list_account_sources(account.id)
+            .await
+            .expect("sources"),
+        vec![updated]
+    );
+
+    // The authoritative flag moves with the newest source, one per account.
+    let second = store
+        .create_connection(connection(home, bob))
+        .await
+        .expect("second connection");
+    store
+        .upsert_account_source(NewAccountSource {
+            connection_id: second.id,
+            ..source.clone()
+        })
+        .await
+        .expect("second source");
+    let first = store
+        .list_connection_sources(created.id)
+        .await
+        .expect("first")
+        .pop()
+        .expect("exists");
+    assert!(!first.authoritative, "only one authoritative source");
+    let sources = store
+        .list_account_sources(account.id)
+        .await
+        .expect("sources");
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources.iter().filter(|s| s.authoritative).count(), 1);
+
+    // A source needs both the account and the connection in one household.
+    let orphan = store
+        .upsert_account_source(NewAccountSource {
+            account_id: AccountId::from_u128(997),
+            ..source
+        })
+        .await;
+    assert!(
+        matches!(orphan, Err(StoreError::MissingReference)),
+        "{orphan:?}"
+    );
+}
+
+/// Timestamps used by the sync contracts: microsecond precision, like the
+/// store keeps them.
+fn at_micros(seconds: i64) -> Timestamp {
+    Utc.timestamp_opt(1_800_000_000 + seconds, 123_456_000)
+        .single()
+        .expect("valid instant")
+}
+
+async fn sync_jobs(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    let created = store
+        .ensure_sync_job(job(home, connection.id))
+        .await
+        .expect("job");
+    assert_eq!(created.status, SyncJobStatus::Queued);
+    assert_eq!(created.attempts, 0);
+    assert_eq!(
+        store.get_sync_job(created.id).await.expect("get"),
+        Some(created.clone())
+    );
+
+    // A second trigger finds the active job instead of creating another,
+    // whatever asked for it.
+    let same = store
+        .ensure_sync_job(NewSyncJob {
+            requested_by: Some(alice),
+            trigger: SyncTriggerKind::Mcp,
+            ..job(home, connection.id)
+        })
+        .await
+        .expect("same job");
+    assert_eq!(same.id, created.id);
+    assert_eq!(
+        store
+            .active_sync_job(connection.id)
+            .await
+            .expect("active")
+            .map(|j| j.id),
+        Some(created.id)
+    );
+
+    // One worker claims it for a lease; nothing else is due meanwhile.
+    let now = at_micros(0);
+    let lease = store
+        .claim_due_sync_job("worker-1", now, at_micros(30))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(lease.job.id, created.id);
+    assert_eq!(lease.token, 1);
+    assert_eq!(lease.job.status, SyncJobStatus::Running);
+    assert_eq!(lease.job.attempts, 1);
+    assert!(
+        store
+            .claim_due_sync_job("worker-2", at_micros(1), at_micros(31))
+            .await
+            .expect("claim")
+            .is_none(),
+        "a live lease cannot be stolen"
+    );
+
+    // A stale fencing token can neither renew nor finish.
+    let stale = SyncJobLease {
+        token: lease.token + 1,
+        ..lease.clone()
+    };
+    assert!(
+        !store
+            .renew_sync_job_lease(&stale, at_micros(60))
+            .await
+            .expect("stale renew")
+    );
+    assert!(
+        store
+            .renew_sync_job_lease(&lease, at_micros(60))
+            .await
+            .expect("renew")
+    );
+    assert!(
+        !store
+            .finish_sync_job(&stale, SyncJobOutcome::Succeeded, at_micros(61))
+            .await
+            .expect("stale finish")
+    );
+    assert!(
+        store
+            .finish_sync_job(&lease, SyncJobOutcome::Succeeded, at_micros(61))
+            .await
+            .expect("finish")
+    );
+    let done = store
+        .get_sync_job(created.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(done.status, SyncJobStatus::Succeeded);
+    assert!(done.finished_at.is_some());
+
+    // A terminal job no longer occupies the connection.
+    let retried = store
+        .ensure_sync_job(job(home, connection.id))
+        .await
+        .expect("new job");
+    assert_ne!(retried.id, created.id);
+    let lease = store
+        .claim_due_sync_job("worker-1", at_micros(70), at_micros(100))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert!(
+        store
+            .finish_sync_job(
+                &lease,
+                SyncJobOutcome::Retry { at: at_micros(200) },
+                at_micros(80)
+            )
+            .await
+            .expect("retry")
+    );
+    assert!(
+        store
+            .claim_due_sync_job("worker-2", at_micros(199), at_micros(229))
+            .await
+            .expect("early")
+            .is_none(),
+        "a retry waits for its instant"
+    );
+    let again = store
+        .claim_due_sync_job("worker-2", at_micros(200), at_micros(230))
+        .await
+        .expect("due again")
+        .expect("retry");
+    assert_eq!(again.job.attempts, 2);
+
+    // An expired lease frees the job for another worker, which fences the
+    // first one out.
+    let third = store
+        .claim_due_sync_job("worker-3", at_micros(231), at_micros(261))
+        .await
+        .expect("reclaim")
+        .expect("expired lease");
+    assert_eq!(third.token, again.token + 1);
+    assert!(
+        !store
+            .finish_sync_job(&again, SyncJobOutcome::Succeeded, at_micros(232))
+            .await
+            .expect("stale worker")
+    );
+    assert!(
+        store
+            .finish_sync_job(&third, SyncJobOutcome::NeedsUserAction, at_micros(233))
+            .await
+            .expect("needs action")
+    );
+
+    // NeedsUserAction stays active: only the owner may resume that same job.
+    let waiting = store
+        .active_sync_job(connection.id)
+        .await
+        .expect("active")
+        .expect("waiting");
+    assert_eq!(waiting.status, SyncJobStatus::NeedsUserAction);
+    assert_eq!(waiting.id, retried.id);
+    assert!(
+        matches!(
+            store
+                .resume_sync_job(bob, connection.id, at_micros(234))
+                .await,
+            Err(StoreError::NotFound)
+        ),
+        "another member learns nothing"
+    );
+    assert!(matches!(
+        store
+            .resume_sync_job(UserId::from_u128(996), connection.id, at_micros(234))
+            .await,
+        Err(StoreError::NotFound)
+    ));
+    let resumed = store
+        .resume_sync_job(alice, connection.id, at_micros(234))
+        .await
+        .expect("resume");
+    assert_eq!(resumed.id, waiting.id);
+    assert_eq!(resumed.status, SyncJobStatus::Queued);
+    assert_eq!(resumed.trigger, SyncTriggerKind::UserInteractive);
+    assert!(
+        matches!(
+            store
+                .resume_sync_job(alice, connection.id, at_micros(235))
+                .await,
+            Err(StoreError::Conflict)
+        ),
+        "nothing to resume once queued"
+    );
+}
+
+/// Two triggers at the same time: exactly one active job per connection.
+async fn concurrent_sync_job(store: Arc<dyn Store>) {
+    let (home, alice, _) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let store = Arc::clone(&store);
+        let connection_id = connection.id;
+        tasks.push(tokio::spawn(async move {
+            store
+                .ensure_sync_job(NewSyncJob {
+                    connection_id,
+                    household_id: home,
+                    requested_by: None,
+                    trigger: SyncTriggerKind::Scheduled,
+                })
+                .await
+                .map(|job| job.id)
+        }));
+    }
+    let mut ids = Vec::new();
+    for task in tasks {
+        ids.push(task.await.expect("task").expect("job"));
+    }
+    ids.dedup();
+    assert_eq!(ids.len(), 1, "exactly one active job: {ids:?}");
+}
+
+async fn sync_schedules(store: Arc<dyn Store>) {
+    let (home, alice, _) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    assert!(
+        store
+            .due_sync_schedule(at_micros(0))
+            .await
+            .expect("none")
+            .is_none()
+    );
+    let schedule = SyncSchedule {
+        connection_id: connection.id,
+        interval_seconds: 21_600,
+        next_run_at: at_micros(100),
+        enabled: true,
+    };
+    assert_eq!(
+        store.set_sync_schedule(schedule).await.expect("set"),
+        schedule
+    );
+    assert!(
+        store
+            .due_sync_schedule(at_micros(99))
+            .await
+            .expect("early")
+            .is_none()
+    );
+    assert_eq!(
+        store.due_sync_schedule(at_micros(100)).await.expect("due"),
+        Some(schedule)
+    );
+    // Setting it again replaces the row rather than adding one.
+    assert!(
+        store
+            .set_sync_schedule(SyncSchedule {
+                next_run_at: at_micros(50),
+                ..schedule
+            })
+            .await
+            .expect("replace")
+            .next_run_at
+            == at_micros(50)
+    );
+    assert!(
+        store
+            .advance_sync_schedule(connection.id, at_micros(200))
+            .await
+            .expect("advance")
+    );
+    assert!(
+        store
+            .set_sync_schedule_enabled(connection.id, false)
+            .await
+            .expect("disable")
+    );
+    assert!(
+        store
+            .due_sync_schedule(at_micros(200))
+            .await
+            .expect("disabled")
+            .is_none(),
+        "a disabled schedule never runs"
+    );
+    assert!(
+        !store
+            .advance_sync_schedule(ConnectionId::from_u128(995), at_micros(1))
+            .await
+            .expect("unknown")
+    );
+}
+
+async fn ingestion(store: Arc<dyn Store>) {
+    let (home, alice, _) = household(&*store).await;
+    let account = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("account");
+    let now = at_micros(0);
+    let day = |d: u8| date(2026, 1, d);
+    let salary = incoming(
+        Some(("bk-1", 0)),
+        day(10),
+        250_000,
+        TransactionStatus::Booked,
+    );
+
+    // A booked row is stored once, however many times it arrives.
+    store
+        .ingest_transactions(account.id, vec![salary.clone()], day(1), day(31), now)
+        .await
+        .expect("first");
+    store
+        .ingest_transactions(account.id, vec![salary.clone()], day(1), day(31), now)
+        .await
+        .expect("again");
+    let listed = store.list_transactions(account.id, 10).await.expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].remote_id.as_deref(), Some("bk-1"));
+    assert_eq!(listed[0].occurrence_index, Some(0));
+
+    // Twins: the same content under two occurrence indexes.
+    for index in [0, 1] {
+        store
+            .ingest_transactions(
+                account.id,
+                vec![incoming(
+                    Some(("bk-twin", index)),
+                    day(11),
+                    -350,
+                    TransactionStatus::Booked,
+                )],
+                day(1),
+                day(31),
+                now,
+            )
+            .await
+            .expect("twin");
+    }
+    let twins = store
+        .list_transactions(account.id, 10)
+        .await
+        .expect("list")
+        .into_iter()
+        .filter(|t| t.remote_id.as_deref() == Some("bk-twin"))
+        .count();
+    assert_eq!(twins, 2, "both twins are kept");
+
+    // Pending -> booked on the same key updates one row.
+    store
+        .ingest_transactions(
+            account.id,
+            vec![incoming(
+                Some(("bk-2", 0)),
+                day(12),
+                -1_000,
+                TransactionStatus::Pending,
+            )],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("pending");
+    store
+        .ingest_transactions(
+            account.id,
+            vec![incoming(
+                Some(("bk-2", 0)),
+                day(12),
+                -1_000,
+                TransactionStatus::Booked,
+            )],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("booked");
+    let booked = store
+        .list_transactions(account.id, 10)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|t| t.remote_id.as_deref() == Some("bk-2"))
+        .expect("exists");
+    assert_eq!(booked.status, TransactionStatus::Booked);
+
+    // The bank books it under a new id: the local row keeps its id.
+    store
+        .ingest_transactions(
+            account.id,
+            vec![incoming(
+                Some(("bk-3", 0)),
+                day(13),
+                -500,
+                TransactionStatus::Pending,
+            )],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("pending");
+    let pending = store
+        .list_transactions(account.id, 10)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|t| t.remote_id.as_deref() == Some("bk-3"))
+        .expect("exists");
+    store
+        .ingest_transactions(
+            account.id,
+            vec![incoming(
+                Some(("bk-3-booked", 0)),
+                day(13),
+                -500,
+                TransactionStatus::Booked,
+            )],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("booked under a new id");
+    let paired = store
+        .get_transaction(pending.id)
+        .await
+        .expect("get")
+        .expect("still there");
+    assert_eq!(paired.remote_id.as_deref(), Some("bk-3-booked"));
+    assert_eq!(paired.status, TransactionStatus::Booked);
+    assert_eq!(
+        store
+            .list_transactions(account.id, 10)
+            .await
+            .expect("list")
+            .into_iter()
+            .filter(|t| t.booking_date == day(13))
+            .count(),
+        1,
+        "the paired row is not double-counted"
+    );
+
+    // Id-less pending rows are one replaceable set.
+    store
+        .ingest_transactions(
+            account.id,
+            vec![
+                incoming(None, day(14), -300, TransactionStatus::Pending),
+                incoming(None, day(14), -300, TransactionStatus::Pending),
+            ],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("ghosts");
+    let ghosts = store
+        .list_transactions(account.id, 20)
+        .await
+        .expect("list")
+        .into_iter()
+        .filter(|t| t.remote_id.is_none())
+        .count();
+    assert_eq!(ghosts, 2);
+    store
+        .ingest_transactions(account.id, Vec::new(), day(1), day(31), now)
+        .await
+        .expect("replace");
+    assert_eq!(
+        store
+            .list_transactions(account.id, 20)
+            .await
+            .expect("list")
+            .into_iter()
+            .filter(|t| t.remote_id.is_none())
+            .count(),
+        0,
+        "the old set is gone"
+    );
+
+    // An identified pending row disappears once a complete fetch stops
+    // returning it, but only for booking days the fetch covers.
+    store
+        .ingest_transactions(
+            account.id,
+            vec![incoming(
+                Some(("bk-day20", 0)),
+                day(20),
+                -700,
+                TransactionStatus::Pending,
+            )],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("pending");
+    store
+        .ingest_transactions(account.id, Vec::new(), day(1), day(19), now)
+        .await
+        .expect("partial fetch");
+    assert!(
+        store
+            .list_transactions(account.id, 20)
+            .await
+            .expect("list")
+            .iter()
+            .any(|t| t.remote_id.as_deref() == Some("bk-day20")),
+        "an uncovered day keeps its pending row"
+    );
+    store
+        .ingest_transactions(account.id, Vec::new(), day(1), day(31), now)
+        .await
+        .expect("complete fetch");
+    assert!(
+        !store
+            .list_transactions(account.id, 20)
+            .await
+            .expect("list")
+            .iter()
+            .any(|t| t.remote_id.as_deref() == Some("bk-day20")),
+        "the cancelled pending row is gone"
+    );
+
+    // Inconsistent input is refused, and nothing is written.
+    let before = store
+        .list_transactions(account.id, 50)
+        .await
+        .expect("list")
+        .len();
+    let invalid = [
+        incoming(None, day(1), 1, TransactionStatus::Booked),
+        IncomingTransaction {
+            occurrence_index: None,
+            ..incoming(Some(("bk-x", 0)), day(1), 1, TransactionStatus::Booked)
+        },
+        IncomingTransaction {
+            remote_id: None,
+            ..incoming(Some(("bk-x", 0)), day(1), 1, TransactionStatus::Pending)
+        },
+    ];
+    for bad in invalid {
+        let result = store
+            .ingest_transactions(account.id, vec![bad], day(1), day(31), now)
+            .await;
+        assert!(
+            matches!(result, Err(StoreError::InvalidIngestion(_))),
+            "{result:?}"
+        );
+    }
+    let twin = incoming(Some(("bk-dup", 0)), day(1), 1, TransactionStatus::Booked);
+    let duplicate = store
+        .ingest_transactions(account.id, vec![twin.clone(), twin], day(1), day(31), now)
+        .await;
+    assert!(
+        matches!(duplicate, Err(StoreError::InvalidIngestion(_))),
+        "{duplicate:?}"
+    );
+    assert_eq!(
+        store
+            .list_transactions(account.id, 50)
+            .await
+            .expect("list")
+            .len(),
+        before,
+        "refused batches wrote nothing"
     );
 }
 

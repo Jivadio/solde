@@ -19,7 +19,7 @@
 ## Secrets boundary
 
 - Only `crates/sync` depends on `crates/secrets` (`MasterKey`, `Vault`). `api` and `mcp` reach sync through `sync-facade`, which does not depend on `secrets`; `mcp` only gets the trigger capability, never credential or challenge intake. CI verifies this on the transitive dependency closure (`cargo xtask check-deps`); the rules shown in the README are a simplified view.
-- Credentials are sealed immediately on intake; they are decrypted per sync job into a non-clonable, zeroized value consumed by the connector, never cached. Session blobs (cookies, tokens) are secrets too.
+- Credentials are sealed immediately on intake; they are only opened for an interactive sync of the connection owner, into a non-clonable, zeroized value consumed by the connector and never cached. An unattended sync never holds them at all. Session blobs (cookies, tokens) are secrets too: stored sealed, opened per job, never logged.
 
 ## Encryption
 

@@ -160,9 +160,14 @@ pub enum SyncJobStatus {
     Queued,
     /// Currently running.
     Running,
+    /// Waiting for the connection owner: an unattended sync needed strong
+    /// authentication. The job stays active, so no new job starts for the
+    /// connection until the owner resumes it.
+    NeedsUserAction,
     /// Finished and stored new data.
     Succeeded,
-    /// Finished without storing (error or refused challenge while unattended).
+    /// Finished without storing: a permanent connector error, or a retry
+    /// budget that ran out.
     Failed,
 }
 

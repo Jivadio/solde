@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Stable transaction ids for banks that provide none.
 //!
-//! `remote_id = "syn1:" + hex(sha256(booking_date, amount_minor, currency, normalized_label))[..32] + ":" + occurrence_index`
-//!
-//! `occurrence_index` is the rank of the transaction among its identical twins
-//! (same day, amount, currency and normalized label), in the order the bank
-//! returned them. Two identical coffees on the same day therefore get `...:0` and
-//! `...:1` and are both kept.
+//! `remote_id = "syn2:" + hex(sha256(booking_date, amount_minor, currency,
+//! normalized_label))[..32]`, and `occurrence_index` = the rank of the
+//! transaction among its identical twins (same day, amount, currency and
+//! normalized label), in the order the bank returned them. Two identical
+//! coffees on the same day therefore share one `remote_id` and get
+//! `occurrence_index` 0 and 1, and are both kept: the engine's ingestion key
+//! is `(account, remote_id, occurrence_index)`.
 //!
 //! The index is only meaningful over a COMPLETE booking day: if a day is cut
 //! by pagination or is still in progress (today), the same transaction could
@@ -16,11 +17,13 @@
 //! booking day, so the first day is complete too.
 //!
 //! Ids are unique per account, not globally: the sync engine keys
-//! transactions on `(account, remote_id)`, so call this once per account.
+//! transactions on `(account, remote_id, occurrence_index)`, so call this once
+//! per account.
 //!
-//! Pending transactions without a bank id keep `remote_id = None`. On each
-//! sync the engine replaces an account's id-less pending transactions as a
-//! whole set, and pairs them with their booked version by amount and date.
+//! Pending transactions without a bank id keep `remote_id = None` and
+//! `occurrence_index = None`. On each sync the engine replaces an account's
+//! id-less pending transactions as a whole set, and pairs them with their
+//! booked version by amount and date.
 
 use std::collections::BTreeMap;
 
@@ -30,15 +33,16 @@ use sha2::{Digest, Sha256};
 use crate::dto::{RemoteTransaction, TransactionStatus};
 
 /// Prefix of synthesized ids (`syn` + algorithm version).
-pub const SYNTHETIC_PREFIX: &str = "syn1:";
+pub const SYNTHETIC_PREFIX: &str = "syn2:";
 
-/// Fills `remote_id` for booked transactions that have none (see the
-/// [module docs](self)).
+/// Fills `remote_id` and `occurrence_index` for booked transactions that have
+/// no bank id (see the [module docs](self)).
 ///
-/// - Transactions with a bank id are kept unchanged. An empty or
-///   whitespace-only id counts as missing.
-/// - Pending transactions without a bank id are kept with `remote_id = None`
-///   (see the [module docs](self)).
+/// - Transactions with a bank id keep it, with occurrence index 0 (a bank id
+///   is unique within its account). An empty or whitespace-only id counts as
+///   missing.
+/// - Pending transactions without a bank id keep `remote_id = None` and
+///   `occurrence_index = None` (see the [module docs](self)).
 /// - Booked transactions without a bank id dated after `last_complete_day`
 ///   are dropped (truncated day).
 ///
@@ -51,14 +55,19 @@ pub fn synthesize_remote_ids(
     transactions
         .into_iter()
         .filter_map(|mut tx| {
-            if tx
+            let named = tx
                 .remote_id
                 .as_deref()
-                .is_some_and(|id| id.trim().is_empty())
-            {
+                .is_some_and(|id| !id.trim().is_empty());
+            if !named {
                 tx.remote_id = None;
             }
-            if tx.remote_id.is_some() || tx.status == TransactionStatus::Pending {
+            if named {
+                tx.occurrence_index = Some(tx.occurrence_index.unwrap_or(0));
+                return Some(tx);
+            }
+            if tx.status == TransactionStatus::Pending {
+                tx.occurrence_index = None;
                 return Some(tx);
             }
             if tx.booking_date > last_complete_day {
@@ -66,7 +75,8 @@ pub fn synthesize_remote_ids(
             }
             let digest = content_hash(&tx);
             let index = occurrences.entry(digest.clone()).or_insert(0);
-            tx.remote_id = Some(format!("{SYNTHETIC_PREFIX}{digest}:{index}"));
+            tx.remote_id = Some(format!("{SYNTHETIC_PREFIX}{digest}"));
+            tx.occurrence_index = Some(u32::try_from(*index).unwrap_or(u32::MAX));
             *index += 1;
             Some(tx)
         })
@@ -127,14 +137,19 @@ mod tests {
         // Truncated day dropped, pending kept without id, bank id kept.
         assert_eq!(out.len(), 5);
         assert_eq!(out[0].remote_id, None);
+        assert_eq!(out[0].occurrence_index, None);
         assert_eq!(out[4].remote_id.as_deref(), Some("bank-42"));
+        assert_eq!(out[4].occurrence_index, Some(0));
         let (a, b, c) = (
             out[1].remote_id.clone().unwrap(),
             out[2].remote_id.clone().unwrap(),
             out[3].remote_id.clone().unwrap(),
         );
-        assert!(a.starts_with(SYNTHETIC_PREFIX) && a.ends_with(":0"), "{a}");
-        assert_eq!(a.trim_end_matches(":0"), b.trim_end_matches(":1"));
+        assert!(a.starts_with(SYNTHETIC_PREFIX), "{a}");
+        assert!(!a.contains(':') || a.matches(':').count() == 1, "{a}");
+        assert_eq!(a, b, "twins share the content id");
+        assert_eq!(out[1].occurrence_index, Some(0));
+        assert_eq!(out[2].occurrence_index, Some(1));
         assert_ne!(a, c);
         // Deterministic across runs.
         assert_eq!(synthesize_remote_ids(input, day(15)), out);
@@ -151,7 +166,9 @@ mod tests {
             out[1].remote_id.clone().unwrap(),
         );
         assert!(a.starts_with(SYNTHETIC_PREFIX), "{a}");
-        assert_ne!(a, b);
+        assert_eq!(a, b);
+        assert_eq!(out[0].occurrence_index, Some(0));
+        assert_eq!(out[1].occurrence_index, Some(1));
     }
 
     #[test]
@@ -173,8 +190,9 @@ mod tests {
             out[0].remote_id.clone().unwrap(),
             out[1].remote_id.clone().unwrap(),
         );
-        assert!(a.ends_with(":0") && b.ends_with(":0"));
         assert_ne!(a, b);
+        assert_eq!(out[0].occurrence_index, Some(0));
+        assert_eq!(out[1].occurrence_index, Some(0));
         assert!(synthesize_remote_ids(Vec::new(), day(15)).is_empty());
     }
 
