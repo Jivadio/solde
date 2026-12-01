@@ -2,7 +2,7 @@
 # the nearest clippy.toml, so this one replaces the workspace root file here).
 #
 # Bank connectors must do all network I/O through the SDK clients
-# (`HttpClient`, `BrowserClient`), and have no business starting or ending
+# (`HttpClient`, `BrowserClient`, `WsClient`), and have no business starting or ending
 # processes or touching the environment. Direct HTTP, WebSocket and socket
 # types, processes (including `exit` and `abort`) and environment access are
 # banned below. `solde-connector-sdk` lifts the ban with a crate-level
@@ -39,6 +39,9 @@ disallowed-methods = [
     { path = "std::net::UdpSocket::bind", reason = "connectors must not open sockets" },
     { path = "reqwest::get", reason = "use solde_connector_sdk::http::HttpClient", allow-invalid = true },
     { path = "tokio_tungstenite::connect_async", reason = "WebSockets go through the SDK", allow-invalid = true },
+    { path = "tokio_tungstenite::connect_async_with_config", reason = "WebSockets go through the SDK", allow-invalid = true },
+    { path = "tokio_tungstenite::connect_async_tls_with_config", reason = "WebSockets go through the SDK", allow-invalid = true },
+    { path = "tokio_tungstenite::client_async", reason = "WebSockets go through the SDK", allow-invalid = true },
     { path = "std::process::Command::new", reason = "connectors must not start processes" },
     { path = "std::process::exit", reason = "connectors return errors; they never end the process" },
     { path = "std::process::abort", reason = "connectors return errors; they never end the process" },
@@ -66,7 +69,8 @@ disallowed-methods = [
     { path = "std::fs::File::create", reason = "connectors do not touch the file system" },
     # The HTTP client and the login context come from the sync engine
     # (ConnectorEnv, login's `ctx`), never from the connector itself. Tests use
-    # the testkit (replay_env, live_env, record_env, interactive, ScriptedBrowser).
+    # the testkit (replay_env, live_env, record_env, interactive, ScriptedBrowser,
+    # replay_ws, live_ws, record_ws, ScriptedWs).
     { path = "solde_connector_sdk::http::HttpClient::new", reason = "the HTTP client comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::http::HttpClient::replay", reason = "the HTTP client comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::LoginContext::interactive", reason = "only the sync engine builds login contexts", allow-invalid = true },
@@ -74,4 +78,7 @@ disallowed-methods = [
     { path = "solde_connector_sdk::browser::BrowserClient::new", reason = "the browser comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::browser::BrowserClient::from_env", reason = "the browser comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::browser::BrowserClient::from_backend", reason = "the browser comes from the ConnectorEnv; tests use testkit::ScriptedBrowser::client", allow-invalid = true },
+    { path = "solde_connector_sdk::ws::WsClient::new", reason = "the WebSocket client comes from the ConnectorEnv", allow-invalid = true },
+    { path = "solde_connector_sdk::ws::WsClient::replay", reason = "the WebSocket client comes from the ConnectorEnv; tests use testkit::replay_ws", allow-invalid = true },
+    { path = "solde_connector_sdk::ws::WsClient::from_backend", reason = "the WebSocket client comes from the ConnectorEnv; tests use testkit::ScriptedWs::client", allow-invalid = true },
 ]

@@ -9,7 +9,8 @@
 //! - pending becoming booked ([`assert_pending_became_booked`]).
 //!
 //! Helpers panic with a readable message when a check fails. Tests stay
-//! offline: HTTP is replayed ([`replay_env`]) and the browser is scripted
+//! offline: HTTP is replayed ([`replay_env`]), WebSockets are replayed
+//! ([`replay_ws`]) or scripted ([`ScriptedWs`]) and the browser is scripted
 //! ([`ScriptedBrowser`]).
 
 use std::cell::RefCell;
@@ -286,6 +287,39 @@ pub fn replay_env(
         Err(e) => panic!("cannot build the replay client: {e}"),
     };
     (ConnectorEnv::new(http.clone(), Clock::fixed(today)), http)
+}
+
+/// A live [`WsClient`] (`wss://` only) for a local `#[ignore]` test:
+/// `live_env(zone).with_ws(live_ws())`.
+pub fn live_ws() -> WsClient {
+    match WsClient::new(crate::ws::WsConfig::live()) {
+        Ok(ws) => ws,
+        Err(e) => panic!("cannot build the live WebSocket client: {e}"),
+    }
+}
+
+/// A recording [`WsClient`]: every connection, its received frames scrubbed
+/// by `scrubber`, is written to `dir` (one file per connection). Give it a
+/// directory of its own (not the HTTP one) and a scrubber with your bank's
+/// keys; review the files before copying any in.
+pub fn record_ws(dir: impl Into<std::path::PathBuf>, scrubber: crate::scrub::Scrubber) -> WsClient {
+    match WsClient::new(crate::ws::WsConfig::record_with(dir, scrubber)) {
+        Ok(ws) => ws,
+        Err(e) => panic!("cannot build the recording WebSocket client: {e}"),
+    }
+}
+
+/// A [`WsClient`] replaying the WebSocket fixtures of `dir` (strict):
+/// `env.with_ws(replay_ws(dir))`.
+pub fn replay_ws(dir: impl AsRef<std::path::Path>) -> WsClient {
+    let set = match crate::ws::WsFixtureSet::from_dir(dir) {
+        Ok(set) => set,
+        Err(e) => panic!("cannot load WebSocket fixtures: {e}"),
+    };
+    match WsClient::replay(set) {
+        Ok(ws) => ws,
+        Err(e) => panic!("cannot build the WebSocket replay client: {e}"),
+    }
 }
 
 /// A scripted answer for [`ScriptedInteraction`].
