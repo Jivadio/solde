@@ -90,7 +90,11 @@ pub async fn run_from_state(
     for delay in &options.probes {
         probe_session(&mut report, &replayer, state, &[*delay], logged_in).await;
         on_update(&report);
-        if report.probes.last().is_some_and(|p| p.outcome == "SESSION_EXPIRED") {
+        if report
+            .probes
+            .last()
+            .is_some_and(|p| p.outcome == "SESSION_EXPIRED")
+        {
             break;
         }
     }
