@@ -16,7 +16,7 @@ use chrono::NaiveDate;
 use solde_connector_sdk::http::{HttpClient, HttpConfig};
 
 use crate::driver::{Driver, DriverCommand, Prompter};
-use crate::replay::Replayer;
+use crate::replay::{Replayer, SessionState};
 use crate::report::{Report, collect, probe_session, step_token};
 use crate::site::Site;
 
@@ -55,6 +55,19 @@ pub async fn run(
             return report;
         }
     };
+    run_from_state(site, &state, options, report, &mut |_| {}).await
+}
+
+/// Everything after the login: replay chain, accounts, transactions, probes.
+/// `on_update` sees the report after each stage (the web tool writes it out
+/// so a long probe run can be read before it ends). Never returns a secret.
+pub async fn run_from_state(
+    site: &Site,
+    state: &SessionState,
+    options: &Options,
+    mut report: Report,
+    on_update: &mut dyn FnMut(&Report),
+) -> Report {
     report.login.cookie_count = state.cookies.len();
     report.login.authorize_param_names = state.authorize_params.keys().cloned().collect();
 
@@ -65,12 +78,22 @@ pub async fn run(
             return report;
         }
     };
-    let replayer = Replayer::new(site, http, &state);
+    let replayer = Replayer::new(site, http, state);
     let logged_in = Instant::now();
-    if let Ok(token) = step_token(&mut report, &replayer, &state).await {
+    if let Ok(token) = step_token(&mut report, &replayer, state).await {
         let _ = collect(&mut report, &replayer, &token, options.today, options.days).await;
     }
-    probe_session(&mut report, &replayer, &state, &options.probes, logged_in).await;
+    on_update(&report);
+    if options.probes.is_empty() {
+        probe_session(&mut report, &replayer, state, &[], logged_in).await;
+    }
+    for delay in &options.probes {
+        probe_session(&mut report, &replayer, state, &[*delay], logged_in).await;
+        on_update(&report);
+        if report.probes.last().is_some_and(|p| p.outcome == "SESSION_EXPIRED") {
+            break;
+        }
+    }
     report
 }
 

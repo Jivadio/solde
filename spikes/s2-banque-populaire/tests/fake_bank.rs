@@ -266,7 +266,7 @@ fn scratch(name: &str) -> std::path::PathBuf {
 }
 
 fn assert_scrubbed(json: &str) {
-    for secret in [
+    for (index, secret) in [
         IDENTIFIER,
         SID,
         ACCESS,
@@ -280,8 +280,14 @@ fn assert_scrubbed(json: &str) {
         "127.0.0.1",
         "http",
         "1001",
-    ] {
-        assert!(!json.contains(secret), "report leaks {secret}");
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            !json.contains(secret),
+            "report leaks forbidden value #{index}"
+        );
     }
 }
 

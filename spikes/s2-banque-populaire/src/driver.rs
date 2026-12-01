@@ -73,6 +73,31 @@ struct WireCookie {
     domain: String,
 }
 
+#[derive(Deserialize)]
+struct WireState {
+    cookies: Vec<WireCookie>,
+    authorize_params: BTreeMap<String, SecretString>,
+}
+
+/// Parses the session a remote-browser login left behind (one JSON object:
+/// `cookies` and `authorize_params`, the same shape as the driver's `state`
+/// event). The error is a fixed code, never the input.
+pub fn parse_state(json: &str) -> Result<SessionState, String> {
+    let wire: WireState = serde_json::from_str(json).map_err(|_| "BAD_STATE".to_owned())?;
+    Ok(SessionState {
+        cookies: wire
+            .cookies
+            .into_iter()
+            .map(|c| SessionCookie {
+                name: c.name,
+                value: c.value,
+                domain: c.domain,
+            })
+            .collect(),
+        authorize_params: wire.authorize_params,
+    })
+}
+
 pub struct Driver;
 
 impl Driver {
