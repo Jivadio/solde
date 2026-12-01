@@ -70,7 +70,7 @@ disallowed-methods = [
     # The HTTP client and the login context come from the sync engine
     # (ConnectorEnv, login's `ctx`), never from the connector itself. Tests use
     # the testkit (replay_env, live_env, record_env, interactive, ScriptedBrowser,
-# replay_ws, live_ws, record_ws, ScriptedWs).
+    # replay_ws, live_ws, record_ws, ScriptedWs).
     { path = "solde_connector_sdk::http::HttpClient::new", reason = "the HTTP client comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::http::HttpClient::replay", reason = "the HTTP client comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::LoginContext::interactive", reason = "only the sync engine builds login contexts", allow-invalid = true },

@@ -250,36 +250,55 @@ pub fn load_master_key(path: Option<&PathBuf>) -> anyhow::Result<MasterKey> {
 /// Log targets that are always silenced, whatever `RUST_LOG` says: the
 /// WebSocket library logs whole frames and handshake headers (bank tokens and
 /// account data) at trace level, and `fmt().init()` forwards `log` records.
-const SILENCED_TARGETS: &[&str] = &["tungstenite=off", "tokio_tungstenite=off"];
+const SILENCED_TARGETS: &[&str] = &["tungstenite", "tokio_tungstenite"];
 
-/// The log filter: `RUST_LOG` (default `info`) plus [`SILENCED_TARGETS`].
+/// Whether `target` is one of [`SILENCED_TARGETS`] or one of their modules.
+fn is_silenced(target: &str) -> bool {
+    SILENCED_TARGETS.iter().any(|silenced| {
+        target
+            .strip_prefix(silenced)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    })
+}
+
+/// A global filter dropping [`SILENCED_TARGETS`] before any other filter
+/// runs. It does not depend on `RUST_LOG`, so no directive (a more specific
+/// target, a span or field directive) can turn those logs back on.
+fn silenced_targets_filter<S>() -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber,
+{
+    tracing_subscriber::filter::filter_fn(|metadata| !is_silenced(metadata.target()))
+}
+
+/// The log filter: `RUST_LOG`, default `info`.
 fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
     use tracing_subscriber::EnvFilter;
 
-    let mut filter = rust_log
+    rust_log
         .and_then(|v| EnvFilter::try_new(v).ok())
-        .unwrap_or_else(|| EnvFilter::new("info"));
-    for directive in SILENCED_TARGETS {
-        if let Ok(directive) = directive.parse() {
-            filter = filter.add_directive(directive);
-        }
-    }
-    filter
+        .unwrap_or_else(|| EnvFilter::new("info"))
 }
 
 /// Initializes `tracing` (filter from `RUST_LOG`, default `info`, with
 /// [`SILENCED_TARGETS`] always off; JSON output when `SOLDE_LOG_FORMAT=json`).
 pub fn init_tracing() {
     use tracing_subscriber::fmt;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
 
     let rust_log = std::env::var("RUST_LOG").ok();
     let filter = log_filter(rust_log.as_deref());
     let json = std::env::var("SOLDE_LOG_FORMAT").is_ok_and(|v| v.eq_ignore_ascii_case("json"));
     let builder = fmt().with_env_filter(filter);
     if json {
-        builder.json().init();
+        builder
+            .json()
+            .finish()
+            .with(silenced_targets_filter())
+            .init();
     } else {
-        builder.init();
+        builder.finish().with(silenced_targets_filter()).init();
     }
 }
 
@@ -303,7 +322,9 @@ mod tests {
     use std::io;
     use std::sync::{Arc, Mutex};
 
-    use super::log_filter;
+    use tracing_subscriber::layer::SubscriberExt;
+
+    use super::{is_silenced, log_filter, silenced_targets_filter};
 
     #[derive(Clone, Default)]
     struct Buffer(Arc<Mutex<Vec<u8>>>);
@@ -321,25 +342,64 @@ mod tests {
 
     #[test]
     fn websocket_library_logs_stay_off_even_at_trace() {
-        for rust_log in [Some("trace"), Some("tungstenite=trace,trace"), None] {
+        // Each of these would turn the WebSocket library's trace logs on with
+        // an `EnvFilter` alone: a global level, a more specific target, a
+        // span directive and a field directive.
+        for rust_log in [
+            None,
+            Some("trace"),
+            Some("tungstenite=trace,trace"),
+            Some("error,tungstenite::protocol=trace"),
+            Some("error,tokio_tungstenite=trace,tungstenite::handshake::client=trace"),
+            Some("error,[ws]=trace"),
+            Some("error,[{conn}]=trace"),
+        ] {
             let buffer = Buffer::default();
             let writer = buffer.clone();
             let subscriber = tracing_subscriber::fmt()
                 .with_env_filter(log_filter(rust_log))
                 .with_ansi(false)
                 .with_writer(move || writer.clone())
-                .finish();
+                .finish()
+                .with(silenced_targets_filter());
             tracing::subscriber::with_default(subscriber, || {
-                tracing::error!(target: "tungstenite::protocol", "frame-from-the-bank");
-                tracing::error!(target: "tokio_tungstenite", "frame-from-the-bank");
-                tracing::warn!(target: "solde_server", "kept");
+                tracing::error!(target: "solde_server", "kept");
+                let span = tracing::error_span!(target: "solde_server", "ws", conn = 1);
+                let _entered = span.enter();
+                tracing::trace!(target: "tungstenite::protocol", "frame-from-the-bank");
+                tracing::trace!(target: "tungstenite::handshake::client", "frame-from-the-bank");
+                tracing::error!(target: "tungstenite", "frame-from-the-bank");
+                tracing::trace!(target: "tokio_tungstenite", "frame-from-the-bank");
+                tracing::trace!(target: "tokio_tungstenite::compat", "frame-from-the-bank");
+                tracing::error!(target: "solde_server", "inside-the-span");
             });
             let logs = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("UTF-8");
             assert!(logs.contains("kept"), "{rust_log:?}: {logs}");
+            assert!(logs.contains("inside-the-span"), "{rust_log:?}: {logs}");
             assert!(
                 !logs.contains("frame-from-the-bank"),
                 "{rust_log:?}: {logs}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_websocket_library_targets_are_silenced() {
+        for target in [
+            "tungstenite",
+            "tungstenite::protocol",
+            "tokio_tungstenite",
+            "tokio_tungstenite::compat",
+        ] {
+            assert!(is_silenced(target), "{target}");
+        }
+        for target in [
+            "solde_server",
+            "tungstenite_other",
+            "my_tungstenite",
+            "tokio",
+        ] {
+            assert!(!is_silenced(target), "{target}");
         }
     }
 }
