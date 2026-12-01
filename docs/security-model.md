@@ -25,7 +25,9 @@
 - AES-256-GCM with a 256-bit master key (KEK), random 96-bit nonce per encryption, AAD binding the credential, connection and schema version.
 - Server (built): an init container generates the key (32 random bytes, base64) into a volume separate from the data volume (never printed to logs); the admin may instead supply their own key. The server reads it from `SOLDE_MASTER_KEY_FILE` and refuses to start without a valid key, before touching the database. The key is held in a zeroized type without `Debug`, `Display`, `Clone` or `Serialize`, and is never logged; `solde-server admin export-key` prints it to stdout only when you ask for it. It is loaded but not used to encrypt anything yet.
 - Desktop (planned): OS keychain, passphrase fallback.
-- Key rotation re-encrypts all rows in one transaction.
+- Key rotation (vault built; the `rotate-master-key` admin command and the credentials rows ship with M3b): the vault takes the new key and keeps the old one as "previous", so every row stays readable; each row sealed under the old key is re-sealed under the new one (opened and checked first, so a tampered row is refused, never re-sealed); then the previous key is dropped, and a row that was missed fails closed instead of staying readable under the old key. See `docs/adr/0002-crypto-rotation.md`.
+- Tampering fails closed: a single flipped bit in the ciphertext, the tag, the nonce, the key id or any identifier bound in the AAD is refused with one generic error (tested bit by bit in `crates/secrets/tests/tamper.rs`).
+- Canary: tests seal a credential holding the fake marker `CANARY-7f3a9c` and check that it never appears in the stored envelope (raw, hex, base64, JSON or `Debug`), in vault errors, or in the error text of a malformed credential or 2FA answer, which the API would send back (serde's own messages can quote the rejected value, so the facade replaces them with a fixed text). The same canary check on logs, API responses and a full SQL dump (every column except the encrypted one) comes with the M3b credential intake route and table.
 
 ## Key loss
 
