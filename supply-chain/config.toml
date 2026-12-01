@@ -821,14 +821,14 @@ criteria = "safe-to-deploy"
 version = "0.26.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-stream]]
+version = "0.1.19"
+criteria = "safe-to-deploy"
+
 [[exemptions.tokio-tungstenite]]
 version = "0.30.0"
 criteria = "safe-to-deploy"
 notes = "Live WsClient backend of the connector SDK. No build script, no unsafe, no fs/env/process access; TLS through the SDK's own rustls config (feature __rustls-tls only)."
-
-[[exemptions.tokio-stream]]
-version = "0.1.19"
-criteria = "safe-to-deploy"
 
 [[exemptions.toml]]
 version = "1.2.1+spec-1.1.0"
