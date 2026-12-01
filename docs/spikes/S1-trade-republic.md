@@ -71,7 +71,9 @@ what the probe measured on 2026-12-01.
 ### 2.1 Login (v2, no WAF token)
 
 - `POST https://api.traderepublic.com/api/v2/auth/web/login` with
-  `{"phoneNumber": "...", "pin": "...."}` and four headers:
+  `{"phoneNumber": "...", "pin": "...."}` and four headers. `pin` is the
+  4-digit PIN **or** the account password — Trade Republic takes both in the same
+  field [picsou]; a password is what a security-conscious account uses.
   - `X-TR-Device-Info`: base64 of a JSON device descriptor (`stableDeviceId`,
     `browser`, `browserVersion`, `os`, `osVersion`, `timezone`,
     `timezoneOffset`, `screen`, `preferredLanguages`, `numberOfCores`). Without
@@ -228,6 +230,7 @@ What the measurements settle:
 
 | Question | Answer |
 |---|---|
+| Secret sent as `pin` | the account **password**, not a 4-digit PIN (same field) |
 | Second factor | in-app confirmation (`Challenge::AppValidation`); no authenticator |
 | Login POST without a WAF token, without a browser | `200` |
 | Cookies after login | 7 (`JSESSIONID`, `tr_claims`, `tr_device`, `tr_external_id`, `tr_refresh`, `tr_session`, `tr_subject`) |

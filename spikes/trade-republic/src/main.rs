@@ -90,7 +90,10 @@ Trade Republic feasibility probe (issue #34)
 out: that is what tells a row limit from a time window.
 
 Environment:
-  TR_PHONE, TR_PIN     credentials, only read by `login`
+  TR_PHONE             your number, in Trade Republic's format
+  TR_PIN               optional: the PIN or the account password. Unset, the
+                       probe asks for it without echoing it — preferred, since
+                       an environment variable leaks into shell history
   TR_LOCALE            Accept-Language and WebSocket locale (default fr)
   TR_TIMEZONE          IANA zone for the device descriptor (default Europe/Paris)
   TR_STATE_DIR         where session.json is kept (default .state, gitignored)

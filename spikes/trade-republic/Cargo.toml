@@ -12,6 +12,7 @@ description = "Throwaway probe for the Trade Republic feasibility spike (issue #
 base64 = "0.23"
 chrono = "0.4"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

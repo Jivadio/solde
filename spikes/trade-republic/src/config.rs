@@ -41,20 +41,30 @@ impl Config {
 }
 
 impl Credentials {
-    /// Reads `TR_PHONE` and `TR_PIN`.
+    /// Reads `TR_PHONE`, and `TR_PIN` when it is set.
+    ///
+    /// Trade Republic takes the 4-digit PIN **or** the account password in the
+    /// same `pin` field. A password is long enough that an environment variable
+    /// leaks it into shell history and process listings, so when `TR_PIN` is
+    /// absent the probe asks for it without echoing it.
     pub fn from_env() -> Result<Self> {
         let phone = std::env::var("TR_PHONE")
             .map_err(|_| Error::Usage("TR_PHONE is not set (see README.md)".to_owned()))?;
-        let pin = std::env::var("TR_PIN")
-            .map_err(|_| Error::Usage("TR_PIN is not set (see README.md)".to_owned()))?;
-        if phone.trim().is_empty() || pin.trim().is_empty() {
+        if phone.trim().is_empty() {
+            return Err(Error::Usage("TR_PHONE must not be empty".to_owned()));
+        }
+        let secret = match std::env::var("TR_PIN") {
+            Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => rpassword::prompt_password("Trade Republic PIN or password: ")?,
+        };
+        if secret.trim().is_empty() {
             return Err(Error::Usage(
-                "TR_PHONE and TR_PIN must not be empty".to_owned(),
+                "the PIN or password must not be empty".to_owned(),
             ));
         }
         Ok(Self {
             phone: SecretString::new(phone.trim()),
-            pin: SecretString::new(pin.trim()),
+            pin: SecretString::new(secret.trim()),
         })
     }
 }

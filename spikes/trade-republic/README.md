@@ -37,8 +37,7 @@ cd spikes/trade-republic
 
 # 1. Log in. The second factor is typed here, in the terminal.
 export TR_PHONE='+33...'   # your number, Trade Republic's format
-export TR_PIN='1234'       # your PIN
-cargo run -- login
+cargo run -- login         # asks for the PIN or password, without echoing it
 
 # 2. Measure. Writes nothing to disk; prints a Markdown block.
 cargo run -- probe
@@ -50,9 +49,16 @@ cargo run -- reuse
 PowerShell:
 
 ```powershell
-$env:TR_PHONE = '+33...'; $env:TR_PIN = '1234'
+$env:TR_PHONE = '+33...'
 cargo run -- login
 ```
+
+Trade Republic takes the 4-digit PIN **or** the account password in the same
+field. Prefer the prompt to `TR_PIN`: a password in an environment variable ends
+up in the shell history and in the process listing, and PowerShell keeps every
+command line in `ConsoleHost_history.txt`. `TR_PIN` still works when the probe
+runs unattended, but then it is a secret on disk — delete the variable and the
+history line afterwards.
 
 Optional settings: `TR_LOCALE` (default `fr`), `TR_TIMEZONE` (default
 `Europe/Paris`), `TR_STATE_DIR` (default `.state`), `TR_APP_VERSION` (the web
