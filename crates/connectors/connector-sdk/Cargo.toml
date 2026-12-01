@@ -16,6 +16,7 @@ testkit = ["dep:tracing-subscriber", "tokio/rt"]
 async-trait.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+futures-util.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
@@ -23,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["time"] }
+tokio-tungstenite.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, optional = true }
 webpki-roots.workspace = true

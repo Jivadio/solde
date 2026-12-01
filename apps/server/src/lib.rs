@@ -247,12 +247,33 @@ pub fn load_master_key(path: Option<&PathBuf>) -> anyhow::Result<MasterKey> {
     })
 }
 
-/// Initializes `tracing` (filter from `RUST_LOG`, default `info`; JSON output
-/// when `SOLDE_LOG_FORMAT=json`).
-pub fn init_tracing() {
-    use tracing_subscriber::{EnvFilter, fmt};
+/// Log targets that are always silenced, whatever `RUST_LOG` says: the
+/// WebSocket library logs whole frames and handshake headers (bank tokens and
+/// account data) at trace level, and `fmt().init()` forwards `log` records.
+const SILENCED_TARGETS: &[&str] = &["tungstenite=off", "tokio_tungstenite=off"];
 
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+/// The log filter: `RUST_LOG` (default `info`) plus [`SILENCED_TARGETS`].
+fn log_filter(rust_log: Option<&str>) -> tracing_subscriber::EnvFilter {
+    use tracing_subscriber::EnvFilter;
+
+    let mut filter = rust_log
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new("info"));
+    for directive in SILENCED_TARGETS {
+        if let Ok(directive) = directive.parse() {
+            filter = filter.add_directive(directive);
+        }
+    }
+    filter
+}
+
+/// Initializes `tracing` (filter from `RUST_LOG`, default `info`, with
+/// [`SILENCED_TARGETS`] always off; JSON output when `SOLDE_LOG_FORMAT=json`).
+pub fn init_tracing() {
+    use tracing_subscriber::fmt;
+
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let filter = log_filter(rust_log.as_deref());
     let json = std::env::var("SOLDE_LOG_FORMAT").is_ok_and(|v| v.eq_ignore_ascii_case("json"));
     let builder = fmt().with_env_filter(filter);
     if json {
@@ -275,4 +296,50 @@ pub fn install_panic_hook() {
         let backtrace = Backtrace::force_capture();
         tracing::error!(%location, %backtrace, "panic (payload redacted)");
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::{Arc, Mutex};
+
+    use super::log_filter;
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl io::Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().expect("buffer").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn websocket_library_logs_stay_off_even_at_trace() {
+        for rust_log in [Some("trace"), Some("tungstenite=trace,trace"), None] {
+            let buffer = Buffer::default();
+            let writer = buffer.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_env_filter(log_filter(rust_log))
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::with_default(subscriber, || {
+                tracing::error!(target: "tungstenite::protocol", "frame-from-the-bank");
+                tracing::error!(target: "tokio_tungstenite", "frame-from-the-bank");
+                tracing::warn!(target: "solde_server", "kept");
+            });
+            let logs = String::from_utf8(buffer.0.lock().expect("buffer").clone()).expect("UTF-8");
+            assert!(logs.contains("kept"), "{rust_log:?}: {logs}");
+            assert!(
+                !logs.contains("frame-from-the-bank"),
+                "{rust_log:?}: {logs}"
+            );
+        }
+    }
 }

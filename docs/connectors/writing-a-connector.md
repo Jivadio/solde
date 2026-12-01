@@ -38,10 +38,11 @@ reject, in bank connector crates:
 - direct sockets and HTTP clients (`std::net`, `reqwest`, `hyper`,
   `tungstenite`), `std::process`, `std::env`, `std::os::`, and `std::fs`
   (outside `tests/`);
-- building your own `HttpClient`, `BrowserClient` or `LoginContext`: they
-  come from the app (`ConnectorEnv`, `login`'s `ctx`). Tests use
-  `testkit::replay_env`, `live_env`, `record_env`, `interactive` and
-  `ScriptedBrowser::client`;
+- building your own `HttpClient`, `BrowserClient`, `WsClient` or
+  `LoginContext`: they come from the app (`ConnectorEnv`, `login`'s `ctx`).
+  Tests use `testkit::replay_env`, `live_env`, `record_env`, `interactive`,
+  `ScriptedBrowser::client`, `replay_ws`, `live_ws`, `record_ws` and
+  `ScriptedWs::client`;
 - build scripts, proc-macros, `links`, a crate-local `clippy.toml`,
   `include!`, `#[path]`, `extern crate`, aliases of `std` or of its
   process/env/os/fs modules, and the SDK `testkit` feature outside
@@ -202,8 +203,17 @@ List every OTP trigger of your bank in its `protocol.md`.
 
   Then continue with `HttpClient`. The helper URL must be HTTPS, or plain
   HTTP on loopback only.
-- WebSocket support (`WsClient`, for Trade Republic) is not in the SDK yet; it
-  will come with that connector.
+- **`ws::WsClient`** is the only WebSocket path (first user: Trade
+  Republic), and it comes from `env.ws`. It accepts `wss://` only, logs host
+  and a redacted path (never the query, headers or frames), caps frames at
+  1 MiB, times out the handshake and each `send` or `recv` (30 s by default),
+  turns a `429` handshake into `RateLimited`, and does not follow redirects.
+  Ping, pong and close frames are handled for you: `recv` returns text and
+  binary frames, then `None` once the bank closed the connection. Modes, like
+  `HttpClient`: `Live`, `Replay(WsFixtureSet)` and `Record`. WebSocket
+  frames cannot be marked `triggers_sca()`: a step that can make the bank
+  send an OTP must be an HTTP request sent with `ctx.send` (open an issue if
+  your bank only offers it over a WebSocket).
 
 ## 6. Fixtures
 
@@ -227,6 +237,17 @@ passes everything through `scrub::Scrubber`:
 - URL paths, query strings and `Location` headers: values already replaced in
   an earlier body are replaced there too, and secret-looking query parameters
   (`code`, `token`, `sid`...) become `SCRUBBED`.
+
+WebSocket fixtures (format in the `solde_connector_sdk::ws` docs) hold one
+connection per file: its path and query, then the frames the bank sent,
+served by `recv` in order. Replay them with `env.with_ws(testkit::replay_ws(dir))`
+(strict: one file per connection), or script a connection step by step with
+`testkit::ScriptedWs`. Record them with `testkit::record_ws(dir, scrubber)`
+in its own directory: frames the connector sends (they carry tokens) and
+request headers are never recorded, received frames go through the same
+scrubber (JSON frames as JSON, `1 A {...}`-style frames as a prefix plus
+JSON, anything else as text), and binary frames that are not UTF-8 are
+refused.
 
 Fakes are stable within a recording, so twins stay identical and ids stay
 consistent. Amounts and dates are not changed. **Then review every file by
