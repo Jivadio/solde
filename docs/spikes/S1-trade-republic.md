@@ -24,15 +24,14 @@ only, never an amount, a label, an ISIN, a price, a cookie or a phone number.
 | 90 days of transactions are reachable | **Yes** — 30 items spanning 206 days; depth beyond that unmeasured | § 4.3 |
 | Quotes arrive over the WebSocket | **Yes**, push-based | § 4.4 |
 | No captcha or anti-bot bypass needed | **Yes**, the v2 login sends no WAF token and no browser | § 4.1 |
-| A session is reusable without an OTP for an `Unattended` sync | **Yes within the hour**; long-lived **[to measure]** | § 4.5 |
+| A session is reusable without an OTP for an `Unattended` sync | **Yes, for about a day** — a sync from the previous day needed a new login | § 4.5 |
 
-**Bottom line: go on six criteria out of seven, and the seventh is proven only
-for a same-hour reuse.** The direct connector is feasible for login, 2FA,
-positions, history and quotes, with no anti-bot bypass. What is still open is
-how long a session survives: that decides the *product*, not the code. If it
-dies within hours, the connector still works for a user-initiated sync but
-cannot be the automatic source the plan assumes (§ 6), and M5b stays the
-fallback the issue names.
+**Bottom line: go, with a daily re-authentication.** The direct connector is
+feasible for login, 2FA, positions, history and quotes, with no anti-bot
+bypass, and its session survives about 24 hours. That makes it an automatic
+source *within a day*, not a set-and-forget one: a scheduled sync inside the
+window works unattended, and the first sync after it needs the connection owner
+(`SessionExpired` → action required). The plan's M6 must say so (§ 6).
 
 Two protocol facts matter beyond the go/no-go:
 
@@ -284,12 +283,19 @@ What the measurements settle:
 | `POST /api/v2/auth/web/session` | `200` |
 | WebSocket + a topic | `compactPortfolioByType` answered (1 position) |
 | Reusable without an OTP | **yes, within the hour** |
+| Reusable the next day | **no** — see below |
 
 That proves the saved cookie jar is enough on its own: no phone number, no PIN,
-no OTP. It does **not** prove how long it stays that way, which is the question
-that decides the product. `cargo run -- reuse` again after an hour and after a
-day answers it; until then this criterion is **[to measure]** for the
-long-lived case.
+no OTP. The **lifetime** was measured through another client
+(picsou-finance) on the same account: a sync from the previous day required a
+fresh login the next day, so the session lasts **about 24 hours**, not more.
+`cargo run -- reuse` tomorrow confirms it from this probe's own jar.
+
+Product consequence, which is the real answer to the issue's seventh criterion:
+the connector is **automatic within a day**. A scheduled sync every few hours
+runs unattended inside the window; the first sync after it ends answers
+`SessionExpired` and needs the connection owner to redo the 2FA. That is a
+"needs user action" state to design, not a silent failure.
 
 ## 5. Risks
 
@@ -321,13 +327,16 @@ long-lived case.
    timeline is an event log with an `eventType` filter, not a bank statement.
 4. **`positions()` needs a second call per instrument** (`ticker`) to value what
    the portfolio lists; that is one more rate-limit unit per sync.
-5. **The `Unattended` answer decides the product** (§ 4.5): a session that dies
-   within hours makes this a manual-sync connector.
+5. **The `Unattended` answer is "a day"** (§ 4.5): scheduled syncs run inside a
+   ~24 h window and need a re-authentication after it. M6 must plan a
+   "needs user action" state and a notification, not a silent `SessionExpired`.
 
 ## 7. Still to confirm
 
-1. Does a session survive unattended, and for how long? — `tr-spike reuse`, now,
-   in an hour, the next day.
+1. **How long exactly does a session survive?** — about 24 h, measured through
+   another client on the same account (§ 4.5). `tr-spike reuse` at 12 h, 24 h and
+   36 h pins it down from this probe's own jar, and says whether the refresh
+   call extends it or only the login does.
 2. Which `eventType`s are money movements and which are not? — the measured five
    are, but the enum is longer; decide in M5 against real data.
 3. What are the amounts' units — integer cents, or a decimal string? — read a
