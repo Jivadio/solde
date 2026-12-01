@@ -1,0 +1,11 @@
+error[E0599]: no method named `request_interactive_sync` found for reference `&T` in the current scope
+ --> tests/ui/mcp_cannot_request_interactive_sync.rs:9:21
+  |
+9 |     let _ = trigger.request_interactive_sync(requester, connection).await;
+  |                     ^^^^^^^^^^^^^^^^^^^^^^^^ method not found in `&T`
+  |
+  = help: items from traits can only be used if the type parameter is bounded by the trait
+help: the following trait defines an item `request_interactive_sync`, perhaps you need to restrict type parameter `T` with it:
+  |
+8 | async fn mcp_tool<T: SyncTrigger + InteractiveSync>(trigger: &T, requester: Requester, connection: ConnectionId) {
+  |                                  +++++++++++++++++
