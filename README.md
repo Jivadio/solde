@@ -35,7 +35,7 @@ Solde **reads** your accounts and never moves money: no transfers, no payments. 
 
 | Bank | Direct connector | Enable Banking | Status |
 |------|------------------|----------------|--------|
-| Banque Populaire (BPCE) | Planned | User-selectable alternative | Feasibility study pending |
+| Banque Populaire (BPCE) | Planned | User-selectable alternative | [Feasibility study](docs/spikes/S2-banque-populaire.md) done: login and data work, but unattended sync fails the current rule; decision pending |
 | La Banque Postale | Planned | User-selectable alternative | Feasibility study pending |
 | Trade Republic (incl. positions) | Planned | User-selectable alternative | Feasibility study pending |
 

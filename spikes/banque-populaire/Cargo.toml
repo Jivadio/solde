@@ -1,0 +1,30 @@
+[package]
+name = "bp-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway probe for the Banque Populaire feasibility spike (issue #35)."
+
+# Not a workspace member (see `exclude` in the root `Cargo.toml`): this crate is
+# disposable, keeps its own lockfile and is never built by CI.
+
+[dependencies]
+base64 = "0.22"
+chrono = "0.4"
+getrandom = "0.3"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+# `arbitrary_precision` keeps every JSON number as the text the bank sent, so an
+# amount such as `12.50` is parsed into minor units from its digits, never
+# through an `f64`. It only affects this throwaway build (feature unification
+# never reaches the workspace).
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+sha2 = "0.10"
+solde-connector-sdk = { path = "../../crates/connectors/connector-sdk" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
