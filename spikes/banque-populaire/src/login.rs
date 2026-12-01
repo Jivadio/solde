@@ -871,6 +871,9 @@ pub fn describe(announced: &Announced) -> String {
 /// Writes the keypad images to `state/keypad/key-N.png` (owner-only) and
 /// returns their hashes.
 fn save_keypad(state_dir: &Path, announced: &Announced) -> Result<KeypadReport> {
+    // The state dir first: creating `keypad` alone would leave a missing
+    // state dir with the umask's default mode.
+    session::create_private_dir(state_dir)?;
     let dir = state_dir.join("keypad");
     session::create_private_dir(&dir)?;
     let mut hashes = Vec::new();

@@ -56,7 +56,7 @@ impl Session {
     }
 
     pub fn save(&self, state_dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(state_dir)?;
+        create_private_dir(state_dir)?;
         let text = serde_json::to_string_pretty(self)?;
         write_private(&Self::path(state_dir), text.as_bytes())
     }
@@ -230,9 +230,18 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Creates a directory only its owner can enter on Unix.
+/// Creates a directory only its owner can enter on Unix. Missing parents are
+/// *created* with `0700` (never the umask's default), and `path` itself is
+/// fixed too when it already existed.
 pub fn create_private_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir_all(path)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -259,20 +268,68 @@ mod tests {
         Url::parse(text).expect("a valid URL")
     }
 
+    /// A fresh, empty directory under the system temp dir.
     #[cfg(unix)]
-    #[test]
-    fn the_session_file_is_owner_only() {
+    fn scratch_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("bp-spike-{name}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).expect("create the scratch dir");
+        dir
+    }
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let dir = std::env::temp_dir().join("bp-spike-session-mode");
-        Session::default().save(&dir).expect("save the session");
-        let mode = std::fs::metadata(Session::path(&dir))
+        std::fs::metadata(path)
             .expect("read the metadata")
             .permissions()
             .mode()
-            & 0o777;
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(mode, 0o600);
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_the_state_dir_and_the_session_file_owner_only() {
+        let root = scratch_dir("session-mode");
+        let state_dir = root.join("nested").join(".state");
+        let mut session = Session {
+            term_id: Some("fake-term-id".to_owned()),
+            ..Session::default()
+        };
+        session.store(
+            parse_set_cookie(&url("https://www.example.org/"), "fake=1; Path=/", 0)
+                .expect("parse a fake cookie"),
+            0,
+        );
+        session.save(&state_dir).expect("save the session");
+        let modes = (
+            mode(&root.join("nested")),
+            mode(&state_dir),
+            mode(&Session::path(&state_dir)),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(modes, (0o700, 0o700, 0o600));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_tightens_an_existing_open_state_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let state_dir = scratch_dir("session-open-dir");
+        std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("open the dir");
+        Session::default()
+            .save(&state_dir)
+            .expect("save the session");
+        let modes = (mode(&state_dir), mode(&Session::path(&state_dir)));
+        let _ = std::fs::remove_dir_all(&state_dir);
+        assert_eq!(modes, (0o700, 0o600));
     }
 
     #[test]
