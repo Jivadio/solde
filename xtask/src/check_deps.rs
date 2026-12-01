@@ -464,6 +464,41 @@ mod tests {
     }
 
     #[test]
+    fn real_api_and_mcp_reach_neither_secrets_nor_sync() {
+        // Issue acceptance, stated directly on the real workspace graph
+        // rather than through the rule table.
+        let graph = workspace_graph().unwrap();
+        for from in ["solde-api", "solde-mcp"] {
+            let closure = graph.closure(from);
+            assert!(
+                closure.contains("solde-sync-facade"),
+                "{from}: the graph does not look like the workspace"
+            );
+            for to in ["solde-secrets", "solde-sync"] {
+                assert!(!closure.contains(to), "{from} reaches {to}");
+            }
+        }
+    }
+
+    #[test]
+    fn transitive_sync_leak_through_the_facade_is_caught() {
+        // sync-facade -> sync would hand api and mcp the engine, and with it
+        // the vault.
+        let mut g = reference_graph();
+        g.add_edge("solde-sync-facade", "solde-sync", false);
+        let v = check(&g, &BTreeSet::new());
+        for from in ["solde-api", "solde-mcp"] {
+            for to in ["solde-sync", "solde-secrets"] {
+                assert!(
+                    v.iter()
+                        .any(|m| m.starts_with(&format!("{from} ->* {to}: forbidden"))),
+                    "{from} -> {to}: {v:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn api_to_secrets_fails() {
         let mut g = reference_graph();
         g.add_edge("solde-api", "solde-secrets", false);
