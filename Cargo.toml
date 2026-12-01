@@ -20,6 +20,7 @@ members = [
     "crates/connectors/banque-populaire",
     "crates/connectors/banque-postale",
     "apps/server",
+    "spikes/s2-banque-populaire",
     "xtask",
 ]
 

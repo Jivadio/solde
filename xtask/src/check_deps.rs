@@ -95,6 +95,8 @@ const ALLOWED_EDGES: &[(&str, &[&str])] = &[
         ],
     ),
     ("solde-connector-fake-bank", &["solde-connector-sdk"]),
+    // Throwaway spike S2 (not a bank connector crate): the SDK clients only.
+    ("solde-spike-s2-banque-populaire", &["solde-connector-sdk"]),
     ("solde-connector-enable-banking", &["solde-connector-sdk"]),
     ("solde-connector-trade-republic", &["solde-connector-sdk"]),
     ("solde-connector-banque-populaire", &["solde-connector-sdk"]),

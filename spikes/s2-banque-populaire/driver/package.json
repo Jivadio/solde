@@ -1,0 +1,9 @@
+{
+  "name": "s2-banque-populaire-driver",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway login driver for the S2 spike. Not part of the pnpm workspace.",
+  "dependencies": {
+    "playwright": "1.65.0"
+  }
+}

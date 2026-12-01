@@ -1,0 +1,29 @@
+[package]
+name = "solde-spike-s2-banque-populaire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Throwaway S2 spike: Banque Populaire login (user-driven keypad and Secur'Pass), session replay, accounts, 90 days of transactions, scrubbed report. Not shipped."
+
+[[bin]]
+name = "s2-banque-populaire"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+solde-connector-sdk = { path = "../../crates/connectors/connector-sdk" }
+tokio = { workspace = true, features = ["io-util", "process", "time", "sync"] }
+
+[dev-dependencies]
+axum.workspace = true
+
+[lints]
+workspace = true

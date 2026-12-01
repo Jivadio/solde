@@ -1885,6 +1885,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "solde-spike-s2-banque-populaire"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "solde-connector-sdk",
+ "tokio",
+]
+
+[[package]]
 name = "solde-storage"
 version = "0.1.0"
 dependencies = [
