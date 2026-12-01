@@ -190,11 +190,7 @@ impl<'a> Replayer<'a> {
     }
 
     /// POST the AuthnRequest, following at most one 303 on the same host.
-    async fn send_authn(
-        &self,
-        url: &Url,
-        saml_request: &str,
-    ) -> Result<HttpResponse, ReplayError> {
+    async fn send_authn(&self, url: &Url, saml_request: &str) -> Result<HttpResponse, ReplayError> {
         let resp = self
             .send(url, true, Some(&[("SAMLRequest", saml_request)]), None)
             .await?;
@@ -245,7 +241,9 @@ impl<'a> Replayer<'a> {
 
         // 1. authorize
         let resp = self.send(&authorize, true, None, None).await?;
-        let body: Value = resp.json().map_err(|_| ReplayError::Upstream("authorize"))?;
+        let body: Value = resp
+            .json()
+            .map_err(|_| ReplayError::Upstream("authorize"))?;
         if resp.status() != 200 {
             return Err(ReplayError::Upstream("authorize"));
         }
@@ -284,7 +282,12 @@ impl<'a> Replayer<'a> {
 
         // 3. consume
         let resp = self
-            .send(&consume_url, true, Some(&[("SAMLResponse", saml_response)]), None)
+            .send(
+                &consume_url,
+                true,
+                Some(&[("SAMLResponse", saml_response)]),
+                None,
+            )
             .await?;
         let body: Value = resp.json().map_err(|_| ReplayError::Upstream("consume"))?;
         let code = body["parameters"]["code"]
@@ -333,7 +336,9 @@ impl<'a> Replayer<'a> {
             .await?;
         match resp.status() {
             401 => Err(ReplayError::SessionExpired),
-            200 => resp.json().map_err(|_| ReplayError::FormatChanged("not-json")),
+            200 => resp
+                .json()
+                .map_err(|_| ReplayError::FormatChanged("not-json")),
             _ => Err(ReplayError::Upstream("data-status")),
         }
     }
@@ -403,8 +408,17 @@ mod tests {
 
     #[test]
     fn cookie_domains_match_parents_only() {
-        assert!(domain_matches(".banquepopulaire.fr", "www.banquepopulaire.fr"));
-        assert!(domain_matches("www.banquepopulaire.fr", "www.banquepopulaire.fr"));
-        assert!(!domain_matches(".banquepopulaire.fr", "evilbanquepopulaire.fr"));
+        assert!(domain_matches(
+            ".banquepopulaire.fr",
+            "www.banquepopulaire.fr"
+        ));
+        assert!(domain_matches(
+            "www.banquepopulaire.fr",
+            "www.banquepopulaire.fr"
+        ));
+        assert!(!domain_matches(
+            ".banquepopulaire.fr",
+            "evilbanquepopulaire.fr"
+        ));
     }
 }

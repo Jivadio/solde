@@ -52,7 +52,10 @@ async fn authorize(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     assert_eq!(q.get("client_id").map(String::as_str), Some("fake-client"));
-    assert_eq!(q.get("code_challenge_method").map(String::as_str), Some("S256"));
+    assert_eq!(
+        q.get("code_challenge_method").map(String::as_str),
+        Some("S256")
+    );
     assert!(q.contains_key("nonce"));
     bank.challenges
         .lock()
@@ -72,12 +75,18 @@ async fn authn(
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> Response {
-    assert_eq!(form.get("SAMLRequest").map(String::as_str), Some("fake-saml-request"));
+    assert_eq!(
+        form.get("SAMLRequest").map(String::as_str),
+        Some("fake-saml-request")
+    );
     if !has_session(&headers, &bank) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if bank.redirect_authn.load(Ordering::SeqCst) {
-        return (StatusCode::SEE_OTHER, [(header::LOCATION, "/dacsrest/api/v1u0/transaction/ctx")])
+        return (
+            StatusCode::SEE_OTHER,
+            [(header::LOCATION, "/dacsrest/api/v1u0/transaction/ctx")],
+        )
             .into_response();
     }
     authn_body().into_response()
@@ -96,7 +105,10 @@ async fn authn_transaction(State(bank): State<Shared>, headers: HeaderMap) -> Re
 }
 
 async fn consume(Form(form): Form<HashMap<String, String>>) -> Response {
-    assert_eq!(form.get("SAMLResponse").map(String::as_str), Some("fake-saml-response"));
+    assert_eq!(
+        form.get("SAMLResponse").map(String::as_str),
+        Some("fake-saml-response")
+    );
     Json(json!({"parameters": {"code": "fake-auth-code"}})).into_response()
 }
 
@@ -106,7 +118,10 @@ async fn token(State(bank): State<Shared>, Form(form): Form<HashMap<String, Stri
     assert_eq!(form["redirect_uri"], "https://app.invalid/cb");
     let challenge = bank.challenges.lock().expect("lock")["current"].clone();
     let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes()));
-    assert_eq!(computed, challenge, "PKCE verifier must match the challenge");
+    assert_eq!(
+        computed, challenge,
+        "PKCE verifier must match the challenge"
+    );
     Json(json!({"access_token": ACCESS, "token_type": "Bearer", "expires_in": 267})).into_response()
 }
 
@@ -151,7 +166,10 @@ async fn transactions(
             })
             .collect()
     };
-    match (q["accountIds"].as_str(), q.get("pageToken").map(String::as_str)) {
+    match (
+        q["accountIds"].as_str(),
+        q.get("pageToken").map(String::as_str),
+    ) {
         ("1001", None) => Json(json!({"data": rows(&["2026-11-20", "2026-11-10"]),
             "meta": {"nextPageToken": "p2"}})),
         // second page reaches past the 90-day window: the walk must stop here
@@ -179,7 +197,9 @@ async fn start_bank(bank: Shared) -> Url {
         .route("/pfm/user/v1.1/transactions", get(transactions))
         .route("/evil", post(evil).get(evil))
         .with_state(bank.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
     let addr = listener.local_addr().expect("addr");
     bank.port.store(usize::from(addr.port()), Ordering::SeqCst);
     tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
@@ -274,7 +294,13 @@ async fn happy_path_lists_accounts_reads_window_and_probes() {
     let command = write_driver(&scratch("happy"), GOOD_DRIVER);
     let mut prompter = canned();
 
-    let report = run(&site, &command, &mut prompter, &options(vec![Duration::from_millis(50)])).await;
+    let report = run(
+        &site,
+        &command,
+        &mut prompter,
+        &options(vec![Duration::from_millis(50)]),
+    )
+    .await;
 
     assert_eq!(report.login.error_code, None);
     assert_eq!(report.login.keypad_buttons, 10);
@@ -285,9 +311,16 @@ async fn happy_path_lists_accounts_reads_window_and_probes() {
     assert_eq!(report.synthesis.without_pfm_id, 1);
     assert_eq!(report.synthesis.families["1/-"], 1);
     assert_eq!(report.synthesis.families["3/01"], 1);
-    assert_eq!(report.accounts.len(), 2, "the contract without a PFM id has no feed");
+    assert_eq!(
+        report.accounts.len(),
+        2,
+        "the contract without a PFM id has no feed"
+    );
     let current = &report.accounts[0];
-    assert_eq!((current.pages, current.rows, current.rows_in_window), (2, 4, 2));
+    assert_eq!(
+        (current.pages, current.rows, current.rows_in_window),
+        (2, 4, 2)
+    );
     assert_eq!(current.oldest_age_days, Some(183));
     assert!(!current.truncated_at_page_cap);
     assert!(report.verdict.accounts_listed && report.verdict.transactions_read);
@@ -366,12 +399,18 @@ async fn a_malformed_keypad_answer_stops_before_the_driver_clicks() {
     let mut prompter = canned();
     prompter.indexes = vec![1, 2, 3];
     let report = run(&site, &command, &mut prompter, &options(vec![])).await;
-    assert_eq!(report.login.error_code.as_deref(), Some("BAD_KEYPAD_ANSWER"));
+    assert_eq!(
+        report.login.error_code.as_deref(),
+        Some("BAD_KEYPAD_ANSWER")
+    );
 
     let mut prompter = canned();
     prompter.indexes = vec![1, 2, 3, 4, 5, 10];
     let report = run(&site, &command, &mut prompter, &options(vec![])).await;
-    assert_eq!(report.login.error_code.as_deref(), Some("BAD_KEYPAD_ANSWER"));
+    assert_eq!(
+        report.login.error_code.as_deref(),
+        Some("BAD_KEYPAD_ANSWER")
+    );
 }
 
 #[tokio::test]

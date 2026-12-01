@@ -30,7 +30,9 @@ async fn main() -> ExitCode {
         }
         return ExitCode::from(2);
     };
-    let days = arg(&args, "--days").and_then(|d| d.parse().ok()).unwrap_or(90);
+    let days = arg(&args, "--days")
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(90);
     let probes = arg(&args, "--probe-minutes")
         .map(|list| {
             list.split(',')

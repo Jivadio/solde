@@ -175,7 +175,11 @@ fn safe_code(code: &str) -> String {
         && code
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
-    if ok { code.to_owned() } else { "DRIVER_ERROR".into() }
+    if ok {
+        code.to_owned()
+    } else {
+        "DRIVER_ERROR".into()
+    }
 }
 
 /// A private temp directory for the keypad pictures, removed on drop.
@@ -258,7 +262,11 @@ showing it, no spaces (hidden): ",
         )?;
         answer
             .chars()
-            .map(|c| c.to_digit(10).map(|d| d as usize).ok_or("BAD_KEYPAD_ANSWER".to_owned()))
+            .map(|c| {
+                c.to_digit(10)
+                    .map(|d| d as usize)
+                    .ok_or("BAD_KEYPAD_ANSWER".to_owned())
+            })
             .collect()
     }
 
