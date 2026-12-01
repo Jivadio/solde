@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S2 Banque Populaire (spike)</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <strong>S2 · Banque Populaire</strong>
+  <span id="phase">…</span>
+  <button id="stop" class="danger">Arrêter</button>
+</header>
+<p class="warn">Outil jetable, HTTP sans chiffrement : à utiliser uniquement chez toi, sur ton réseau local.</p>
+
+<section id="setup">
+  <label>Banque régionale
+    <select id="region">
+      <option value="ALSACE_LORRAINE_CHAMPAGNE">Alsace Lorraine Champagne</option>
+      <option value="AQUITAINE_CENTRE_ATLANTIQUE">Aquitaine Centre Atlantique</option>
+      <option value="AUVERGNE_RHONE_ALPES">Auvergne Rhône Alpes</option>
+      <option value="BOURGOGNE_FRANCHE_COMTE">Bourgogne Franche-Comté</option>
+      <option value="BRED">BRED</option>
+      <option value="GRAND_OUEST">Grand Ouest</option>
+      <option value="MEDITERRANEE">Méditerranée</option>
+      <option value="NORD">Nord</option>
+      <option value="OCCITANE">Occitane</option>
+      <option value="RIVES_DE_PARIS" selected>Rives de Paris</option>
+      <option value="SUD">Sud</option>
+      <option value="VAL_DE_FRANCE">Val de France</option>
+    </select>
+  </label>
+  <label>Sondes de session (minutes après le login)
+    <select id="preset">
+      <option value="short">Courte : 5, 30</option>
+      <option value="full">Complète : 5, 30, 120, 480, 1440</option>
+      <option value="custom">Personnalisée…</option>
+    </select>
+  </label>
+  <label id="customRow" hidden>Minutes, séparées par des virgules
+    <input id="custom" type="text" value="5,30" inputmode="numeric" autocomplete="off">
+  </label>
+  <button id="start">Ouvrir le navigateur distant</button>
+  <p id="err" class="err"></p>
+</section>
+
+<section id="remote" hidden>
+  <p>Clique sur le champ identifiant puis tape (le clavier de ton appareil est relayé), clique le clavier virtuel de la banque, valide Sécur'Pass sur ton téléphone. Rien de ce que tu fais ici n'est enregistré par l'outil.</p>
+  <div class="stage">
+    <img id="screen" alt="navigateur distant" draggable="false">
+    <input id="kbd" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="saisie relayée">
+  </div>
+  <p id="idle"></p>
+</section>
+
+<section id="result" hidden>
+  <p id="resultText"></p>
+  <pre id="report"></pre>
+</section>
+<script src="/app.js"></script>
+</body>
+</html>

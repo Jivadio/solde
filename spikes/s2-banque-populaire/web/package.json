@@ -1,0 +1,13 @@
+{
+  "name": "s2-banque-populaire-web",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway remote-browser page for the S2 spike. Not part of the pnpm workspace.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "playwright": "1.65.0"
+  }
+}

@@ -1,0 +1,13 @@
+body { font: 16px system-ui, sans-serif; margin: 0 auto; max-width: 1040px; padding: 8px; color: #111; background: #fafafa; }
+header { display: flex; gap: 12px; align-items: center; }
+header #phase { flex: 1; color: #555; }
+.warn { background: #fff3cd; padding: 6px 10px; border-radius: 6px; font-size: 14px; }
+.err { color: #b00020; }
+label { display: block; margin: 10px 0; }
+select, input[type=text], button { font: inherit; padding: 8px; }
+button { cursor: pointer; }
+.danger { background: #b00020; color: #fff; border: 0; border-radius: 6px; }
+.stage { position: relative; }
+#screen { width: 100%; border: 1px solid #888; cursor: pointer; touch-action: manipulation; user-select: none; background: #fff; }
+#kbd { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; font-size: 16px; }
+pre { background: #f0f0f0; padding: 10px; overflow: auto; font-size: 13px; }
