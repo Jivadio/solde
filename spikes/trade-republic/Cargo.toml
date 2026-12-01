@@ -1,0 +1,27 @@
+[package]
+name = "tr-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway probe for the Trade Republic feasibility spike (issue #34)."
+
+# Not a workspace member (see `exclude` in the root `Cargo.toml`): this crate is
+# disposable, keeps its own lockfile and is never built by CI.
+
+[dependencies]
+base64 = "0.23"
+chrono = "0.4"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+solde-connector-sdk = { path = "../../crates/connectors/connector-sdk" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"

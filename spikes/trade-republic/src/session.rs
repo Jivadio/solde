@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The Trade Republic web session is a bundle of cookies. This keeps them, and
+//! only them: no phone number, no PIN, no OTP.
+//!
+//! The file is written under the (gitignored) state directory. It is as
+//! sensitive as a password: the probe never prints a cookie value and the
+//! report only says how many there are and how old they are.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use solde_connector_sdk::http::HttpResponse;
+
+use crate::error::{Error, Result};
+
+const SESSION_FILE: &str = "session.json";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Session {
+    /// RFC 3339 timestamp of the login that produced these cookies.
+    #[serde(default)]
+    pub logged_in_at: Option<String>,
+    /// Cookie name to value. Never printed.
+    #[serde(default)]
+    pub cookies: BTreeMap<String, String>,
+}
+
+impl Session {
+    pub fn path(state_dir: &Path) -> PathBuf {
+        state_dir.join(SESSION_FILE)
+    }
+
+    /// `None` when no session was saved yet.
+    pub fn load(state_dir: &Path) -> Result<Option<Self>> {
+        let path = Self::path(state_dir);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub fn save(&self, state_dir: &Path) -> Result<()> {
+        std::fs::create_dir_all(state_dir)?;
+        let text = serde_json::to_string_pretty(self)?;
+        std::fs::write(Self::path(state_dir), text)?;
+        Ok(())
+    }
+
+    /// Keeps every `set-cookie` of a response. Values are truncated at the
+    /// first `;` (attributes are not part of the cookie).
+    pub fn absorb(&mut self, response: &HttpResponse) {
+        for header in response.header_all("set-cookie") {
+            if let Some((name, value)) = split_cookie(header) {
+                self.cookies.insert(name.to_owned(), value.to_owned());
+            }
+        }
+    }
+
+    /// The `cookie` header value, or `None` without a session.
+    pub fn cookie_header(&self) -> Option<String> {
+        if self.cookies.is_empty() {
+            return None;
+        }
+        Some(
+            self.cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    }
+
+    /// One cookie value. Never print it.
+    pub fn cookie(&self, name: &str) -> Option<&str> {
+        self.cookies.get(name).map(String::as_str)
+    }
+
+    /// Cookie names only: schema, not data, so they can go in the report.
+    pub fn cookie_names(&self) -> Vec<&str> {
+        self.cookies.keys().map(String::as_str).collect()
+    }
+
+    /// The account the session acts for, needed by the refresh call and never
+    /// printed: the `tr_subject` cookie when the deployment sets it, else the
+    /// `sub` claim of the `tr_claims` JWT.
+    pub fn subject(&self) -> Option<String> {
+        use base64::Engine as _;
+        if let Some(subject) = self.cookie("tr_subject").filter(|value| !value.is_empty()) {
+            return Some(subject.to_owned());
+        }
+        let claims = self.cookie("tr_claims")?;
+        let payload = claims.split('.').nth(1).unwrap_or(claims);
+        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload))
+            .ok()?;
+        let value: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+        value
+            .get("sub")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    }
+
+    pub fn cookie_count(&self) -> usize {
+        self.cookies.len()
+    }
+
+    /// How long ago the login happened, in whole hours.
+    pub fn age_hours(&self) -> Option<i64> {
+        let logged_in_at = self.logged_in_at.as_deref()?;
+        let then = chrono::DateTime::parse_from_rfc3339(logged_in_at).ok()?;
+        let elapsed = chrono::Utc::now().signed_duration_since(then);
+        Some(elapsed.num_hours())
+    }
+
+    pub fn mark_logged_in(&mut self) {
+        self.logged_in_at = Some(chrono::Utc::now().to_rfc3339());
+    }
+}
+
+fn split_cookie(header: &str) -> Option<(&str, &str)> {
+    let pair = header.split(';').next()?;
+    let (name, value) = pair.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name, value.trim()))
+}
+
+/// Reads a state file that must exist (the probes need a login first).
+pub fn load_required(state_dir: &Path) -> Result<Session> {
+    Session::load(state_dir)?.ok_or_else(|| {
+        Error::Usage(format!(
+            "no saved session in {}: run `tr-spike login` first",
+            state_dir.display()
+        ))
+    })
+}
