@@ -33,11 +33,13 @@ Solde **reads** your accounts and never moves money: no transfers, no payments. 
 
 ## Bank support matrix
 
-| Bank | Direct connector | Enable Banking | Status |
-|------|------------------|----------------|--------|
-| Banque Populaire (BPCE) | Planned | User-selectable alternative | [Feasibility study](docs/spikes/S2-banque-populaire.md) done: login and data work, but unattended sync fails the current rule; decision pending |
-| La Banque Postale | Planned | User-selectable alternative | Feasibility study pending |
-| Trade Republic (incl. positions) | Planned | User-selectable alternative | Feasibility study pending |
+| Bank | Direct connector | Enable Banking | File import | V1 route | Status |
+|------|------------------|----------------|-------------|----------|--------|
+| Trade Republic (incl. positions) | Go, with a sign-in again about every 24 hours ([study](docs/spikes/S1-trade-republic.md)) | Alternative; coverage to confirm, no labels and likely no positions | Statements (planned) | **Direct** | Go |
+| Banque Populaire (BPCE) | Works for syncs you start; unattended syncs fail the current rule ([study](docs/spikes/S2-banque-populaire.md)) | Covered | OFX/CSV (planned) | **Direct or Enable Banking**, decision pending | Open: maintainer decision, waiver drafted |
+| La Banque Postale | Protocol documented ([notes](docs/connectors/banque-postale/protocol.md)), no go/no-go yet | Alternative; coverage to confirm | OFX/CSV (planned) | Undecided | Feasibility study pending |
+
+The go/no-go matrix and its open decisions are in [docs/spikes/M1-synthesis.md](docs/spikes/M1-synthesis.md); waivers live in [docs/release/waivers.md](docs/release/waivers.md). Nothing in this table is built yet: it says which route each bank is planned to take in V1.
 
 You choose, per bank, whether to use the direct connector or Enable Banking. There is **no automatic failover**: if a direct connector breaks, you are notified and offered to switch, and nothing is created or changed without your action. Direct connectors rely on private, undocumented bank APIs and may break at any time.
 
@@ -87,7 +89,7 @@ Back up the master key separately from the database: `solde-server admin export-
 | Milestone | Scope |
 |-----------|-------|
 | 0 | Repository, governance, CI (done) |
-| 1 | Feasibility studies, go/no-go per bank |
+| 1 | Feasibility studies, go/no-go per bank: reports in, decisions open ([synthesis](docs/spikes/M1-synthesis.md)) |
 | 2 | Core, household, auth, deployment (0.1.0): built, release pending |
 | 3 | Connector SDK, sync, 2FA, Enable Banking |
 | 4 | Budgets and categorisation |
