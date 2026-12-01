@@ -33,6 +33,7 @@
 //! ```
 
 mod broker;
+mod credentials;
 mod engine;
 mod mapping;
 mod scheduler;

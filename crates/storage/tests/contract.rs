@@ -1636,7 +1636,7 @@ async fn connections_and_sources(store: Arc<dyn Store>) {
         .await;
     assert!(
         matches!(orphan, Err(StoreError::MissingReference)),
-        "{orphan:?}"
+        "an orphan source is refused"
     );
 }
 
@@ -1829,14 +1829,37 @@ async fn sync_jobs(store: Arc<dyn Store>) {
     assert_eq!(resumed.id, waiting.id);
     assert_eq!(resumed.status, SyncJobStatus::Queued);
     assert_eq!(resumed.trigger, SyncTriggerKind::UserInteractive);
+    assert_eq!(
+        resumed.attempts, 0,
+        "the owner's retry starts a fresh budget"
+    );
+    // A queued job can be taken over again (idempotent), but a running one
+    // cannot: its login context is already fixed.
+    let again = store
+        .resume_sync_job(alice, connection.id, at_micros(235))
+        .await
+        .expect("take over a queued job");
+    assert_eq!(again.id, waiting.id);
+    assert_eq!(again.trigger, SyncTriggerKind::UserInteractive);
+    let running = store
+        .claim_due_sync_job("worker-4", at_micros(236), at_micros(266))
+        .await
+        .expect("claim")
+        .expect("due");
     assert!(
         matches!(
             store
-                .resume_sync_job(alice, connection.id, at_micros(235))
+                .resume_sync_job(alice, connection.id, at_micros(237))
                 .await,
             Err(StoreError::Conflict)
         ),
-        "nothing to resume once queued"
+        "a running job cannot turn interactive mid-flight"
+    );
+    assert!(
+        store
+            .finish_sync_job(&running, SyncJobOutcome::Succeeded, at_micros(238))
+            .await
+            .expect("finish")
     );
 }
 

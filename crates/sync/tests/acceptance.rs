@@ -46,6 +46,10 @@ impl ConnectorSource for FixtureConnectors {
         built.clock = Clock::fixed(fixture_today());
         Ok(built)
     }
+
+    fn manifest(&self, connector_id: &str) -> Option<solde_connector_sdk::ConnectorManifest> {
+        self.inner.manifest(connector_id)
+    }
 }
 
 /// An obviously fake master key: bytes 0..32 in base64.
@@ -245,6 +249,15 @@ async fn unattended_syncs_wait_for_the_owner_then_an_interactive_one_runs() {
         .expect("job");
     assert_eq!(job.status, FacadeStatus::Succeeded);
 
+    // The visible balance is the bank's own: the opening balance absorbs the
+    // booked rows the sync ingested, so nothing is counted twice.
+    let expected = fake_balances();
+    assert_eq!(
+        visible_balances(&*store, requester.household).await,
+        expected,
+        "the current balance must match the bank's"
+    );
+
     // A second sync stores nothing twice.
     let accounts = store
         .list_accounts(requester.household)
@@ -278,6 +291,46 @@ async fn unattended_syncs_wait_for_the_owner_then_an_interactive_one_runs() {
         before,
         "an idempotent re-sync stores nothing twice"
     );
+    assert_eq!(
+        visible_balances(&*store, requester.household).await,
+        expected,
+        "a second sync does not move the balance"
+    );
+}
+
+/// The balances the fake bank's `day1` fixtures report, by account name.
+fn fake_balances() -> std::collections::BTreeMap<String, i128> {
+    [
+        ("Jane Doe current account", 152_347),
+        ("Savings book", 500_000),
+        ("Securities account", 246_810),
+    ]
+    .into_iter()
+    .map(|(name, minor)| (name.to_owned(), i128::from(minor)))
+    .collect()
+}
+
+/// Opening balance plus booked transactions, per account name: what the web
+/// app shows.
+async fn visible_balances(
+    store: &dyn Store,
+    household: solde_core_domain::HouseholdId,
+) -> std::collections::BTreeMap<String, i128> {
+    let totals = store.booked_totals(household).await.expect("totals");
+    store
+        .list_accounts(household)
+        .await
+        .expect("accounts")
+        .into_iter()
+        .map(|account| {
+            let opening = account
+                .balance
+                .map(|money| i128::from(money.amount_minor()))
+                .unwrap_or(0);
+            let booked = totals.get(&account.id).copied().unwrap_or(0);
+            (account.name, opening + booked)
+        })
+        .collect()
 }
 
 /// How many rows the ledger holds across `accounts`.

@@ -395,10 +395,14 @@ pub trait Store: Send + Sync {
         now: Timestamp,
     ) -> Result<bool, StoreError>;
 
-    /// Re-queues the connection's `needs_user_action` job for its owner's
-    /// interactive retry. [`StoreError::NotFound`] when `actor` does not own
-    /// the connection (the same answer as an unknown connection), and
-    /// [`StoreError::Conflict`] when the job is not waiting for its owner.
+    /// Hands the connection's active job to its owner's interactive retry:
+    /// a job waiting for the owner or still queued becomes `user_interactive`,
+    /// queued, and gets a fresh retry budget.
+    ///
+    /// [`StoreError::NotFound`] when `actor` does not own the connection (the
+    /// same answer as an unknown connection), and [`StoreError::Conflict`]
+    /// when the job is already running (its login context is fixed) or there
+    /// is no active job.
     async fn resume_sync_job(
         &self,
         actor: UserId,

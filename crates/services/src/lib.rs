@@ -65,8 +65,8 @@ pub use viewer::{Viewer, visible_account_ids};
 // The storage types callers need (the API, MCP, the server binary and the
 // sync engine), so they reach the store only through this crate.
 pub use solde_storage::{
-    ApiToken, ApiTokenId, Backend, ConnectionSecrets, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountSource, NewConnection, NewSyncJob, SCHEMA_VERSION, Session,
-    Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome,
-    SyncSchedule, Timestamp, UserCredentials, connect,
+    AccountChanges, ApiToken, ApiTokenId, Backend, ConnectionSecrets, IncomingTransaction,
+    Invitation, InvitationId, NewAccount, NewAccountSource, NewConnection, NewSyncJob,
+    SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
 };

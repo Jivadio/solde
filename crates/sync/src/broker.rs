@@ -120,16 +120,23 @@ impl Registered<'_> {
     }
 
     /// Waits for the answer, up to the SDK's challenge timeout.
-    async fn wait(self) -> Result<ChallengeResponse, InteractionError> {
-        let outcome = tokio::time::timeout(LoginContext::DEFAULT_TIMEOUT, self.receiver).await;
-        if let Ok(mut pending) = self.registry.pending.lock() {
-            pending.remove(&self.id);
-        }
+    async fn wait(mut self) -> Result<ChallengeResponse, InteractionError> {
+        let outcome = tokio::time::timeout(LoginContext::DEFAULT_TIMEOUT, &mut self.receiver).await;
         match outcome {
             Ok(Ok(answer)) => Ok(answer),
             // The sender was dropped: the owner never answers.
             Ok(Err(_)) => Err(InteractionError::Cancelled),
             Err(_) => Err(InteractionError::Timeout),
+        }
+    }
+}
+
+impl Drop for Registered<'_> {
+    fn drop(&mut self) {
+        // Answered, timed out or abandoned (its job was aborted): the entry
+        // never outlives the wait.
+        if let Ok(mut pending) = self.registry.pending.lock() {
+            pending.remove(&self.id);
         }
     }
 }

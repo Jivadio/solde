@@ -1637,8 +1637,8 @@ where
         }
         let result = sqlx::query(
             "UPDATE sync_jobs SET status = $1, trigger_kind = $2, requested_by = $3, \
-             next_attempt_at = NULL, updated_at = $4 \
-             WHERE connection_id = $5 AND status = $6",
+             next_attempt_at = NULL, attempts = 0, updated_at = $4 \
+             WHERE connection_id = $5 AND status IN ($6, $7)",
         )
         .bind(job_status_to_text(SyncJobStatus::Queued).to_owned())
         .bind(trigger_kind_to_text(SyncTriggerKind::UserInteractive).to_owned())
@@ -1646,6 +1646,7 @@ where
         .bind(Self::ts(now))
         .bind(Self::id(connection_id.as_u128()))
         .bind(job_status_to_text(SyncJobStatus::NeedsUserAction).to_owned())
+        .bind(job_status_to_text(SyncJobStatus::Queued).to_owned())
         .execute(&mut *tx)
         .await?;
         if DB::rows_affected(&result) == 0 {

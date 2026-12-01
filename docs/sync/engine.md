@@ -60,6 +60,11 @@ runs. Nothing creates schedule rows yet: `Store::set_sync_schedule` is what
 the connection API (M3b) will call when a connection is added, and the
 scheduler is ready for it.
 
+Each due job runs in its own task (at most four at a time), so one connection
+waiting on a 2FA challenge never delays the others. On shutdown the loop stops
+claiming, aborts the running jobs, and their leases expire: the next start
+reclaims them, and the challenges they parked are removed with them.
+
 `spawn_scheduler` runs `poll_once` every 5 seconds. On shutdown the server
 stops claiming new jobs; a running job finishes its atomic phase, and any
 lease left behind expires on its own. Nothing else to clean up.
@@ -94,8 +99,13 @@ A connector gets a `LoginContext`:
 schedule ticks included. The next unattended trigger finds that job instead of
 creating another. Only the owner resumes it, with
 `Store::resume_sync_job`, which flips it back to `queued` with the
-`user_interactive` trigger; there is no way (and no plan) to force a fresh job
-while one waits.
+`user_interactive` trigger and a fresh retry budget; there is no way (and no
+plan) to force a fresh job while one waits.
+
+The same call takes over a job that is still `queued`, so an interactive
+request never runs unattended because a scheduled one got there first. A
+running job cannot change context mid-flight: the owner's request answers
+`conflict` until it ends.
 
 ## Failures and retries
 
@@ -132,13 +142,26 @@ The session is persisted as soon as a login succeeds, so the next unattended
 run reuses it without any credential and without any 2FA. Credentials are
 opened only for an interactive run.
 
+`CredentialIntake::submit_credential` checks the blob against the connector
+manifest before sealing it: a JSON object of strings, every declared field
+present and filled, nothing else. A malformed blob fails at submission, not
+as a failed job later, and no value reaches a log or an error.
+
 ## Account mapping
 
 Each fetched bank account is looked up by `(connection_id,
 remote_account_id)` in `account_sources`. On first sight the engine creates a
-local account (kind, name, IBAN, currency, balance as reported) owned by the
+local account (kind, name, IBAN, currency as reported) owned by the
 connection owner, and one authoritative source for it. Later syncs reuse the
 same local account.
+
+The bank's balance is **not** stored as the opening balance directly: the
+ledger's `current_balance` is `opening balance + booked transactions`, while
+the bank already includes those booked rows in its balance. So the engine
+stores `bank balance − booked total` (in the account currency) after each
+ingest. That is stable across syncs (both sides grow together) and correct on
+the very first one, so the app shows exactly what the bank reports instead of
+counting the synced rows twice.
 
 Matching a fetched account to an existing **manual** account by IBAN, and the
 "pending claim" state for an account another member owns, belong to M3c; the

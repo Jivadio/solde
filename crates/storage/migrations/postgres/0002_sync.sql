@@ -5,8 +5,7 @@
 -- Mirrored by ../sqlite/0002_sync.sql: keep both files in step, same tables,
 -- columns, constraints and indexes (`cargo xtask schema-parity` checks it).
 -- Ids are UUID (canonical text in SQLite); timestamps are TIMESTAMPTZ (fixed
--- width text in SQLite); flags are INTEGER on both.
--- M3 sync engine tables. Nothing here holds a credential in the clear: the
+-- width text in SQLite). Nothing here holds a credential in the clear: the
 -- sealed columns carry opaque ciphertext produced by the sync engine's vault.
 
 -- One bank login, owned by exactly one member. Only that member may complete

@@ -17,7 +17,6 @@
 //! - `Network` and `RateLimited` failures are retried with a bounded
 //!   backoff; permanent failures end the job.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,14 +25,14 @@ use std::time::Duration;
 use chrono::Utc;
 use solde_connector_sdk::http::{HttpClient, HttpConfig};
 use solde_connector_sdk::{
-    BankConnector, Clock, ConnectorEnv, ConnectorError, CredentialSet, LoginContext, SessionBlob,
-    Tz,
+    BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialSet,
+    LoginContext, SessionBlob, Tz,
 };
 use solde_core_domain::{Connection, ConnectionId, SourceState, SyncJobStatus, SyncTriggerKind};
 use solde_secrets::{MasterKey, Sealed, Vault};
 use solde_services::{
-    ConnectionSecrets, NewAccount, NewAccountSource, NewSyncJob, Store, StoreError, SyncJob,
-    SyncJobLease, SyncJobOutcome, Timestamp,
+    AccountChanges, ConnectionSecrets, NewAccount, NewAccountSource, NewSyncJob, Store, StoreError,
+    SyncJob, SyncJobLease, SyncJobOutcome, Timestamp,
 };
 use solde_sync_facade::{
     ChallengeIntake, ChallengeView, CredentialInput, CredentialIntake, FacadeError,
@@ -42,6 +41,7 @@ use solde_sync_facade::{
 use zeroize::Zeroizing;
 
 use crate::broker::{self, ChallengeRegistry};
+use crate::credentials;
 use crate::mapping;
 
 /// The vault row schema version, part of every seal's AAD.
@@ -108,6 +108,11 @@ pub trait ConnectorSource: Send + Sync {
     /// The connector for `connector_id`, or [`ConnectorError::Unsupported`]
     /// when it is not registered.
     fn build(&self, connector_id: &str) -> Result<BuiltConnector, ConnectorError>;
+
+    /// The manifest of `connector_id`, when it is registered. Used to check
+    /// submitted credentials before they are sealed, without building a
+    /// connector or touching the network.
+    fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest>;
 }
 
 /// The live connectors of [`solde_connector_registry`].
@@ -141,6 +146,10 @@ impl ConnectorSource for RegistryConnectors {
         let http = HttpClient::new(HttpConfig::live())?;
         let connector = (entry.build)(ConnectorEnv::new(http, clock))?;
         Ok(BuiltConnector { connector, clock })
+    }
+
+    fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest> {
+        solde_connector_registry::by_id(connector_id).map(|entry| entry.manifest)
     }
 }
 
@@ -403,6 +412,10 @@ impl SyncEngine {
             }
             // Positions are not stored yet (M4); the capability is ignored
             // rather than pretending to keep them.
+            if let Some(balance) = remote.balance_minor {
+                self.align_opening_balance(&connection, account_id, balance)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -414,7 +427,8 @@ impl SyncEngine {
     }
 
     /// The local account a remote one feeds, creating it (and its source) on
-    /// first sight.
+    /// first sight. The account starts with no opening balance: the sync
+    /// sets it from the bank's balance once the fetch is ingested.
     async fn account_for(
         &self,
         connection: &Connection,
@@ -439,7 +453,7 @@ impl SyncEngine {
                     name: remote.name.clone(),
                     iban: remote.iban.clone(),
                     currency,
-                    balance_minor: remote.balance_minor,
+                    balance_minor: None,
                 },
                 connection.owner_user_id,
             )
@@ -454,6 +468,38 @@ impl SyncEngine {
             })
             .await?;
         Ok(account.id)
+    }
+
+    /// Stores the bank's current balance as the account's opening balance.
+    ///
+    /// `accounts.balance_minor` is the *opening* balance and
+    /// `services::current_balance` adds every booked transaction to it. The
+    /// bank's balance already includes the booked rows the sync ingests, so
+    /// the opening balance is `bank balance - booked total` (in the account
+    /// currency). Recomputing it on every sync is stable: the bank balance
+    /// grows with the booked rows, so the difference does not move, while a
+    /// brand-new account gets the right starting point.
+    async fn align_opening_balance(
+        &self,
+        connection: &Connection,
+        account: solde_core_domain::AccountId,
+        bank_balance_minor: i64,
+    ) -> Result<(), SyncError> {
+        let totals = self.store.booked_totals(connection.household_id).await?;
+        let booked = totals.get(&account).copied().unwrap_or(0);
+        let opening = i128::from(bank_balance_minor) - booked;
+        let opening = i64::try_from(opening).map_err(|_| SyncError::Invalid("opening balance"))?;
+        self.store
+            .update_account(
+                connection.owner_user_id,
+                account,
+                AccountChanges {
+                    name: None,
+                    balance_minor: Some(Some(opening)),
+                },
+            )
+            .await?;
+        Ok(())
     }
 
     // --- Errors and retries -------------------------------------------
@@ -525,8 +571,8 @@ impl SyncEngine {
         sealed: &str,
     ) -> Result<CredentialSet, SyncError> {
         let bytes = self.open(connection, CREDENTIALS_DOMAIN, sealed)?;
-        let fields: BTreeMap<String, String> =
-            serde_json::from_slice(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
+        let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
+        let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
         let mut set = CredentialSet::new();
         for (name, value) in fields {
             set = set.with(name, value);
@@ -618,20 +664,26 @@ impl InteractiveSync for SyncEngine {
         connection: ConnectionId,
     ) -> Result<SyncJobView, FacadeError> {
         let connection = self.owned(requester, connection).await?;
-        // A job waiting for its owner is resumed in place, never duplicated.
+        // An active job is taken over in place, never duplicated. A queued
+        // job also becomes interactive, so the owner's request is not served
+        // unattended; a running one cannot change context mid-flight.
         if let Some(active) = self
             .store
             .active_sync_job(connection.id)
             .await
             .map_err(|_| FacadeError::Conflict)?
-            && active.status == SyncJobStatus::NeedsUserAction
         {
-            let resumed = self
-                .store
-                .resume_sync_job(requester.user, connection.id, Utc::now())
-                .await
-                .map_err(|_| FacadeError::Conflict)?;
-            return Ok(view(&resumed));
+            return match active.status {
+                SyncJobStatus::Queued | SyncJobStatus::NeedsUserAction => {
+                    let taken = self
+                        .store
+                        .resume_sync_job(requester.user, connection.id, Utc::now())
+                        .await
+                        .map_err(|_| FacadeError::Conflict)?;
+                    Ok(view(&taken))
+                }
+                _ => Err(FacadeError::Conflict),
+            };
         }
         let job = self
             .store
@@ -654,6 +706,16 @@ impl CredentialIntake for SyncEngine {
         input: CredentialInput,
     ) -> Result<(), FacadeError> {
         let connection = self.owned(requester, input.connection).await?;
+        // Check the blob now, so a malformed one fails here instead of as a
+        // failed job later. The manifest is the field schema.
+        let manifest = self
+            .connectors
+            .manifest(&connection.connector_id)
+            .ok_or(FacadeError::NotFound)?;
+        let fields = credentials::parse(input.credential.as_str())
+            .and_then(|fields| credentials::check(&fields, &manifest).map(|()| fields))
+            .map_err(|_| FacadeError::Conflict)?;
+        drop(fields);
         let sealed = self
             .seal(
                 connection.id,
