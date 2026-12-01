@@ -19,6 +19,9 @@ dist/
 /data/
 /keys/
 spikes/**/recordings/raw/
+# Spike state: a saved bank session is a credential bundle.
+spikes/**/.state/
+spikes/**/Cargo.lock
 
 # Conflict copies created by iCloud/Finder sync (e.g. "Cargo 2.toml")
 * 2
