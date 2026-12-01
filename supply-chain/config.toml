@@ -180,6 +180,11 @@ criteria = "safe-to-deploy"
 version = "0.4.8"
 criteria = "safe-to-deploy"
 
+[[exemptions.data-encoding]]
+version = "2.11.1"
+criteria = "safe-to-deploy"
+notes = "Pulled in by tungstenite (Sec-WebSocket-Key base64). No build script, no I/O; unsafe limited to slice and UTF-8 helpers on encoder output."
+
 [[exemptions.digest]]
 version = "0.10.7"
 criteria = "safe-to-deploy"
@@ -816,6 +821,11 @@ criteria = "safe-to-deploy"
 version = "0.26.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-tungstenite]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+notes = "Live WsClient backend of the connector SDK. No build script, no unsafe, no fs/env/process access; TLS through the SDK's own rustls config (feature __rustls-tls only)."
+
 [[exemptions.tokio-stream]]
 version = "0.1.19"
 criteria = "safe-to-deploy"
@@ -883,6 +893,11 @@ criteria = "safe-to-deploy"
 [[exemptions.trybuild]]
 version = "1.0.126"
 criteria = "safe-to-run"
+
+[[exemptions.tungstenite]]
+version = "0.30.0"
+criteria = "safe-to-deploy"
+notes = "Used through tokio-tungstenite by the connector SDK. No build script, no fs/env/process access; unsafe limited to UTF-8 conversions of validated bytes and the frame mask (align_to_mut). Logs frames at trace level through `log`: the server silences its targets."
 
 [[exemptions.typenum]]
 version = "1.20.1"

@@ -12,7 +12,7 @@
 //!   limiting hook, fixture record/replay with scrubbing).
 //! - [`browser::BrowserClient`]: client for the browser-helper service.
 //! - [`ws::WsClient`]: the mandatory WebSocket client (`wss://` only, redacted
-//!   logs, scripted in tests).
+//!   logs, frame record/replay with scrubbing, scripted in tests).
 //! - [`ids::synthesize_remote_ids`]: stable ids for banks that give none.
 //! - [`Clock`]: today's date at the bank (fixed in tests).
 //! - [`ConnectorEnv`]: what the app hands a connector for one connection.

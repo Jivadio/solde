@@ -5,8 +5,10 @@
 # Trust boundary: `solde-connector-sdk` is the trusted, reviewed boundary.
 # Whatever the SDK or an entry below pulls in transitively is reviewed through
 # that crate (cargo vet, cargo deny), so it is not listed here. A connector
-# that adds any other crate directly (e.g. `reqwest`) fails the check: HTTP,
-# WebSocket and browser access go through the SDK clients.
+# that adds any other crate directly (e.g. `reqwest`, `tokio-tungstenite`)
+# fails the check: HTTP, WebSocket and browser access go through the SDK
+# clients (`HttpClient`, `WsClient`, `BrowserClient`). The SDK's own
+# WebSocket stack (tokio-tungstenite, tungstenite) is vetted through the SDK.
 #
 # Adding an entry requires a core-maintainer review (see CODEOWNERS) and a
 # `cargo vet` audit or trusted import.

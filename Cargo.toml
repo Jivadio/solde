@@ -44,6 +44,9 @@ base64 = "0.23"
 cargo_metadata = "0.23"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
+# Stream and sink traits for the WebSocket client (already in the graph via
+# reqwest and tokio-tungstenite).
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 # OS randomness for invitation, session and API tokens (already in the graph via uuid).
 getrandom = "0.4"
 http-body-util = "0.1"
@@ -63,6 +66,10 @@ serde = { version = "1", features = ["derive"] }
 sqlx = { version = "0.9", default-features = false, features = ["chrono", "postgres", "runtime-tokio", "sqlite-bundled", "tls-rustls-ring-webpki", "uuid"] }
 serde_json = "1"
 sha2 = "0.11"
+# WebSocket client of the connector SDK. TLS goes through the SDK's own rustls
+# config (ring provider, webpki roots): `__rustls-tls` only enables the
+# rustls connector, without a root store or a crypto provider of its own.
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "__rustls-tls"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
 toml = "1"
 tower = { version = "0.5", features = ["util"] }
