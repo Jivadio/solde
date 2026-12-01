@@ -746,14 +746,11 @@ fn connector_outcome(
     match err {
         ConnectorError::Network(_) => retry_or_fail(config, attempts, None, now),
         ConnectorError::RateLimited { retry_after } => {
-            let asked = retry_after.unwrap_or_default().min(MAX_RATE_LIMIT_DELAY);
-            if asked > Duration::ZERO {
-                SyncJobOutcome::Retry {
-                    at: now + chrono_duration(asked),
-                }
-            } else {
-                retry_or_fail(config, attempts, None, now)
-            }
+            // `retry_after` says WHEN to retry, not whether a retry is
+            // allowed: the shared budget still bounds it, so a bank that
+            // keeps answering 429 cannot hold a job forever.
+            let delay = retry_after.map(|asked| asked.min(MAX_RATE_LIMIT_DELAY));
+            retry_or_fail(config, attempts, delay, now)
         }
         // Strong auth in Unattended mode, or a session the connector could
         // not refresh: only the owner can unblock this.
@@ -774,26 +771,26 @@ fn connector_outcome(
 
 /// The next retry, or a permanent failure once the budget is spent.
 /// `attempts` counts claims, so the first run is attempt 1.
+///
+/// `delay` is the connector's own wish (a `retry_after`); it only chooses
+/// when the retry happens. The budget is checked first, so no connector hint
+/// can extend it.
 fn retry_or_fail(
     config: &SyncConfig,
     attempts: u32,
     delay: Option<Duration>,
     now: Timestamp,
 ) -> SyncJobOutcome {
-    if let Some(delay) = delay {
-        return SyncJobOutcome::Retry {
-            at: now + chrono_duration(delay),
-        };
-    }
     let used = attempts.saturating_sub(1);
-    match config
-        .retry_delays
-        .get(usize::try_from(used).unwrap_or(usize::MAX))
-    {
-        Some(delay) => SyncJobOutcome::Retry {
-            at: now + chrono_duration(*delay),
-        },
-        None => SyncJobOutcome::Failed,
+    let Ok(used) = usize::try_from(used) else {
+        return SyncJobOutcome::Failed;
+    };
+    let Some(backoff) = config.retry_delays.get(used) else {
+        return SyncJobOutcome::Failed;
+    };
+    let delay = delay.filter(|delay| !delay.is_zero()).unwrap_or(*backoff);
+    SyncJobOutcome::Retry {
+        at: now + chrono_duration(delay),
     }
 }
 
@@ -880,13 +877,83 @@ mod tests {
             &ConnectorError::RateLimited {
                 retry_after: Some(Duration::from_secs(120)),
             },
-            9,
+            1,
             now,
         );
         assert!(matches!(
             outcome,
             SyncJobOutcome::Retry { at } if at > now + chrono::Duration::seconds(60)
         ));
+    }
+
+    #[test]
+    fn rate_limits_cannot_bypass_the_retry_budget() {
+        let now = Utc::now();
+        let spent = config().retry_delays.len() as u32 + 1;
+        // The last attempt fails whatever the bank asks for.
+        assert_eq!(
+            connector_outcome(
+                &config(),
+                &ConnectorError::RateLimited {
+                    retry_after: Some(Duration::from_secs(120)),
+                },
+                spent,
+                now,
+            ),
+            SyncJobOutcome::Failed
+        );
+        // The attempt before it still gets its retry.
+        assert!(matches!(
+            connector_outcome(
+                &config(),
+                &ConnectorError::RateLimited {
+                    retry_after: Some(Duration::from_secs(120)),
+                },
+                spent - 1,
+                now,
+            ),
+            SyncJobOutcome::Retry { .. }
+        ));
+    }
+
+    #[test]
+    fn a_rate_limit_without_a_usable_delay_falls_back_to_the_backoff() {
+        let now = Utc::now();
+        for retry_after in [None, Some(Duration::ZERO)] {
+            let outcome = connector_outcome(
+                &config(),
+                &ConnectorError::RateLimited { retry_after },
+                1,
+                now,
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    SyncJobOutcome::Retry { at } if at == now + chrono::Duration::seconds(1)
+                ),
+                "{retry_after:?}: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_rate_limit_delay_is_capped() {
+        let now = Utc::now();
+        let outcome = connector_outcome(
+            &config(),
+            &ConnectorError::RateLimited {
+                retry_after: Some(Duration::from_secs(48 * 60 * 60)),
+            },
+            1,
+            now,
+        );
+        assert!(
+            matches!(
+                outcome,
+                SyncJobOutcome::Retry { at } if at == now + chrono::Duration::hours(6)
+            ),
+            "{outcome:?}"
+        );
     }
 
     #[test]

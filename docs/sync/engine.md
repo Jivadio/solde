@@ -100,12 +100,13 @@ while one waits.
 ## Failures and retries
 
 `attempts` counts claims; retries follow `attempts - 1` delays: 1 s, 4 s,
-16 s. A job whose budget is spent fails.
+16 s. One budget covers both transient kinds: a job gets **one run and at
+most three retries**, then fails.
 
 | `ConnectorError` | Outcome |
 |---|---|
 | `Network` | retry (backoff above), then failed |
-| `RateLimited { retry_after }` | retry after that delay (capped at 6 h), else the backoff |
+| `RateLimited { retry_after }` | retry after that delay (capped at 6 h, or the backoff when absent), then failed: the delay says *when*, never whether |
 | `ScaRequired`, `SessionExpired` (unattended) | `needs_user_action`, no OTP, no automatic retry |
 | `OtpRejected`, `ChallengeCancelled`, `ChallengeTimeout`, `CallbackRejected` | `needs_user_action` (the owner must act again) |
 | `AuthFailed`, `Broken`, `Unsupported` | failed, no retry |
