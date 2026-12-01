@@ -22,6 +22,20 @@
 //!
 //! Length prefixes keep the concatenation unambiguous: no two distinct
 //! `(cred_id, conn_id, schema_version)` triples share an encoding.
+//!
+//! ## Rotation flow
+//!
+//! A master-key rotation runs in three steps, and every row stays readable
+//! throughout:
+//!
+//! 1. [`Vault::rotate`] installs the new key; the old one becomes the
+//!    previous key, still able to open rows.
+//! 2. Every stored row for which [`Vault::needs_reseal`] holds goes through
+//!    [`Vault::reseal`], and the caller stores the returned envelope in
+//!    place of the old one.
+//! 3. Once no stored row needs a re-seal, [`Vault::drop_previous`] forgets
+//!    the old key: a row missed in step 2 now fails closed with
+//!    [`VaultError::UnknownKeyId`] instead of staying readable forever.
 
 use std::fmt;
 
@@ -124,6 +138,40 @@ impl Vault {
     /// The id new seals are stamped with.
     pub fn key_id(&self) -> u32 {
         self.current.id
+    }
+
+    /// Whether a previous key is still held (between [`Vault::rotate`] and
+    /// [`Vault::drop_previous`]).
+    pub fn has_previous(&self) -> bool {
+        self.previous.is_some()
+    }
+
+    /// Whether `sealed` was sealed under another key than the current one,
+    /// so the rotation flow must pass it through [`Vault::reseal`] before
+    /// the previous key is dropped.
+    pub fn needs_reseal(&self, sealed: &Sealed) -> bool {
+        sealed.key_id != self.current.id
+    }
+
+    /// Re-seals a row under the current key, for step 2 of the rotation
+    /// flow (see the module docs).
+    ///
+    /// Opens `sealed` with the key its [`Sealed::key_id`] names (current or
+    /// previous), checks it against the same `(cred_id, conn_id,
+    /// schema_version)` triple, then seals the plaintext again under the
+    /// current key with a fresh nonce. The plaintext only lives in a
+    /// zeroized buffer in between. A tampered or misattributed row fails
+    /// exactly like [`Vault::unseal`] and yields no new envelope, so
+    /// rotation can never launder a forged row into a valid one.
+    pub fn reseal(
+        &self,
+        sealed: &Sealed,
+        cred_id: &[u8],
+        conn_id: &[u8],
+        schema_version: u32,
+    ) -> Result<Sealed, VaultError> {
+        let plaintext = self.unseal(sealed, cred_id, conn_id, schema_version)?;
+        self.seal(cred_id, conn_id, schema_version, &plaintext)
     }
 
     /// Seals `plaintext` for the `(cred_id, conn_id, schema_version)` row.
@@ -619,6 +667,61 @@ mod tests {
         assert_eq!(
             vault.unseal(&sealed, b"cred", b"conn", 1),
             Err(VaultError::UnknownKeyId)
+        );
+    }
+
+    #[test]
+    fn every_flipped_aad_bit_fails_closed() {
+        // The whole AAD block, domain separator and length prefixes
+        // included: flipping any single bit must break authentication.
+        let vault = Vault::new(&master(90), 1);
+        let block = aad(b"cred-aad", b"conn-aad", 7);
+        let sealed = vault
+            .seal_with_nonce([3_u8; NONCE_LEN], block.clone(), b"fake secret")
+            .expect("seal works");
+        assert!(vault.open_with_aad(&sealed, block.clone()).is_ok());
+        for byte in 0..block.len() {
+            for bit in 0..8 {
+                let mut flipped = block.clone();
+                flipped[byte] ^= 1 << bit;
+                assert_eq!(
+                    vault.open_with_aad(&sealed, flipped),
+                    Err(VaultError::OperationFailed),
+                    "byte={byte} bit={bit}"
+                );
+            }
+        }
+        // A missing or extra trailing byte fails too.
+        let mut short = block.clone();
+        short.pop();
+        assert_eq!(
+            vault.open_with_aad(&sealed, short),
+            Err(VaultError::OperationFailed)
+        );
+        let mut long = block;
+        long.push(0);
+        assert_eq!(
+            vault.open_with_aad(&sealed, long),
+            Err(VaultError::OperationFailed)
+        );
+    }
+
+    #[test]
+    fn aad_starts_with_the_domain_separator() {
+        let block = aad(b"c", b"n", 0x0102_0304);
+        assert!(block.starts_with(VAULT_AAD_DOMAIN));
+        let rest = &block[VAULT_AAD_DOMAIN.len()..];
+        assert_eq!(
+            rest,
+            [
+                &1_u64.to_be_bytes()[..],
+                b"c",
+                &1_u64.to_be_bytes()[..],
+                b"n",
+                &[1, 2, 3, 4][..],
+            ]
+            .concat()
+            .as_slice()
         );
     }
 }
