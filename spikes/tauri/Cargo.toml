@@ -1,0 +1,35 @@
+[package]
+name = "tauri-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Throwaway probe for the S7 feasibility spike (issue #37): Tauri 2 URI-scheme transport into the Axum router, OS keyring, deep links and a single-use callback state."
+
+# Not a workspace member (see `exclude` in the root `Cargo.toml`): this crate is
+# disposable, keeps its own lockfile and is never built by CI.
+#
+# `cargo-tauri build` can only bundle one binary. Deep links are the only probe
+# that needs a bundle (macOS learns a scheme from `CFBundleURLTypes`, not from a
+# `register_all()` call), so the default is that one. Every other probe is run
+# with `cargo run --bin <name>`.
+default-run = "deeplink"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+axum = "0.8"
+keyring = "4"
+serde_json = "1"
+solde-api = { path = "../../crates/api" }
+solde-storage = { path = "../../crates/storage" }
+tauri = { version = "2", features = [] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-single-instance = "2"
+tower = { version = "0.5", features = ["util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"

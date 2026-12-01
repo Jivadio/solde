@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "solde-s7-probe",
+  "version": "0.0.0",
+  "identifier": "dev.solde.s7probe",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["solde-s7probe"]
+      }
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}
