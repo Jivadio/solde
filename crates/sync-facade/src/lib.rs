@@ -51,7 +51,8 @@ pub struct Requester {
 ///
 /// It implements neither `Debug`, `Clone` nor `Serialize`, so it cannot
 /// reach a log or a response by accident; it moves (never copies) into the
-/// intake call that consumes it. Deserializing accepts a plain JSON string.
+/// intake call that consumes it. Deserializing accepts a plain JSON string;
+/// anything else fails with a fixed message that never quotes the input.
 ///
 /// Only visible with the `intake` feature: the MCP server (`trigger` only)
 /// never names this type.
@@ -84,14 +85,20 @@ impl<'de> Deserialize<'de> for SecretString {
     where
         D: Deserializer<'de>,
     {
-        String::deserialize(deserializer).map(Self::new)
+        // serde's message would quote a rejected non-string value (an OTP
+        // sent as the number `123456`); the API echoes deserialization
+        // errors, so answer with a fixed text instead.
+        String::deserialize(deserializer)
+            .map(Self::new)
+            .map_err(|_| de::Error::custom("expected the secret as a string"))
     }
 }
 
 /// New credentials for one connection, supplied by its owner.
 ///
 /// Deserializes from `{"connection": "<uuid>", "credential": "<secret>"}`.
-/// Never serialized back: credentials only flow inward.
+/// Never serialized back: credentials only flow inward. A malformed input
+/// fails with a fixed message that never quotes the input.
 ///
 /// Only visible with the `intake` feature.
 #[cfg(feature = "intake")]
@@ -114,7 +121,13 @@ impl<'de> Deserialize<'de> for CredentialInput {
             credential: SecretString,
         }
 
-        let wire = Wire::deserialize(deserializer)?;
+        // serde's own messages may quote the rejected value (a bare JSON
+        // string body yields `invalid type: string "<the secret>"`), and the
+        // API sends deserialization errors back to the client. Replace them
+        // all with one fixed text that never repeats the input.
+        let wire = Wire::deserialize(deserializer).map_err(|_| {
+            de::Error::custom("expected an object with a `connection` id and a `credential` string")
+        })?;
         let connection = wire
             .connection
             .parse::<ConnectionId>()
@@ -393,6 +406,64 @@ mod tests {
             "credential": "fake-password",
         }));
         assert!(bad.is_err());
+    }
+
+    /// The repository's test canary (see `crates/secrets/tests/canary.rs`).
+    #[cfg(feature = "intake")]
+    const CANARY: &str = "CANARY-7f3a9c";
+
+    #[test]
+    #[cfg(feature = "intake")]
+    fn credential_errors_never_echo_the_canary() {
+        // The API turns a deserialization failure into a 4xx body, so the
+        // error text must never repeat the credential it was parsing.
+        let secret = format!("password-{CANARY}");
+        let bad_inputs = [
+            json!({"connection": "not-an-id", "credential": secret}),
+            json!({"credential": secret}),
+            json!({"connection": 7, "credential": secret}),
+            json!({"connection": "12345678-1234-5678-1234-567812345678", "credential": [secret]}),
+            json!({"connection": "12345678-1234-5678-1234-567812345678", "credential": {"value": secret}}),
+            json!([secret]),
+            json!(secret),
+        ];
+        for input in bad_inputs {
+            let err = serde_json::from_value::<CredentialInput>(input)
+                .err()
+                .expect("malformed input is refused");
+            assert!(!err.to_string().contains(CANARY), "{err}");
+        }
+        // A duplicated field, parsed from text as the API would.
+        let text = format!(
+            r#"{{"connection":"12345678-1234-5678-1234-567812345678","credential":"{secret}","credential":"{secret}"}}"#
+        );
+        let err = serde_json::from_str::<CredentialInput>(&text)
+            .err()
+            .expect("duplicate field is refused");
+        assert!(!err.to_string().contains(CANARY), "{err}");
+        // A challenge answer of the wrong type, including a one-time code
+        // sent as a number (fake code).
+        let err = serde_json::from_value::<SecretString>(json!([secret]))
+            .err()
+            .expect("non-string answer is refused");
+        assert!(!err.to_string().contains(CANARY), "{err}");
+        for (input, code) in [
+            (json!(424242), "424242"),
+            (json!({"answer": 424242}), "424242"),
+            (
+                json!({"connection": "12345678-1234-5678-1234-567812345678", "credential": 424242}),
+                "424242",
+            ),
+        ] {
+            let message = match serde_json::from_value::<SecretString>(input.clone()) {
+                Err(err) => err.to_string(),
+                Ok(_) => panic!("non-string answer is refused"),
+            };
+            assert!(!message.contains(code), "{message}");
+            if let Err(err) = serde_json::from_value::<CredentialInput>(input) {
+                assert!(!err.to_string().contains(code), "{err}");
+            }
+        }
     }
 
     #[test]
