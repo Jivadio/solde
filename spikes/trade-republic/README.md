@@ -75,8 +75,8 @@ which is what tells a **row** limit from a **time window**: the report's
 `.state/session.json` holds the session cookies. It is a credential bundle:
 
 - it is **gitignored** (`spikes/**/.state/`), like `recordings/raw/`;
-- on Unix it is created `0600`, so only its owner can read it (on Windows it
-  inherits the user profile's ACLs);
+- on Unix it is created `0600` inside a `.state/` directory kept `0700`, so
+  only its owner can read it (on Windows both inherit the user profile's ACLs);
 - it is never printed, and the report only says how many cookies there are and
   how old they are;
 - delete it when the spike is over, and log out from Trade Republic's web app

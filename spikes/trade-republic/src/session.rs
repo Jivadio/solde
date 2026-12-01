@@ -42,7 +42,7 @@ impl Session {
     }
 
     pub fn save(&self, state_dir: &Path) -> Result<()> {
-        std::fs::create_dir_all(state_dir)?;
+        create_private_dir(state_dir)?;
         let text = serde_json::to_string_pretty(self)?;
         write_private(&Self::path(state_dir), &text)?;
         Ok(())
@@ -154,6 +154,27 @@ fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
+/// Creates the state directory (and any missing parent) so only its owner can
+/// enter it on Unix, and tightens a pre-existing one: the files inside are
+/// `0600`, the directory listing should not be open either. On Windows the
+/// directory inherits the profile's ACLs.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Reads a state file that must exist (the probes need a login first).
 pub fn load_required(state_dir: &Path) -> Result<Session> {
     Session::load(state_dir)?.ok_or_else(|| {
@@ -168,21 +189,50 @@ pub fn load_required(state_dir: &Path) -> Result<Session> {
 mod tests {
     use super::*;
 
+    /// A fresh, unique scratch directory under the system temp dir.
     #[cfg(unix)]
-    #[test]
-    fn the_session_file_is_owner_only() {
-        use std::os::unix::fs::PermissionsExt as _;
+    fn scratch_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        std::env::temp_dir().join(format!("tr-spike-{name}-{}-{nanos}", std::process::id()))
+    }
 
-        let dir = std::env::temp_dir().join("tr-spike-session-mode");
-        let session = Session::default();
-        session.save(&dir).expect("save the session");
-        let mode = std::fs::metadata(Session::path(&dir))
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path)
             .expect("read the metadata")
             .permissions()
             .mode()
-            & 0o777;
+            & 0o777
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_keeps_the_state_dir_and_the_session_file_owner_only() {
+        let root = scratch_dir("session-mode");
+        let dir = root.join("nested").join(".state");
+        Session::default().save(&dir).expect("save the session");
+        let modes = (mode_of(&root), mode_of(&dir), mode_of(&Session::path(&dir)));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(modes, (0o700, 0o700, 0o600));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_tightens_an_existing_open_state_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = scratch_dir("open-dir");
+        std::fs::create_dir_all(&dir).expect("create the directory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+            .expect("open the directory");
+        Session::default().save(&dir).expect("save the session");
+        let modes = (mode_of(&dir), mode_of(&Session::path(&dir)));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(mode, 0o600);
+        assert_eq!(modes, (0o700, 0o600));
     }
 
     #[test]
