@@ -81,6 +81,270 @@ fn headers_json(headers: &tauri::http::HeaderMap, method: &tauri::http::Method) 
     out
 }
 
+/// Outcome of one in-process call made the way the desktop host will.
+struct CallResult {
+    status: u16,
+    body: String,
+    session_token: Option<String>,
+}
+
+/// The session token the API just minted, read from `Set-Cookie` — the host
+/// keeps it in memory and never shows it to the page.
+fn minted_session(headers: &tauri::http::HeaderMap) -> Option<String> {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .find_map(|value| {
+            let pair = value.split(';').next()?;
+            let (name, token) = pair.split_once('=')?;
+            matches!(name, "__Host-solde_session" | "solde_session").then(|| token.to_string())
+        })
+}
+
+async fn call(
+    router: &axum::Router,
+    token: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> CallResult {
+    let mut builder = Request::builder().method(method).uri(path);
+    let payload = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            value.to_string()
+        }
+        None => String::new(),
+    };
+    let Ok(mut request) = builder.body(Body::from(payload)) else {
+        return CallResult {
+            status: 0,
+            body: "could not build the request".to_string(),
+            session_token: None,
+        };
+    };
+    if let Some(token) = token {
+        request
+            .extensions_mut()
+            .insert(solde_api::DesktopSession::new(token.to_string()));
+    }
+
+    match tower::ServiceExt::oneshot(router.clone(), request).await {
+        Ok(response) => {
+            let (parts, body) = response.into_parts();
+            let bytes = to_bytes(body, 8 * 1024 * 1024).await.unwrap_or_default();
+            CallResult {
+                status: parts.status.as_u16(),
+                body: String::from_utf8_lossy(&bytes).to_string(),
+                session_token: minted_session(&parts.headers),
+            }
+        }
+        Err(_) => CallResult {
+            status: 0,
+            body: "router error".to_string(),
+            session_token: None,
+        },
+    }
+}
+
+fn json_field(body: &str, field: &str) -> Option<serde_json::Value> {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get(field).cloned())
+}
+
+/// The S7 criterion: two members in turn, with no cookie anywhere and the
+/// session token held by the host.
+async fn run_nocookie(router: &axum::Router, setup_code: &str) -> String {
+    let mut out = serde_json::Map::new();
+    out.insert("cookieUsed".to_string(), serde_json::json!(false));
+
+    let anon = call(router, None, "GET", "/api/v1/me", None).await;
+
+    let setup = call(
+        router,
+        None,
+        "POST",
+        "/api/v1/setup",
+        Some(serde_json::json!({
+            "setup_code": setup_code,
+            "household_name": "Isolation household",
+            "name": "Alice Admin",
+            "email": "alice@example.invalid",
+            "password": "correct horse battery staple",
+        })),
+    )
+    .await;
+    let alice = setup.session_token.clone();
+    let alice_me = call(router, alice.as_deref(), "GET", "/api/v1/me", None).await;
+
+    let account = call(
+        router,
+        alice.as_deref(),
+        "POST",
+        "/api/v1/accounts",
+        Some(serde_json::json!({
+            "kind": "checking",
+            "name": "Alice private account",
+            "currency": "EUR",
+            "balance_minor": 12345,
+        })),
+    )
+    .await;
+    let account_id = json_field(&account.body, "id").and_then(|id| id.as_str().map(str::to_string));
+
+    let invite = call(
+        router,
+        alice.as_deref(),
+        "POST",
+        "/api/v1/invitations",
+        Some(serde_json::json!({ "role": "member" })),
+    )
+    .await;
+    let invitation = json_field(&invite.body, "token");
+
+    let logout = call(
+        router,
+        alice.as_deref(),
+        "POST",
+        "/api/v1/auth/logout",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    let alice_after = call(router, alice.as_deref(), "GET", "/api/v1/me", None).await;
+
+    let accept = call(
+        router,
+        None,
+        "POST",
+        "/api/v1/invitations/accept",
+        Some(serde_json::json!({
+            "token": invitation,
+            "name": "Bob Member",
+            "email": "bob@example.invalid",
+            "password": "another correct horse battery",
+        })),
+    )
+    .await;
+    let bob = accept.session_token.clone();
+
+    let bob_me = call(router, bob.as_deref(), "GET", "/api/v1/me", None).await;
+    let bob_accounts = call(router, bob.as_deref(), "GET", "/api/v1/accounts", None).await;
+    let bob_list: Vec<serde_json::Value> =
+        serde_json::from_str(&bob_accounts.body).unwrap_or_default();
+
+    let mut hidden_detail = None;
+    let mut hidden_transactions = None;
+    let mut appears_in_list = None;
+    if let Some(id) = &account_id {
+        hidden_detail = Some(
+            call(
+                router,
+                bob.as_deref(),
+                "GET",
+                &format!("/api/v1/accounts/{id}"),
+                None,
+            )
+            .await
+            .status,
+        );
+        hidden_transactions = Some(
+            call(
+                router,
+                bob.as_deref(),
+                "GET",
+                &format!("/api/v1/accounts/{id}/transactions"),
+                None,
+            )
+            .await
+            .status,
+        );
+        appears_in_list = Some(bob_accounts.body.contains(id.as_str()));
+    }
+
+    let verdict = match (hidden_detail, hidden_transactions, appears_in_list) {
+        (Some(detail), Some(transactions), Some(visible)) => {
+            let passed = anon.status == 401
+                && setup.status == 201
+                && alice_me.status == 200
+                && account.status == 201
+                && invite.status == 201
+                && logout.status == 204
+                && alice_after.status == 401
+                && accept.status == 201
+                && bob_me.status == 200
+                && bob_accounts.status == 200
+                && bob_list.is_empty()
+                && detail == 404
+                && transactions == 404
+                && !visible;
+            if passed { "PASS" } else { "FAIL" }
+        }
+        _ => "FAIL",
+    };
+
+    out.insert("meAnonymous".to_string(), serde_json::json!(anon.status));
+    out.insert("setupAlice".to_string(), serde_json::json!(setup.status));
+    out.insert(
+        "aliceTokenLength".to_string(),
+        serde_json::json!(alice.as_ref().map(String::len)),
+    );
+    out.insert("aliceMe".to_string(), serde_json::json!(alice_me.status));
+    out.insert(
+        "aliceAccount".to_string(),
+        serde_json::json!(account.status),
+    );
+    out.insert(
+        "aliceInvitation".to_string(),
+        serde_json::json!(invite.status),
+    );
+    out.insert(
+        "invitationTokenLength".to_string(),
+        serde_json::json!(
+            invitation
+                .as_ref()
+                .and_then(|value| value.as_str())
+                .map(str::len)
+        ),
+    );
+    out.insert("aliceLogout".to_string(), serde_json::json!(logout.status));
+    out.insert(
+        "meAfterLogout".to_string(),
+        serde_json::json!(alice_after.status),
+    );
+    out.insert("acceptBob".to_string(), serde_json::json!(accept.status));
+    out.insert(
+        "bobTokenLength".to_string(),
+        serde_json::json!(bob.as_ref().map(String::len)),
+    );
+    out.insert("bobMe".to_string(), serde_json::json!(bob_me.status));
+    out.insert(
+        "bobAccountsStatus".to_string(),
+        serde_json::json!(bob_accounts.status),
+    );
+    out.insert(
+        "bobAccountCount".to_string(),
+        serde_json::json!(bob_list.len()),
+    );
+    out.insert(
+        "bobReadsAliceAccount".to_string(),
+        serde_json::json!(hidden_detail),
+    );
+    out.insert(
+        "bobReadsAliceTransactions".to_string(),
+        serde_json::json!(hidden_transactions),
+    );
+    out.insert(
+        "aliceAccountVisibleInBobList".to_string(),
+        serde_json::json!(appears_in_list),
+    );
+    out.insert("verdict".to_string(), serde_json::json!(verdict));
+
+    serde_json::to_string_pretty(&serde_json::Value::Object(out))
+        .unwrap_or_else(|_| "{\"verdict\": \"FAIL\"}".to_string())
+}
+
 fn main() {
     let mode = std::env::var("S7_MODE").unwrap_or_else(|_| "t1".to_string());
     let page_template = match mode.as_str() {
@@ -125,8 +389,16 @@ fn main() {
         }
     };
 
-    let page = page_template.replace("__SETUP_CODE__", &setup_code_text);
+    // The no-cookie pass never opens a window: the desktop host is Rust, so the
+    // whole scenario runs where the secret already lives.
+    if mode == "nocookie" {
+        let report = tauri::async_runtime::block_on(run_nocookie(&api, &setup_code_text));
+        let path = tauri_spike::write_results("nocookie", report.as_bytes());
+        println!("results: {}", path.display());
+        return;
+    }
 
+    let page = page_template.replace("__SETUP_CODE__", &setup_code_text);
     let builder = tauri::Builder::default().register_asynchronous_uri_scheme_protocol(
         "solde",
         move |_context, request, responder| {

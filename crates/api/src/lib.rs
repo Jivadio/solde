@@ -50,7 +50,7 @@ use solde_services::Store;
 use utoipa::OpenApi;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 
-pub use auth::{INSECURE_SESSION_COOKIE, SESSION_COOKIE};
+pub use auth::{DesktopSession, INSECURE_SESSION_COOKIE, SESSION_COOKIE};
 pub use client_ip::{InvalidProxy, TrustedProxies};
 pub use password::{InitError, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS};
 pub use setup_code::{RandomUnavailable, SetupCode};

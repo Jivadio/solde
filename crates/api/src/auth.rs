@@ -17,9 +17,12 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, header};
+use std::sync::Arc;
+
 use chrono::Utc;
 use serde::de::DeserializeOwned;
 use solde_services::{SESSION_TTL, Viewer, api_token_viewer, session_viewer};
+use zeroize::Zeroizing;
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -58,11 +61,47 @@ pub(crate) struct Auth {
     pub(crate) via: AuthVia,
 }
 
+/// A session token a desktop host injects into an **in-process** request.
+///
+/// This is a request extension, not a header: a network caller cannot produce
+/// one, so the router the server exposes over TCP can never accept it. The token
+/// itself stays in the host's memory — it is never serialized, logged, or handed
+/// to the page. Cloning shares the same secret, so the last clone zeroizes it on
+/// drop.
+#[derive(Clone)]
+pub struct DesktopSession(Arc<Zeroizing<String>>);
+
+impl DesktopSession {
+    /// Wraps the session token the host obtained from `POST /auth/login`.
+    pub fn new(token: String) -> Self {
+        Self(Arc::new(Zeroizing::new(token)))
+    }
+
+    fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
 impl FromRequestParts<AppState> for Auth {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
         let now = Utc::now();
+
+        // A desktop host that runs the router in its own process keeps the
+        // session token on the Rust side. Only such a host can add this
+        // extension, so this branch is unreachable over the network.
+        if let Some(desktop) = parts.extensions.get::<DesktopSession>() {
+            let token = desktop.expose().to_owned();
+            let viewer = session_viewer(state.store(), &token, now)
+                .await?
+                .ok_or(ApiError::Unauthorized)?;
+            return Ok(Auth {
+                viewer,
+                via: AuthVia::Session(token),
+            });
+        }
+
         if let Some(value) = parts.headers.get(header::AUTHORIZATION) {
             let token = value
                 .to_str()

@@ -17,7 +17,7 @@ loopback fallback).
 | T1: URI scheme → `Router` in-process, no listener | **pass on Windows and macOS** | every API call answered by the real `solde_api::router`; zero TCP/UDP sockets owned by the process |
 | Session carried by the `__Host-` cookie | **platform dependent** | works under WebView2, fails under WKWebView |
 | Two members isolated in turn | **pass on Windows, with cookies** | Bob lists no account and gets `404 not_found` on Alice's account and its transactions |
-| Session without cookies | **not demonstrated** | the API has no desktop sign-in; see §3 |
+| Session without cookies | **demonstrated in-process, UI not wired** | the host passes the session token as a request extension; two members stay isolated with no cookie at all (§3) |
 | OS keyring | **pass on Windows, macOS and Linux** | write, read, delete, and a missing entry reported as `NoEntry` |
 | Deep link delivered to the running app | **pass on Windows and macOS** | cold start and warm delivery both reach the app; exactly one instance |
 | Callback `state` consumed once | **prototype only** | transport replays are delivered twice by design; the application must consume the state |
@@ -94,10 +94,34 @@ Two further observations matter for the design:
 The API has no desktop sign-in: `POST /api/v1/auth/login` returns a cookie and
 nothing else, and creating an API token (`POST /api/v1/tokens`) already requires
 a browser session. Dressing a request with a client-supplied header such as
-`X-Desktop-Client` would not be trust: any process can send it. The next step is
-a native bridge that keeps the credential in Rust and never hands it to the
-page, decide whether it needs a dedicated API surface kept off the network
-router, and only then test two members in turn.
+`X-Desktop-Client` would not be trust: any process can send it.
+
+### The desktop credential that replaces the cookie
+
+The probe now carries a session the way a desktop host can, without any cookie
+and without a new endpoint:
+
+1. the host calls `POST /api/v1/auth/login` **in-process**;
+2. it reads the session token from the `Set-Cookie` response header and keeps it
+   in Rust memory — the page never sees it;
+3. every later call attaches `solde_api::DesktopSession` as a **request
+   extension**;
+4. `Auth` resolves that extension through the same `session_viewer` as the
+   cookie, so there is one session store, one expiry and one logout path.
+
+An extension is not a header: a network caller cannot produce one, so the router
+the server exposes over TCP can never accept it. Nothing new appears in the
+OpenAPI document either, because no route or payload changed.
+
+`S7_MODE=nocookie` runs the whole scenario in Rust, `PASS` on Windows: Alice sets
+the household up, reads `/me`, creates a private account, invites Bob and logs
+out; Bob joins with a fresh token, reads `/me`, lists **no** account and gets
+`404 not_found` on Alice's account and on its transactions. `cookieUsed` is
+`false` and the results only record token **lengths**.
+
+What is still missing is the UI side: the probe drives the bridge from Rust, so
+the page is not yet talking to it, and a WebView with no cookie support is not
+yet proven to render a signed-in desktop app.
 
 ## 4. Two members in turn
 
@@ -205,7 +229,8 @@ before the handler. Both are worth an explicit decision rather than an accident.
 ## 9. Still to measure
 
 - Linux with a real WebView: transport, keyring prompts and `xdg` deep links.
-- A desktop sign-in without cookies, then two members in turn under it.
+- Wiring the UI to the desktop credential: the probe drives the bridge from Rust
+  today, so a signed-in page still has to be shown working without cookies.
 - A real `MasterKey` in the OS keyring, including the refused or locked cases.
 - The Enable Banking callback against the sandbox, or a no-go decision.
 - Whether `1 MiB` bodies are worth accepting at all on the desktop path.
@@ -231,4 +256,9 @@ not change any verdict above, they make the probe reproduce them.
    cookie name only, `Authorization` and `Set-Cookie` are dropped, and callback
    URLs keep their shape with the length of each query value. A probe run must
    never leave a session token or an OAuth code in a file.
+5. **The session no longer needs a cookie.** A desktop host attaches
+   `solde_api::DesktopSession` as a request extension, which a network caller
+   cannot produce, and `Auth` resolves it through the existing session store.
+   `S7_MODE=nocookie` proves two members in turn with `cookieUsed: false`, and
+   `crates/api/tests/http.rs` covers the same path on both backends.
 

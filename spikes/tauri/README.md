@@ -45,9 +45,11 @@ cargo run --bin callback    # single-use state
 | `isolation` | Alice sets up and owns a private account, invites Bob, logs out, Bob joins — Bob must not see Alice's account |
 | `limits` | body sizes around the API limit, and the headers the WebView really sends |
 | `restart` | run after `t1` or `isolation` with the same data directory and the same WebView profile |
+| `nocookie` | the whole two-members-in-turn scenario run from Rust, with the session token held by the host as a request extension and no cookie at all. No window is opened, so nothing reaches the page |
 
 Each pass writes `<mode>.json` in `S7_DATA_DIR`, except `restart` which writes
-`restart.json`. The window can be closed as soon as the file appears.
+`restart.json`. The window can be closed as soon as the file appears; the
+`nocookie` pass exits on its own.
 
 ```sh
 # Windows (PowerShell)
@@ -119,7 +121,8 @@ deleting the bundle.
   the cookie names only, and callback URLs show their query parameter lengths.
 - The probes talk to a throwaway SQLite database filled with obviously fake
   people. Never point them at a real instance.
-- `t1` proves the transport. It does **not** implement a desktop sign-in without
-  cookies, so it cannot prove the "session without cookies" criterion on its own.
+- `t1` proves the transport. The **`nocookie`** pass proves the session side, but
+  it drives the API from Rust: the page is not wired to that bridge yet, so a
+  WebView with no cookie support is not yet shown rendering a signed-in app.
   The `isolation` pass stops with `verdict = "BLOCKED_NO_SESSION"` when the
   WebView keeps no cookie.
