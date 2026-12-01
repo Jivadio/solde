@@ -1,0 +1,67 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>S7 probe</title>
+<pre id="out">running…</pre>
+<script>
+// P1: the slowest path the desktop app needs: a real API router reached
+// through the Tauri URI scheme, with no HTTP listener anywhere.
+const SETUP_CODE = "__SETUP_CODE__";
+const out = { origin: location.origin, secure: isSecureContext };
+
+async function call(path, init) {
+  const response = await fetch(path, init);
+  const text = await response.text();
+  return { status: response.status, body: text.slice(0, 300) };
+}
+
+async function post(path, payload) {
+  return call(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+(async () => {
+  try {
+    out.meta = await call("/api/v1/meta");
+    out.unknownApi = await call("/api/v1/does-not-exist");
+    out.unknownRoot = await call("/api/does-not-exist");
+    out.meBeforeSetup = await call("/api/v1/me");
+
+    out.setup = await post("/api/v1/setup", {
+      setup_code: SETUP_CODE,
+      household_name: "Probe household",
+      name: "Probe Admin",
+      email: "probe@example.invalid",
+      password: "correct horse battery staple",
+    });
+    out.cookieVisibleToJs = document.cookie;
+    out.meAfterSetup = await call("/api/v1/me");
+
+    const statuses = [];
+    for (let index = 0; index < 7; index += 1) {
+      const response = await fetch("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: "probe@example.invalid",
+          password: "definitely the wrong password",
+        }),
+      });
+      statuses.push(response.status);
+    }
+    out.loginStatuses = statuses;
+    out.meAfterLogins = await call("/api/v1/me");
+  } catch (error) {
+    out.error = String(error);
+  } finally {
+    document.getElementById("out").textContent = JSON.stringify(out, null, 2);
+    await fetch("/__probe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(out, null, 2),
+    });
+  }
+})();
+</script>

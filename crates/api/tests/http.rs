@@ -72,6 +72,9 @@ struct Req<'a> {
     no_content_type: bool,
     peer: SocketAddr,
     forwarded_for: Option<&'a str>,
+    /// A session token injected as an in-process extension, the way a desktop
+    /// host would, instead of a cookie.
+    desktop_token: Option<&'a str>,
 }
 
 impl<'a> Req<'a> {
@@ -85,6 +88,7 @@ impl<'a> Req<'a> {
             no_content_type: false,
             peer: "192.0.2.10:40000".parse().expect("addr"),
             forwarded_for: None,
+            desktop_token: None,
         }
     }
     fn get(path: &'a str) -> Self {
@@ -103,6 +107,12 @@ impl<'a> Req<'a> {
     }
     fn bearer(mut self, token: &'a str) -> Self {
         self.bearer = Some(token);
+        self
+    }
+    /// Sends the session token the way a desktop host does: an in-process
+    /// request extension, never a header.
+    fn desktop_session(mut self, token: &'a str) -> Self {
+        self.desktop_token = Some(token);
         self
     }
     fn peer(mut self, peer: &str) -> Self {
@@ -206,6 +216,11 @@ impl TestApi {
         };
         let mut request = builder.body(body).expect("request");
         request.extensions_mut().insert(ConnectInfo(req.peer));
+        if let Some(token) = req.desktop_token {
+            request
+                .extensions_mut()
+                .insert(solde_api::DesktopSession::new(token.to_owned()));
+        }
         let response = self
             .router
             .clone()
@@ -422,6 +437,7 @@ on_backends!(
     csrf_requires_json_on_cookie_writes,
     ac2_visibility_and_permissions,
     bearer_tokens,
+    desktop_session_without_cookie,
     invitation_flow,
     invitation_revoke,
     account_edit,
@@ -432,6 +448,106 @@ on_backends!(
 );
 
 // --- Tests -------------------------------------------------------------
+
+/// A desktop host runs the router in its own process and keeps the session
+/// token on the Rust side: it injects a request extension instead of a cookie.
+/// Two members in turn must still be isolated.
+async fn desktop_session_without_cookie(api: &TestApi) {
+    let alice_cookie = api.setup_alice().await;
+    let alice_token = alice_cookie
+        .split_once('=')
+        .expect("cookie pair")
+        .1
+        .to_owned();
+
+    let me = api
+        .send(Req::get("/api/v1/me").desktop_session(&alice_token))
+        .await;
+    assert_eq!(me.status, StatusCode::OK, "{:?}", me.body);
+    assert_eq!(me.body["user"]["name"], "Alice Test");
+
+    // The extension is the credential: without it there is nothing to send.
+    let anonymous = api.send(Req::get("/api/v1/me")).await;
+    assert_eq!(anonymous.status, StatusCode::UNAUTHORIZED);
+
+    let unknown_token = "0".repeat(64);
+    let unknown = api
+        .send(Req::get("/api/v1/me").desktop_session(&unknown_token))
+        .await;
+    assert_eq!(
+        unknown.status,
+        StatusCode::UNAUTHORIZED,
+        "{:?}",
+        unknown.body
+    );
+
+    // A state-changing call works without any cookie, and without the
+    // `Content-Type: application/json` rule that only protects cookie auth.
+    let created = api
+        .send(
+            Req::post(
+                "/api/v1/accounts",
+                json!({
+                    "kind": "checking",
+                    "name": "Alice private account",
+                    "currency": "EUR",
+                    "balance_minor": 12345,
+                }),
+            )
+            .desktop_session(&alice_token),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let account_id = created.body["id"].as_str().expect("account id").to_owned();
+
+    // Bob joins and uses the same in-process credential shape.
+    let (bob_cookie, _bob_id) = api.join_bob(&alice_cookie).await;
+    let bob_token = bob_cookie
+        .split_once('=')
+        .expect("cookie pair")
+        .1
+        .to_owned();
+
+    let bob_me = api
+        .send(Req::get("/api/v1/me").desktop_session(&bob_token))
+        .await;
+    assert_eq!(bob_me.status, StatusCode::OK, "{:?}", bob_me.body);
+    assert_eq!(bob_me.body["user"]["name"], "Bob Test");
+
+    let bob_accounts = api
+        .send(Req::get("/api/v1/accounts").desktop_session(&bob_token))
+        .await;
+    assert_eq!(bob_accounts.status, StatusCode::OK);
+    assert!(
+        !bob_accounts.body.to_string().contains(&account_id),
+        "Bob must not see Alice's private account"
+    );
+
+    let direct = api
+        .send(Req::get(&format!("/api/v1/accounts/{account_id}")).desktop_session(&bob_token))
+        .await;
+    assert_eq!(direct.status, StatusCode::NOT_FOUND);
+    assert_eq!(direct.code(), "not_found");
+
+    let transactions = api
+        .send(
+            Req::get(&format!("/api/v1/accounts/{account_id}/transactions"))
+                .desktop_session(&bob_token),
+        )
+        .await;
+    assert_eq!(transactions.status, StatusCode::NOT_FOUND);
+    assert_eq!(transactions.code(), "not_found");
+
+    // Logging out through the extension ends the session for good.
+    let logout = api
+        .send(Req::post("/api/v1/auth/logout", json!({})).desktop_session(&alice_token))
+        .await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT);
+    let after = api
+        .send(Req::get("/api/v1/me").desktop_session(&alice_token))
+        .await;
+    assert_eq!(after.status, StatusCode::UNAUTHORIZED);
+}
 
 async fn setup_runs_once(api: &TestApi) {
     let meta = api.send(Req::get("/api/v1/meta")).await;

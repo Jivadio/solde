@@ -1,0 +1,114 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>S7 probe — isolation</title>
+<pre id="out">running…</pre>
+<script>
+// The S7 acceptance criterion: two members of one household sign in one after
+// the other in the same window; the second must never see the first's private
+// account.
+const SETUP_CODE = "__SETUP_CODE__";
+const out = { origin: location.origin, secure: isSecureContext };
+
+async function call(path, init) {
+  const response = await fetch(path, init);
+  const text = await response.text();
+  return { status: response.status, body: text.slice(0, 300) };
+}
+
+async function post(path, payload) {
+  return call(path, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+(async () => {
+  try {
+    out.meAnonymous = await call("/api/v1/me");
+
+    out.setupAlice = await post("/api/v1/setup", {
+      setup_code: SETUP_CODE,
+      household_name: "Isolation household",
+      name: "Alice Admin",
+      email: "alice@example.invalid",
+      password: "correct horse battery staple",
+    });
+    out.aliceMe = await call("/api/v1/me");
+
+    // Without a session the rest of the pass measures nothing: every call would
+    // answer 401 and accepting the (never created) invitation would read as a
+    // body error. Report the blocker instead of a misleading failure.
+    if (out.aliceMe.status !== 200) {
+      out.verdict = "BLOCKED_NO_SESSION";
+      out.note = "the WebView kept no session cookie; isolation cannot be measured here";
+      return;
+    }
+
+    const created = await post("/api/v1/accounts", {
+      kind: "checking",
+      name: "Alice private account",
+      currency: "EUR",
+      balance_minor: 12345,
+    });
+    out.aliceAccount = created;
+    let aliceAccountId = null;
+    try {
+      aliceAccountId = JSON.parse(created.body).id;
+    } catch (error) {
+      out.aliceAccountParseError = String(error);
+    }
+
+    const invitedResponse = await fetch("/api/v1/invitations", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ role: "member" }),
+    });
+    const invitedText = await invitedResponse.text();
+    out.aliceInvitation = { status: invitedResponse.status };
+    let token = null;
+    try {
+      token = JSON.parse(invitedText).token;
+    } catch (error) {
+      out.invitationParseError = String(error);
+    }
+    out.invitationTokenLength = token ? token.length : 0;
+
+    out.aliceLogout = await post("/api/v1/auth/logout", {});
+    out.meAfterLogout = await call("/api/v1/me");
+
+    out.acceptBob = await post("/api/v1/invitations/accept", {
+      token,
+      name: "Bob Member",
+      email: "bob@example.invalid",
+      password: "another correct horse battery",
+    });
+    out.bobMe = await call("/api/v1/me");
+    out.bobAccounts = await call("/api/v1/accounts");
+
+    if (aliceAccountId) {
+      out.bobReadsAliceAccount = await call("/api/v1/accounts/" + aliceAccountId);
+      out.bobReadsAliceTransactions = await call(
+        "/api/v1/accounts/" + aliceAccountId + "/transactions",
+      );
+      out.aliceAccountIdVisibleInBobList = out.bobAccounts.body.includes(aliceAccountId);
+    }
+
+    out.verdict =
+      out.bobReadsAliceAccount &&
+      out.bobReadsAliceAccount.status === 404 &&
+      out.aliceAccountIdVisibleInBobList === false
+        ? "PASS"
+        : "FAIL";
+  } catch (error) {
+    out.error = String(error);
+  } finally {
+    document.getElementById("out").textContent = JSON.stringify(out, null, 2);
+    await fetch("/__probe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(out, null, 2),
+    });
+  }
+})();
+</script>

@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>S7 probe — limits</title>
+<pre id="out">running…</pre>
+<script>
+// Where the body limit actually sits, and which headers the WebView really
+// sends: `Origin` is present under WebView2 and absent under WKWebView.
+const out = { origin: location.origin, secure: isSecureContext };
+
+function bodyOfSize(target) {
+  const prefix = '{"email":"probe@example.invalid","password":"';
+  const suffix = '"}';
+  const padding = target - prefix.length - suffix.length;
+  if (padding < 0) return null;
+  return prefix + "a".repeat(padding) + suffix;
+}
+
+(async () => {
+  try {
+    const sizes = [65536, 1048576, 2097151, 2097152, 2097153, 3145728];
+    out.sizes = {};
+    for (const size of sizes) {
+      const body = bodyOfSize(size);
+      const started = performance.now();
+      const response = await fetch("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+      const text = await response.text();
+      out.sizes[String(size)] = {
+        sent_bytes: body.length,
+        status: response.status,
+        body: text.slice(0, 120),
+        elapsed_ms: Math.round(performance.now() - started),
+      };
+    }
+
+    out.postHeaders = await (
+      await fetch("/__headers", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      })
+    ).json();
+    out.getHeaders = await (await fetch("/__headers")).json();
+  } catch (error) {
+    out.error = String(error);
+  } finally {
+    document.getElementById("out").textContent = JSON.stringify(out, null, 2);
+    await fetch("/__probe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(out, null, 2),
+    });
+  }
+})();
+</script>
