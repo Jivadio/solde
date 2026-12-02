@@ -3,6 +3,7 @@
 We are at the very start. Pages marked "planned" describe where we are heading, not what exists today.
 
 - [self-hosting.md](self-hosting.md) - run your own instance with Docker Compose: quickstart, health check, choosing a version, remote PostgreSQL over TLS, backing up the key and the data, home network, reverse proxy, upgrades
+- [reverse-proxy.md](reverse-proxy.md) - put Solde behind nginx, Caddy or Traefik: HTTPS, trusted proxies, what the proxy must not do
 - [architecture.md](architecture.md) - architecture overview (coming soon)
 - [sync/engine.md](sync/engine.md) - the sync engine: jobs, leases and fencing, the scheduler, 2FA rules, retries, and idempotent transaction ingestion
 - [../DESIGN.md](../DESIGN.md) - the Ledger design system: tokens, components, voice and localization

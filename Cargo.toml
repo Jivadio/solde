@@ -23,8 +23,10 @@ members = [
     "xtask",
 ]
 # Throwaway feasibility spikes (`spikes/`): their own crates and lockfiles, so
-# `cargo build --workspace`, clippy, deny and vet never see them.
-exclude = ["spikes"]
+# `cargo build --workspace`, clippy, deny and vet never see them. `templates/`
+# holds the `cargo generate` connector skeleton, which carries placeholders and
+# only makes sense rendered into `crates/connectors/`.
+exclude = ["spikes", "templates"]
 
 [workspace.package]
 version = "0.1.0"
