@@ -24,9 +24,9 @@ use solde_connector_sdk::http::{FixtureSet, HttpClient, HttpRequest, HttpRespons
 use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::{
     AccountKind, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv,
-    ConnectorError, ConnectorManifest, CredentialField, Currency, LoginContext, NaiveDate,
-    RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction, SessionBlob, Stability,
-    TransactionStatus, async_trait,
+    ConnectorError, ConnectorManifest, CredentialField, CredentialKind, Currency, DateTime,
+    LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemotePosition,
+    RemoteTransaction, SessionBlob, Stability, TransactionStatus, Utc, async_trait,
 };
 
 /// Connector id.
@@ -100,12 +100,12 @@ pub fn manifest() -> ConnectorManifest {
             CredentialField {
                 name: "username",
                 label: "Username",
-                secret: false,
+                kind: CredentialKind::Text,
             },
             CredentialField {
                 name: "password",
                 label: "Password",
-                secret: true,
+                kind: CredentialKind::Secret,
             },
         ],
         // New direct connectors start Experimental: banks change their private
@@ -175,7 +175,7 @@ impl FakeBank {
     }
 
     /// Password + SMS code. Sends an OTP: Interactive mode only.
-    async fn full_login(&self, ctx: &LoginContext<'_>) -> Result<SessionBlob, ConnectorError> {
+    async fn full_login(&self, ctx: &LoginContext<'_>) -> Result<LoginOutcome, ConnectorError> {
         // No credentials in Unattended mode: this fails with ScaRequired
         // before anything is sent.
         let creds = ctx.credentials_required()?;
@@ -251,12 +251,14 @@ impl FakeBank {
             .find(|c| c.starts_with("SID="))
             .map(str::to_owned);
         let reply: OtpReply = resp.json()?;
-        Session {
+        let session = Session {
             token: reply.access_token,
             cookie,
             valid_until: date(&reply.valid_until)?.to_string(),
-        }
-        .write()
+        };
+        // The fake bank announces a whole day: the session is good until
+        // that day ends.
+        Ok(LoginOutcome::new(session.write()?).with_valid_until(session.expiry()?))
     }
 }
 
@@ -279,6 +281,15 @@ impl Session {
         serde_json::to_vec(self)
             .map(SessionBlob::new)
             .map_err(|_| ConnectorError::broken("cannot encode the session"))
+    }
+
+    /// End of the announced day, as the engine wants an instant.
+    fn expiry(&self) -> Result<DateTime<Utc>, ConnectorError> {
+        let day = date(&self.valid_until)?;
+        let last_moment = day
+            .and_hms_opt(23, 59, 59)
+            .ok_or_else(|| ConnectorError::broken("invalid expiry"))?;
+        Ok(last_moment.and_utc())
     }
 }
 
@@ -368,12 +379,14 @@ impl BankConnector for FakeBank {
         &self,
         ctx: &LoginContext<'_>,
         prev: Option<SessionBlob>,
-    ) -> Result<SessionBlob, ConnectorError> {
+    ) -> Result<LoginOutcome, ConnectorError> {
         // 1. Reuse the saved session when it is still valid (no OTP involved).
         if let Some(prev) = prev
             && self.session_is_valid(&prev).await?
         {
-            return Ok(prev);
+            // The app never decodes our session: state the expiry again.
+            let expiry = Session::read(&prev)?.expiry()?;
+            return Ok(LoginOutcome::new(prev).with_valid_until(expiry));
         }
         // 2. A fresh login sends an SMS: never in Unattended mode, and stop
         //    BEFORE sending anything to the bank. (The context would refuse

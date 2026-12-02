@@ -78,7 +78,11 @@ mod tests {
     struct NoConnectors;
 
     impl ConnectorSource for NoConnectors {
-        fn build(&self, _connector_id: &str) -> Result<BuiltConnector, ConnectorError> {
+        fn build(
+            &self,
+            _connector_id: &str,
+            _signer: Option<std::sync::Arc<dyn solde_connector_sdk::RequestSigner>>,
+        ) -> Result<BuiltConnector, ConnectorError> {
             Err(ConnectorError::Unsupported)
         }
 

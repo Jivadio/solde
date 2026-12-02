@@ -8,6 +8,8 @@
 //! - Secret holders: [`CredentialSet`], [`SessionBlob`], [`SecretString`]. They
 //!   implement neither `Debug`, `Display`, `Serialize` nor `Clone`, and are
 //!   zeroized on drop.
+//! - [`signing::RequestSigner`]: signs requests with a key the connector never
+//!   sees, in unattended syncs too; [`signing::rs256_jwt`] mints RS256 JWTs.
 //! - [`http::HttpClient`]: the mandatory HTTP client (redacted logs, rate
 //!   limiting hook, fixture record/replay with scrubbing).
 //! - [`browser::BrowserClient`]: client for the browser-helper service.
@@ -57,16 +59,17 @@ mod interaction;
 mod money;
 pub mod scrub;
 mod secret;
+pub mod signing;
 #[cfg(feature = "testkit")]
 pub mod testkit;
 pub mod ws;
 
 pub use async_trait::async_trait;
-pub use chrono::NaiveDate;
+pub use chrono::{DateTime, NaiveDate, Utc};
 pub use clock::{Clock, Tz};
 pub use connector::{
     BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField,
-    Stability,
+    CredentialKind, LoginOutcome, Stability,
 };
 pub use dto::{
     AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction,
@@ -78,3 +81,4 @@ pub use interaction::{
 };
 pub use money::{Currency, InvalidCurrency, InvalidQuantity, Quantity};
 pub use secret::{CredentialSet, SecretString, SessionBlob};
+pub use signing::{JwtClaims, RequestSigner, RsaSigner, SigningError, rs256_jwt};

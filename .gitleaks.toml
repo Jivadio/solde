@@ -15,3 +15,12 @@ paths = [
     '''^crates/connectors/[a-z0-9-]+/(fixtures|tests)/''',
     '''^xtask/src/fixtures_scrub\.rs$''',
 ]
+
+# The signing tests need a real RSA key pair. The one under the SDK's test data
+# is a throwaway generated for those tests: it signs nothing real and is used
+# by no deployment (see the test module header).
+[[allowlists]]
+description = "Throwaway RSA test key for the SDK signing tests"
+paths = [
+    '''^crates/connectors/connector-sdk/tests/data/signing-key\.pk8\.pem$''',
+]

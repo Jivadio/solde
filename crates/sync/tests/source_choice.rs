@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use solde_connector_fake_bank::FakeBank;
 use solde_connector_sdk::testkit::{block_on, full_sync, replay_env};
 use solde_connector_sdk::{
-    BankConnector, Capabilities, ConnectorError, ConnectorManifest, LoginContext, NaiveDate,
-    RemoteAccount, RemoteAccountId, RemoteTransaction, SessionBlob, Stability, async_trait,
+    BankConnector, Capabilities, ConnectorError, ConnectorManifest, LoginContext, LoginOutcome,
+    NaiveDate, RemoteAccount, RemoteAccountId, RemoteTransaction, SessionBlob, Stability,
+    async_trait,
 };
 use solde_sync::source::{
     BankSource, DirectHealth, EnableBankingOffer, SourceNotice, SwitchError, SwitchProposal,
@@ -55,9 +56,11 @@ impl BankConnector for CountingEnableBanking {
         &self,
         _ctx: &LoginContext<'_>,
         _prev: Option<SessionBlob>,
-    ) -> Result<SessionBlob, ConnectorError> {
+    ) -> Result<LoginOutcome, ConnectorError> {
         self.hit();
-        Ok(SessionBlob::new(b"test-double-session".to_vec()))
+        Ok(LoginOutcome::new(SessionBlob::new(
+            b"test-double-session".to_vec(),
+        )))
     }
 
     async fn accounts(&self, _s: &SessionBlob) -> Result<Vec<RemoteAccount>, ConnectorError> {

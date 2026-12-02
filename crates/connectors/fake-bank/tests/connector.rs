@@ -177,8 +177,9 @@ fn unattended_with_a_revoked_session_sends_no_login() {
 fn unattended_reuses_a_valid_session() {
     let (bank, http) = fake_bank(&["day1"], day1());
     let report = block_on(login_unattended(&bank, &http, Some(session("2026-04-15"))));
-    let blob = report.result.ok().unwrap();
-    assert_eq!(blob.expose(), session("2026-04-15").expose());
+    let outcome = report.result.ok().unwrap();
+    assert_eq!(outcome.session.expose(), session("2026-04-15").expose());
+    assert!(outcome.valid_until.is_some(), "the expiry is restated");
     assert_eq!(report.requests, [req(Method::Get, "/api/session")]);
 }
 
@@ -211,7 +212,7 @@ fn interactive_login_flow() {
     let blob = block_on(bank.login(&interactive(&io, creds()), Some(session("2026-04-15"))))
         .ok()
         .unwrap();
-    let saved = std::str::from_utf8(blob.expose()).unwrap();
+    let saved = std::str::from_utf8(blob.session.expose()).unwrap();
     assert!(saved.contains("tok-CANARY-7f3a9c"), "{saved}");
     // The SID cookie is kept, the unrelated one is not.
     assert!(saved.contains("SID=CANARY-7f3a9c-sid"), "{saved}");
@@ -273,7 +274,7 @@ fn otp_retry_flow() {
     assert_eq!(ctx.sca_requests_sent(), 1);
 
     let blob = block_on(bank.login(&ctx, None)).expect("the retry succeeds");
-    let saved = std::str::from_utf8(blob.expose()).expect("utf-8 session");
+    let saved = std::str::from_utf8(blob.session.expose()).expect("utf-8 session");
     assert!(saved.contains("tok-CANARY-7f3a9c"), "{saved}");
     // The second answer carries the session cookie the first one never got.
     assert!(saved.contains("SID=CANARY-7f3a9c-sid"), "{saved}");

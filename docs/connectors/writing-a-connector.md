@@ -81,10 +81,17 @@ The app builds one instance per bank connection, with that connection's own
 
 - `manifest()`: id, display name, capabilities
   (`Capabilities::none().with_accounts()...`), credential fields, stability.
-- `login(ctx, prev)`: returns a `SessionBlob` (your own format, JSON is
-  fine). The credentials are in the `LoginContext` (see section 4):
-  `ctx.credentials_required()?` in Interactive mode; there are none when
-  unattended.
+  Each field has a `CredentialKind`: `Text` (a login the bank shows back),
+  `Secret` (a password, a code: masked) or `SigningKey` (a private key the app
+  turns into a signer, see section 5).
+- `login(ctx, prev)`: returns a `LoginOutcome` — your `SessionBlob` (your own
+  format, JSON is fine) plus `valid_until`, the instant the bank announced the
+  session will stop working. The credentials are in the `LoginContext` (see
+  section 4): `ctx.credentials_required()?` in Interactive mode; there are
+  none when unattended. When you reuse `prev`, state its expiry again: the app
+  never decodes your session. In replay, `Clock::now()` is midnight UTC of the
+  fixture day, so an expiry earlier that day looks already past: when the bank
+  only announces a date, use the end of that day (as `fake-bank` does).
 - `accounts`, `transactions(since)`, and `positions` if the bank has them
   (the default returns `Unsupported`).
 
@@ -165,15 +172,16 @@ with `Challenge::Redirect { label, url }`, and check the answer with
 `ctx.verify_callback(&callback_url)`: it verifies the callback URL and the
 `state` (constant-time) and returns the query parameters (e.g. `code`), or
 `ConnectorError::CallbackRejected`. `redirect_target()` is always `None` in
-Unattended mode. The app side is not wired yet: there is no callback route, and
-the sync engine still refuses every `Redirect` challenge. You can implement and
-unit-test this round trip (`crates/connectors/connector-sdk/tests/redirect.rs`
-shows the whole thing), but you cannot run it end to end today.
+Unattended mode. The sync engine now surfaces such a challenge to the
+connection owner (the facade carries its `url`); the HTTP callback route that
+delivers the answer is the only missing piece.
+`crates/connectors/connector-sdk/tests/redirect.rs` shows the whole round trip.
 
 In Unattended mode, reuse `prev` only. If strong authentication would be
 needed, return `ConnectorError::ScaRequired` **before sending anything that
 could make the bank send an SMS or a push notification**. If you can tell the
-session expired (an expiry date you stored), return without any request.
+session expired (the `valid_until` you returned, or an expiry inside your own
+session), return without any request.
 
 Also mark every request that can trigger an OTP with
 `HttpRequest::triggers_sca()` and send it with `ctx.send(&http, req)`: the
@@ -215,6 +223,43 @@ List every OTP trigger of your bank in its `protocol.md`.
   `response.header_all("set-cookie")`, keep the `name=value` pairs you need in
   your `SessionBlob`, and send them with `.header("cookie", ..)`. After a
   browser login, `BrowserState::cookie_header(host)` builds that header.
+- **Request signing**: a bank that authenticates each call with a key (an
+  aggregator's application key, say) declares that field as
+  `CredentialKind::SigningKey`. The app opens it for every sync, unattended
+  ones included (signing triggers no 2FA), and the connector reads it from
+  `env.signer()`. It is a `RequestSigner`: it signs bytes and nothing else, and
+  the key itself never reaches your code. Keep it and the clock on your
+  struct, then mint a JWT with the SDK helper:
+
+  ```rust
+  // In `new(env)`: keep what the app opened for this connection.
+  let signer = env.signer().cloned();
+  // ...
+
+  // In `login`, with the credentials of an interactive run:
+  let signer = self
+      .signer
+      .as_ref()
+      .ok_or_else(|| ConnectorError::broken("no signing key"))?;
+  let now = self.clock.now().timestamp();
+  let token = rs256_jwt(
+      signer.as_ref(),
+      creds.expose_required("application_id")?,
+      &JwtClaims {
+          issuer: "issuer.example".to_owned(),
+          audience: "api.example".to_owned(),
+          issued_at: now,
+          expires_at: now + 3600,
+      },
+  )
+  .map_err(|_| ConnectorError::broken("cannot sign"))?;
+  // `token` is a `SecretString`: send it, never log it.
+  ```
+
+  An unattended `login` has no credentials, so read the application id from
+  your saved session instead. `RsaSigner` reads an unencrypted PKCS#8 PEM. The
+  key is not a credential: never put it in a `SessionBlob`, and never try to
+  read it as text with `ctx.credentials()`.
 - **`browser::BrowserClient`** drives the browser-helper service
   (`services/browser-helper/`, see its README) for the login steps that need a
   real browser. Use `with_session`, which always closes the

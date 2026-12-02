@@ -2,10 +2,11 @@
 //! The connector trait, its manifest and its error type.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::browser::BrowserClient;
 use crate::clock::Clock;
@@ -13,6 +14,7 @@ use crate::dto::{RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransacti
 use crate::http::HttpClient;
 use crate::interaction::{InteractionError, LoginContext};
 use crate::secret::SessionBlob;
+use crate::signing::RequestSigner;
 use crate::ws::WsClient;
 
 /// Static description of a connector.
@@ -62,7 +64,8 @@ impl Capabilities {
 /// What the app hands a connector when it builds one instance for one bank
 /// connection: its own [`HttpClient`] (with that connection's rate limiter),
 /// a [`BrowserClient`] if the browser helper is available, a [`WsClient`] for
-/// banks that stream over WebSocket, and the [`Clock`].
+/// banks that stream over WebSocket, the [`Clock`], and a [`RequestSigner`]
+/// when the connection declared a signing key.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct ConnectorEnv {
@@ -70,6 +73,9 @@ pub struct ConnectorEnv {
     pub browser: Option<BrowserClient>,
     pub ws: Option<WsClient>,
     pub clock: Clock,
+    /// Signs request material (a JWT, typically). The app opens it for every
+    /// sync, unattended ones included: signing triggers no 2FA.
+    signer: Option<Arc<dyn RequestSigner>>,
 }
 
 impl ConnectorEnv {
@@ -79,6 +85,7 @@ impl ConnectorEnv {
             browser: None,
             ws: None,
             clock,
+            signer: None,
         }
     }
 
@@ -91,6 +98,40 @@ impl ConnectorEnv {
         self.ws = Some(ws);
         self
     }
+
+    /// The connection's signing key, when its manifest declares one.
+    pub fn with_signer(mut self, signer: Arc<dyn RequestSigner>) -> Self {
+        self.signer = Some(signer);
+        self
+    }
+
+    /// The signer, or `None` when the connection has no signing key. A
+    /// connector that needs one uses [`ConnectorError::broken`] when it is
+    /// missing.
+    pub fn signer(&self) -> Option<&Arc<dyn RequestSigner>> {
+        self.signer.as_ref()
+    }
+}
+
+/// What one input of the "add a bank" form holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CredentialKind {
+    /// A plain value the bank shows back (a login, say).
+    Text,
+    /// A password, a code, a recovery key: masked, never echoed.
+    Secret,
+    /// A private key (PKCS#8 PEM) the app turns into a
+    /// [`RequestSigner`](crate::signing::RequestSigner). It is opened for
+    /// unattended syncs too, and never handed to the connector as text.
+    SigningKey,
+}
+
+impl CredentialKind {
+    /// Whether what the user types must be masked.
+    pub fn is_secret(self) -> bool {
+        !matches!(self, Self::Text)
+    }
 }
 
 /// One input of the "add a bank" form.
@@ -100,8 +141,7 @@ pub struct CredentialField {
     pub name: &'static str,
     /// English label; the app translates known names.
     pub label: &'static str,
-    /// Masked input; never echoed back.
-    pub secret: bool,
+    pub kind: CredentialKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,6 +228,38 @@ impl From<InteractionError> for ConnectorError {
     }
 }
 
+/// What [`BankConnector::login`] returns: the connector's opaque session, and
+/// what the app must know about it without reading the connector's format.
+///
+/// No `Debug`: it holds the session.
+pub struct LoginOutcome {
+    /// Cookies, tokens, session ids: whatever the next sync needs. The app
+    /// seals it as is.
+    pub session: SessionBlob,
+    /// When the saved session stops working, when the bank announces it.
+    /// `None` means "until the bank refuses": the app then only learns it
+    /// from [`ConnectorError::SessionExpired`] on a later sync.
+    pub valid_until: Option<DateTime<Utc>>,
+}
+
+impl LoginOutcome {
+    /// A session whose expiry the bank did not announce.
+    pub fn new(session: SessionBlob) -> Self {
+        Self {
+            session,
+            valid_until: None,
+        }
+    }
+
+    /// The same session, with the expiry the bank announced. A connector that
+    /// reuses a saved session must state it again: the app never decodes the
+    /// session blob.
+    pub fn with_valid_until(mut self, at: DateTime<Utc>) -> Self {
+        self.valid_until = Some(at);
+        self
+    }
+}
+
 #[async_trait]
 pub trait BankConnector: Send + Sync {
     /// id, capabilities {accounts, transactions, positions}, credential fields, stability.
@@ -202,11 +274,15 @@ pub trait BankConnector: Send + Sync {
     /// to the bank that could trigger an OTP. Ask the user with
     /// [`LoginContext::challenge`], and send OTP-triggering requests (marked
     /// [`crate::http::HttpRequest::triggers_sca`]) with [`LoginContext::send`].
+    ///
+    /// What authenticates a request without the user (a private key, say) is
+    /// not a credential: it travels in [`ConnectorEnv::signer`], which is set
+    /// in both modes.
     async fn login(
         &self,
         ctx: &LoginContext<'_>,
         prev: Option<SessionBlob>,
-    ) -> Result<SessionBlob, ConnectorError>;
+    ) -> Result<LoginOutcome, ConnectorError>;
 
     async fn accounts(&self, s: &SessionBlob) -> Result<Vec<RemoteAccount>, ConnectorError>;
 
