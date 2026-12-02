@@ -13,9 +13,14 @@ use std::time::Duration;
 
 use chrono::Utc;
 use solde_connector_sdk::{Clock, ConnectorError, NaiveDate};
-use solde_core_domain::{ConnectionId, SyncJobStatus, SyncTriggerKind};
+use solde_core_domain::{
+    AccountKind, ClaimStatus, ConnectionId, Currency, Permission, Role, SyncJobStatus,
+    SyncTriggerKind, TransactionStatus,
+};
 use solde_secrets::Vault;
-use solde_services::{NewConnection, NewMemberInput, Store, SyncSchedule};
+use solde_services::{
+    NewConnection, NewManualAccount, NewMemberInput, Store, SyncSchedule, Viewer,
+};
 use solde_sync::{
     BuiltConnector, ConnectorSource, MasterKey, RegistryConnectors, SyncConfig, SyncEngine,
 };
@@ -448,4 +453,537 @@ async fn only_an_owner_driven_job_carries_the_interactive_trigger() {
         .expect("job");
     assert_eq!(job.trigger, SyncTriggerKind::Mcp);
     assert_eq!(job.status, SyncJobStatus::Queued);
+}
+
+/// A household with Alice (the account's owner) and Bob (a member whose
+/// fake-bank connection reports the same IBAN), plus Alice's manual account.
+struct DiscoverySetup {
+    store: Arc<dyn Store>,
+    engine: Arc<SyncEngine>,
+    alice: Viewer,
+    bob: Viewer,
+    connection: ConnectionId,
+    alice_account: solde_core_domain::AccountId,
+}
+
+/// The fake bank's checking-account IBAN, also used by Alice's manual account.
+const SHARED_IBAN: &str = "FR76 0000 0000 0000 0000 0000 000";
+
+fn requester_of(viewer: &Viewer) -> Requester {
+    Requester {
+        user: viewer.user_id(),
+        household: viewer.household_id(),
+    }
+}
+
+async fn discovery_setup() -> DiscoverySetup {
+    let store: Arc<dyn Store> = solde_services::connect("sqlite::memory:")
+        .await
+        .expect("in-memory store");
+    let (household, alice) = solde_services::bootstrap(
+        &*store,
+        "Fake home",
+        NewMemberInput {
+            name: "Alice Test".to_owned(),
+            email: "alice@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+    )
+    .await
+    .expect("bootstrap");
+    let alice_viewer = Viewer::load(&*store, alice.id).await.expect("alice viewer");
+    let invitation =
+        solde_services::create_invitation(&*store, &alice_viewer, Role::Member, Utc::now())
+            .await
+            .expect("invite");
+    let bob = solde_services::accept_invitation(
+        &*store,
+        invitation.token.expose(),
+        NewMemberInput {
+            name: "Bob Test".to_owned(),
+            email: "bob@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+        Utc::now(),
+    )
+    .await
+    .expect("accept");
+    let bob_viewer = Viewer::load(&*store, bob.id).await.expect("bob viewer");
+    let alice_account = solde_services::create_account(
+        &*store,
+        &alice_viewer,
+        NewManualAccount {
+            kind: AccountKind::Checking,
+            name: "Alice current".to_owned(),
+            iban: Some(SHARED_IBAN.to_owned()),
+            currency: Currency::EUR,
+            balance_minor: Some(0),
+        },
+    )
+    .await
+    .expect("alice account")
+    .account
+    .id;
+    let connection = store
+        .create_connection(NewConnection {
+            household_id: household.id,
+            owner_user_id: bob.id,
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "placeholder".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    store
+        .set_connection_session(connection.id, Some(sealed_expired_session(connection.id)))
+        .await
+        .expect("session");
+    let engine = engine(Arc::clone(&store));
+    submit_credentials(&engine, requester_of(&bob_viewer), connection.id).await;
+    DiscoverySetup {
+        store,
+        engine,
+        alice: alice_viewer,
+        bob: bob_viewer,
+        connection: connection.id,
+        alice_account,
+    }
+}
+
+/// An interactive sync that answers the one-time code the fake bank asks for.
+async fn run_interactive(
+    engine: &Arc<SyncEngine>,
+    requester: Requester,
+    connection: ConnectionId,
+) -> SyncJobStatus {
+    let job = engine
+        .request_interactive_sync(requester, connection)
+        .await
+        .expect("request");
+    assert_eq!(job.status, FacadeStatus::Queued);
+    let challenges = engine.challenges();
+    let poller = tokio::spawn({
+        let engine = Arc::clone(engine);
+        async move { engine.poll_once(Utc::now()).await }
+    });
+    loop {
+        if let Some((challenge_id, kind)) = challenges.waiting(connection) {
+            assert_eq!(kind, ChallengeKind::OneTimeCode);
+            engine
+                .answer_challenge(
+                    requester,
+                    &challenge_id,
+                    SecretString::new("123456".to_owned()),
+                )
+                .await
+                .expect("answer");
+            continue;
+        }
+        if poller.is_finished() {
+            break poller.await.expect("task").expect("poll").expect("ran");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A sync that reuses the saved session (no code, no challenge).
+async fn run_sync(
+    engine: &Arc<SyncEngine>,
+    requester: Requester,
+    connection: ConnectionId,
+) -> SyncJobStatus {
+    engine
+        .request_interactive_sync(requester, connection)
+        .await
+        .expect("request");
+    engine
+        .poll_once(Utc::now())
+        .await
+        .expect("poll")
+        .expect("ran")
+}
+
+async fn alice_transactions(setup: &DiscoverySetup) -> Vec<solde_core_domain::Transaction> {
+    setup
+        .store
+        .list_transactions(setup.alice_account, 1_000)
+        .await
+        .expect("transactions")
+}
+
+#[tokio::test]
+async fn a_private_iban_waits_for_the_owner_and_then_feeds_the_account() {
+    let setup = discovery_setup().await;
+    let bob = requester_of(&setup.bob);
+
+    // First sync: the fake bank's checking IBAN is Alice's private account.
+    assert_eq!(
+        run_interactive(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+
+    // One pending claim, no duplicate account, nothing written.
+    let claims = solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+        .await
+        .expect("claims");
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].status, ClaimStatus::Pending);
+    assert_eq!(
+        setup
+            .store
+            .accounts_with_iban(setup.alice.household_id(), SHARED_IBAN)
+            .await
+            .expect("holders"),
+        vec![setup.alice_account]
+    );
+    assert!(alice_transactions(&setup).await.is_empty());
+    assert!(
+        !solde_services::list_accounts(&*setup.store, &setup.bob)
+            .await
+            .expect("bob accounts")
+            .iter()
+            .any(|visible| visible.account.id == setup.alice_account),
+        "Bob cannot see Alice's account yet"
+    );
+
+    // Alice sees the claim on her account, with Bob's name.
+    let owned = solde_services::list_claims_for_owner(&*setup.store, &setup.alice)
+        .await
+        .expect("owner claims");
+    assert_eq!(owned.len(), 1);
+    assert_eq!(owned[0].requester_name, "Bob Test");
+    let claim_id = owned[0].claim.id;
+
+    // She shares it: the next sync feeds her account.
+    solde_services::accept_claim(&*setup.store, &setup.alice, claim_id, Permission::Read)
+        .await
+        .expect("accept");
+    assert_eq!(
+        run_sync(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+    let ingested = alice_transactions(&setup).await;
+    assert!(
+        !ingested.is_empty(),
+        "the accepted source feeds the account"
+    );
+    assert!(
+        solde_services::list_accounts(&*setup.store, &setup.bob)
+            .await
+            .expect("bob accounts")
+            .iter()
+            .any(|visible| visible.account.id == setup.alice_account),
+        "Bob now sees the shared account"
+    );
+
+    // A second sync stores nothing twice.
+    let before = ingested.len();
+    assert_eq!(
+        run_sync(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(alice_transactions(&setup).await.len(), before);
+}
+
+#[tokio::test]
+async fn a_refusal_is_durable_until_the_owner_shares() {
+    let setup = discovery_setup().await;
+    let bob = requester_of(&setup.bob);
+    assert_eq!(
+        run_interactive(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+    let claims = solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+        .await
+        .expect("claims");
+    let claim_id = claims[0].id;
+    solde_services::refuse_claim(&*setup.store, &setup.alice, claim_id)
+        .await
+        .expect("refuse");
+
+    // Later syncs keep ignoring the IBAN: no claim is re-created and nothing
+    // is written.
+    for _ in 0..2 {
+        assert_eq!(
+            run_sync(&setup.engine, bob, setup.connection).await,
+            SyncJobStatus::Succeeded
+        );
+        let claims = solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+            .await
+            .expect("claims");
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].status, ClaimStatus::Refused);
+        assert!(alice_transactions(&setup).await.is_empty());
+        assert_eq!(
+            setup
+                .store
+                .accounts_with_iban(setup.alice.household_id(), SHARED_IBAN)
+                .await
+                .expect("holders"),
+            vec![setup.alice_account]
+        );
+    }
+
+    // A plain share still activates the quarantined source.
+    solde_services::share_account(
+        &*setup.store,
+        &setup.alice,
+        setup.alice_account,
+        setup.bob.user_id(),
+        Permission::Read,
+    )
+    .await
+    .expect("share");
+    assert_eq!(
+        run_sync(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert!(
+        !alice_transactions(&setup).await.is_empty(),
+        "the shared source feeds the account"
+    );
+}
+
+#[tokio::test]
+async fn an_ambiguous_iban_is_skipped_without_failing_the_job() {
+    let setup = discovery_setup().await;
+    // Carol, another member, also holds a private account with the same IBAN:
+    // the bank account cannot be matched safely any more.
+    let invitation =
+        solde_services::create_invitation(&*setup.store, &setup.alice, Role::Member, Utc::now())
+            .await
+            .expect("invite");
+    let carol = solde_services::accept_invitation(
+        &*setup.store,
+        invitation.token.expose(),
+        NewMemberInput {
+            name: "Carol Test".to_owned(),
+            email: "carol@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+        Utc::now(),
+    )
+    .await
+    .expect("carol");
+    let carol = Viewer::load(&*setup.store, carol.id)
+        .await
+        .expect("carol viewer");
+    solde_services::create_account(
+        &*setup.store,
+        &carol,
+        NewManualAccount {
+            kind: AccountKind::Checking,
+            name: "Carol current".to_owned(),
+            iban: Some(SHARED_IBAN.to_owned()),
+            currency: Currency::EUR,
+            balance_minor: Some(0),
+        },
+    )
+    .await
+    .expect("carol account");
+    assert_eq!(
+        setup
+            .store
+            .accounts_with_iban(setup.alice.household_id(), SHARED_IBAN)
+            .await
+            .expect("holders")
+            .len(),
+        2
+    );
+
+    let bob = requester_of(&setup.bob);
+    assert_eq!(
+        run_interactive(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded,
+        "an ambiguous account does not fail the whole job"
+    );
+    assert_eq!(
+        setup
+            .store
+            .accounts_with_iban(setup.alice.household_id(), SHARED_IBAN)
+            .await
+            .expect("holders")
+            .len(),
+        2,
+        "no account was created for the ambiguous IBAN"
+    );
+    assert!(alice_transactions(&setup).await.is_empty());
+    assert!(
+        solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+            .await
+            .expect("claims")
+            .is_empty(),
+        "no claim was recorded against either private account"
+    );
+}
+
+#[tokio::test]
+async fn deleting_the_target_cancels_the_claim_and_the_next_sync_starts_over() {
+    let setup = discovery_setup().await;
+    let bob = requester_of(&setup.bob);
+    assert_eq!(
+        run_interactive(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(
+        solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+            .await
+            .expect("claims")[0]
+            .status,
+        ClaimStatus::Pending
+    );
+
+    solde_services::delete_account(&*setup.store, &setup.alice, setup.alice_account)
+        .await
+        .expect("delete");
+    let claims = solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+        .await
+        .expect("claims");
+    assert_eq!(claims[0].status, ClaimStatus::Cancelled);
+    assert!(
+        solde_services::list_claims_for_owner(&*setup.store, &setup.alice)
+            .await
+            .expect("owner")
+            .is_empty(),
+        "a cancelled claim has nothing to decide"
+    );
+
+    // No private account matches any more: Bob gets his own account instead
+    // of being stuck on a claim forever.
+    assert_eq!(
+        run_sync(&setup.engine, bob, setup.connection).await,
+        SyncJobStatus::Succeeded
+    );
+    let holders = setup
+        .store
+        .accounts_with_iban(setup.alice.household_id(), SHARED_IBAN)
+        .await
+        .expect("holders");
+    assert_eq!(holders.len(), 1);
+    assert_ne!(holders[0], setup.alice_account);
+    let claims = solde_services::list_claims_for_requester(&*setup.store, &setup.bob)
+        .await
+        .expect("claims");
+    assert_eq!(claims[0].status, ClaimStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn a_second_source_imports_no_duplicate_after_the_share() {
+    // Alice and Bob each own a fake-bank connection reporting the same
+    // account. Alice syncs first, then shares Bob's claim: his first fetch
+    // must add no duplicate of the rows she already stored.
+    let store: Arc<dyn Store> = solde_services::connect("sqlite::memory:")
+        .await
+        .expect("in-memory store");
+    let (household, alice) = solde_services::bootstrap(
+        &*store,
+        "Fake home",
+        NewMemberInput {
+            name: "Alice Test".to_owned(),
+            email: "alice@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+    )
+    .await
+    .expect("bootstrap");
+    let alice_viewer = Viewer::load(&*store, alice.id).await.expect("alice viewer");
+    let invitation =
+        solde_services::create_invitation(&*store, &alice_viewer, Role::Member, Utc::now())
+            .await
+            .expect("invite");
+    let bob = solde_services::accept_invitation(
+        &*store,
+        invitation.token.expose(),
+        NewMemberInput {
+            name: "Bob Test".to_owned(),
+            email: "bob@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+        Utc::now(),
+    )
+    .await
+    .expect("accept");
+    let bob_viewer = Viewer::load(&*store, bob.id).await.expect("bob viewer");
+
+    let connection_for = |owner: solde_core_domain::UserId| {
+        let store = Arc::clone(&store);
+        async move {
+            let connection = store
+                .create_connection(NewConnection {
+                    household_id: household.id,
+                    owner_user_id: owner,
+                    connector_id: "fake-bank".to_owned(),
+                    sealed_credentials: "placeholder".to_owned(),
+                    sealed_session: None,
+                })
+                .await
+                .expect("connection");
+            store
+                .set_connection_session(connection.id, Some(sealed_expired_session(connection.id)))
+                .await
+                .expect("session");
+            connection.id
+        }
+    };
+    let alice_connection = connection_for(alice.id).await;
+    let bob_connection = connection_for(bob.id).await;
+    let engine = engine(Arc::clone(&store));
+    submit_credentials(&engine, requester_of(&alice_viewer), alice_connection).await;
+    submit_credentials(&engine, requester_of(&bob_viewer), bob_connection).await;
+
+    assert_eq!(
+        run_interactive(&engine, requester_of(&alice_viewer), alice_connection).await,
+        SyncJobStatus::Succeeded
+    );
+    let alice_account = store
+        .accounts_with_iban(household.id, SHARED_IBAN)
+        .await
+        .expect("holders")[0];
+    let booked = |rows: &[solde_core_domain::Transaction]| {
+        rows.iter()
+            .filter(|row| row.status == TransactionStatus::Booked)
+            .count()
+    };
+    let before = store
+        .list_transactions(alice_account, 1_000)
+        .await
+        .expect("transactions");
+    let before_booked = booked(&before);
+    assert!(before_booked > 0, "Alice's first sync stored the bank rows");
+
+    assert_eq!(
+        run_interactive(&engine, requester_of(&bob_viewer), bob_connection).await,
+        SyncJobStatus::Succeeded
+    );
+    let claims = solde_services::list_claims_for_requester(&*store, &bob_viewer)
+        .await
+        .expect("claims");
+    assert_eq!(claims.len(), 1);
+    assert_eq!(claims[0].status, ClaimStatus::Pending);
+    solde_services::accept_claim(&*store, &alice_viewer, claims[0].id, Permission::Read)
+        .await
+        .expect("accept");
+
+    assert_eq!(
+        run_sync(&engine, requester_of(&bob_viewer), bob_connection).await,
+        SyncJobStatus::Succeeded
+    );
+    let after = store
+        .list_transactions(alice_account, 1_000)
+        .await
+        .expect("transactions");
+    assert_eq!(
+        booked(&after),
+        before_booked,
+        "the same bank ids are never stored twice"
+    );
+    // Id-less pending rows are replaced per connection: each source may keep
+    // one until the bank books it under an id (documented limitation).
+    assert!(
+        after
+            .iter()
+            .filter(|row| row.status == TransactionStatus::Pending)
+            .count()
+            <= 2
+    );
 }

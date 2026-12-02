@@ -9,8 +9,8 @@
 
 use chrono::{DateTime, Utc};
 use solde_core_domain::{
-    AccountKind, Currency, Date, HouseholdId, Money, Role, SourceState, SyncJobId, SyncJobStatus,
-    SyncTriggerKind, TransactionStatus, User, UserId,
+    AccountClaimId, AccountId, AccountKind, ClaimStatus, Currency, Date, HouseholdId, Money, Role,
+    SourceState, SyncJobId, SyncJobStatus, SyncTriggerKind, TransactionStatus, User, UserId,
 };
 
 /// A UTC instant, as stored in `TIMESTAMPTZ` (Postgres) or fixed-width text
@@ -268,4 +268,44 @@ pub struct IncomingTransaction {
     pub amount: Money,
     pub label: String,
     pub status: TransactionStatus,
+}
+
+// --- Account claims ---------------------------------------------------
+
+/// A pending claim to record. The store normalizes `iban`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAccountClaim {
+    pub household_id: HouseholdId,
+    pub iban: String,
+    pub requester_user_id: UserId,
+    /// The private account the IBAN matched, when already known.
+    pub target_account_id: Option<AccountId>,
+}
+
+/// One member's claim on an account another member owns.
+///
+/// Its `iban` is normalized. The target is cleared (`None`) when the account
+/// is deleted; a refusal still stands, a pending or accepted claim becomes
+/// [`Cancelled`](ClaimStatus::Cancelled).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountClaim {
+    pub id: AccountClaimId,
+    pub household_id: HouseholdId,
+    pub iban: String,
+    pub requester_user_id: UserId,
+    pub target_account_id: Option<AccountId>,
+    pub status: ClaimStatus,
+    pub created_at: Timestamp,
+    pub decided_at: Option<Timestamp>,
+}
+
+/// What recording a claim and its source did, atomically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimDisposition {
+    /// The claim waits for the account's owner: the source is quarantined.
+    Pending,
+    /// The claim was already accepted: the source feeds the account.
+    Active,
+    /// The claim was refused: nothing was written.
+    Refused,
 }

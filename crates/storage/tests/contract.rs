@@ -18,15 +18,15 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountAccess, AccountId, AccountKind, CategorySource, ConnectionId, Currency, Date,
-    HouseholdId, Money, Permission, Role, SourceState, SyncJobStatus, SyncTriggerKind,
-    TransactionId, TransactionStatus, UserId, permission_on,
+    AccountAccess, AccountClaimId, AccountId, AccountKind, CategorySource, ClaimStatus,
+    ConnectionId, Currency, Date, HouseholdId, Money, Permission, Role, SourceState, SyncJobStatus,
+    SyncTriggerKind, TransactionId, TransactionStatus, UserId, permission_on,
 };
 use solde_storage::{
-    AccountChanges, Backend, IncomingTransaction, NewAccount, NewAccountSource, NewApiToken,
-    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
-    SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule,
-    Timestamp,
+    AccountChanges, Backend, ClaimDisposition, IncomingTransaction, NewAccount, NewAccountClaim,
+    NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob,
+    NewTransaction, NewUser, SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -173,6 +173,7 @@ mod postgres_repeatable_read {
         concurrent_update_and_demote,
         concurrent_transaction_and_revoke,
         concurrent_sync_job,
+        concurrent_accept_and_record,
     );
 }
 
@@ -206,6 +207,7 @@ contracts!(
     booked_totals,
     q_date,
     connections_and_sources,
+    account_claims,
     sync_jobs,
     sync_schedules,
     ingestion,
@@ -218,6 +220,7 @@ contracts!(
     concurrent_delete_and_revoke,
     concurrent_transaction_and_revoke,
     concurrent_sync_job,
+    concurrent_accept_and_record,
 );
 
 // --- Helpers ----------------------------------------------------------
@@ -1637,6 +1640,615 @@ async fn connections_and_sources(store: Arc<dyn Store>) {
     assert!(
         matches!(orphan, Err(StoreError::MissingReference)),
         "an orphan source is refused"
+    );
+}
+
+async fn account_claims(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let alice_account = store
+        .create_account(
+            checking(
+                home,
+                "Alice checking",
+                Some("FR76 0000 0000 0000 0000 0000 123"),
+            ),
+            alice,
+        )
+        .await
+        .expect("account");
+    let iban = "FR7600000000000000000000123";
+
+    // A claim is keyed on the normalized IBAN and stays pending until the
+    // account's owner decides.
+    let claim = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "fr76 0000 0000 0000 0000 0000 123".to_owned(),
+            requester_user_id: bob,
+            target_account_id: Some(alice_account.id),
+        })
+        .await
+        .expect("claim");
+    assert_eq!(claim.iban, iban);
+    assert_eq!(claim.requester_user_id, bob);
+    assert_eq!(claim.target_account_id, Some(alice_account.id));
+    assert_eq!(claim.status, ClaimStatus::Pending);
+    assert_eq!(claim.decided_at, None);
+
+    // A second sync returns the same row, whatever target it reports.
+    let again = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: iban.to_owned(),
+            requester_user_id: bob,
+            target_account_id: None,
+        })
+        .await
+        .expect("idempotent claim");
+    assert_eq!(again.id, claim.id);
+    assert_eq!(
+        again.target_account_id,
+        Some(alice_account.id),
+        "the first target stands"
+    );
+
+    // A blank IBAN or a foreign target is refused.
+    let blank = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "   ".to_owned(),
+            requester_user_id: bob,
+            target_account_id: None,
+        })
+        .await;
+    assert!(
+        matches!(blank, Err(StoreError::InvalidIngestion(_))),
+        "a blank IBAN is refused"
+    );
+    let foreign = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "FR7600000000000000000000999".to_owned(),
+            requester_user_id: bob,
+            target_account_id: Some(AccountId::from_u128(997)),
+        })
+        .await;
+    assert!(
+        matches!(foreign, Err(StoreError::MissingReference)),
+        "a target outside the household is refused"
+    );
+    let unknown_member = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "FR7600000000000000000000998".to_owned(),
+            requester_user_id: unknown_user(),
+            target_account_id: None,
+        })
+        .await;
+    assert!(
+        matches!(unknown_member, Err(StoreError::MissingReference)),
+        "an unknown member is refused"
+    );
+
+    // Lookups ignore spaces and case.
+    assert_eq!(
+        store.get_account_claim(claim.id).await.expect("get"),
+        Some(claim.clone())
+    );
+    assert_eq!(
+        store
+            .get_account_claim(AccountClaimId::from_u128(999))
+            .await
+            .expect("unknown"),
+        None
+    );
+    assert_eq!(
+        store
+            .account_claim_for_iban(home, "fr76 0000 0000 0000 0000 0000 123", bob)
+            .await
+            .expect("by iban")
+            .map(|found| found.id),
+        Some(claim.id)
+    );
+    assert_eq!(
+        store
+            .account_claim_for_iban(home, iban, alice)
+            .await
+            .expect("other requester"),
+        None
+    );
+    assert_eq!(
+        store
+            .accounts_with_iban(home, "fr7600000000000000000000123")
+            .await
+            .expect("accounts"),
+        vec![alice_account.id]
+    );
+    assert!(
+        store
+            .accounts_with_iban(HouseholdId::from_u128(999), iban)
+            .await
+            .expect("other household")
+            .is_empty()
+    );
+
+    // The claimant sees their own claims; the owner sees the claims on the
+    // accounts they own.
+    assert_eq!(
+        store
+            .list_account_claims_for_requester(home, bob)
+            .await
+            .expect("requester"),
+        vec![claim.clone()]
+    );
+    assert!(
+        store
+            .list_account_claims_for_requester(home, alice)
+            .await
+            .expect("own")
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .list_account_claims_for_owner(home, alice)
+            .await
+            .expect("owner"),
+        vec![claim.clone()]
+    );
+    assert!(
+        store
+            .list_account_claims_for_owner(home, bob)
+            .await
+            .expect("not an owner")
+            .is_empty()
+    );
+
+    // Recording a claim and its connection's source is one atomic step.
+    let other = store
+        .create_account(
+            checking(
+                home,
+                "Alice savings",
+                Some("FR76 0000 0000 0000 0000 0000 456"),
+            ),
+            alice,
+        )
+        .await
+        .expect("second account");
+    let bob_connection = store
+        .create_connection(connection(home, bob))
+        .await
+        .expect("connection");
+    let other_iban = "FR7600000000000000000000456";
+    let record = NewAccountClaim {
+        household_id: home,
+        iban: other_iban.to_owned(),
+        requester_user_id: bob,
+        target_account_id: Some(other.id),
+    };
+    assert_eq!(
+        store
+            .record_account_claim(record.clone(), bob_connection.id, "CHK-042", at_micros(5))
+            .await
+            .expect("record"),
+        ClaimDisposition::Pending
+    );
+    let movable = store
+        .account_claim_for_iban(home, other_iban, bob)
+        .await
+        .expect("claim")
+        .expect("exists");
+    assert_eq!(movable.target_account_id, Some(other.id));
+    assert_eq!(movable.status, ClaimStatus::Pending);
+    let pending_source = store
+        .connection_source(bob_connection.id, "CHK-042")
+        .await
+        .expect("source")
+        .expect("exists");
+    assert_eq!(pending_source.state, SourceState::PendingClaim);
+    assert!(!pending_source.authoritative);
+    // Re-recording is idempotent and keeps one source.
+    assert_eq!(
+        store
+            .record_account_claim(record.clone(), bob_connection.id, "CHK-042", at_micros(6))
+            .await
+            .expect("again"),
+        ClaimDisposition::Pending
+    );
+    assert_eq!(
+        store
+            .list_connection_sources(bob_connection.id)
+            .await
+            .expect("sources")
+            .len(),
+        1
+    );
+
+    // Only the account's owner decides: Bob holds no grant yet.
+    assert!(matches!(
+        store
+            .refuse_account_claim(bob, movable.id, at_micros(10))
+            .await,
+        Err(StoreError::NotFound)
+    ));
+    assert!(matches!(
+        store
+            .accept_account_claim(bob, movable.id, Permission::Read, at_micros(10))
+            .await,
+        Err(StoreError::NotFound)
+    ));
+
+    // Accepting grants the access, activates the claimant's source (non
+    // authoritative) and settles the claim, in one go.
+    assert!(
+        store
+            .accept_account_claim(alice, movable.id, Permission::Read, at_micros(20))
+            .await
+            .expect("accept")
+    );
+    let accepted = store
+        .get_account_claim(movable.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(accepted.status, ClaimStatus::Accepted);
+    assert_eq!(accepted.decided_at, Some(at_micros(20)));
+    assert!(
+        !store
+            .accept_account_claim(alice, movable.id, Permission::Read, at_micros(21))
+            .await
+            .expect("accepted twice"),
+        "an accepted claim is a no-op"
+    );
+    assert!(matches!(
+        store
+            .refuse_account_claim(alice, movable.id, at_micros(22))
+            .await,
+        Err(StoreError::Conflict)
+    ));
+    let activated = store
+        .connection_source(bob_connection.id, "CHK-042")
+        .await
+        .expect("source")
+        .expect("exists");
+    assert_eq!(activated.state, SourceState::Active);
+    assert!(
+        !activated.authoritative,
+        "the owner's source keeps authority"
+    );
+
+    // Recording an accepted claim writes an active source at once, so a sync
+    // can never quarantine it again.
+    let second_connection = store
+        .create_connection(connection(home, bob))
+        .await
+        .expect("second connection");
+    assert_eq!(
+        store
+            .record_account_claim(
+                record.clone(),
+                second_connection.id,
+                "CHK-043",
+                at_micros(23)
+            )
+            .await
+            .expect("accepted"),
+        ClaimDisposition::Active
+    );
+    let second_source = store
+        .connection_source(second_connection.id, "CHK-043")
+        .await
+        .expect("source")
+        .expect("exists");
+    assert_eq!(second_source.state, SourceState::Active);
+    assert!(!second_source.authoritative);
+
+    // Accepting never downgrades a grant the requester already holds.
+    let third = store
+        .create_account(
+            checking(
+                home,
+                "Alice joint",
+                Some("FR76 0000 0000 0000 0000 0000 789"),
+            ),
+            alice,
+        )
+        .await
+        .expect("third account");
+    store
+        .set_account_access(
+            alice,
+            AccountAccess {
+                account_id: third.id,
+                user_id: bob,
+                permission: Permission::Write,
+            },
+        )
+        .await
+        .expect("write grant");
+    let third_claim = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "FR7600000000000000000000789".to_owned(),
+            requester_user_id: bob,
+            target_account_id: Some(third.id),
+        })
+        .await
+        .expect("third claim");
+    store
+        .accept_account_claim(alice, third_claim.id, Permission::Read, at_micros(24))
+        .await
+        .expect("accept read");
+    assert_eq!(
+        store
+            .list_account_access(third.id)
+            .await
+            .expect("access")
+            .into_iter()
+            .find(|access| access.user_id == bob)
+            .map(|access| access.permission),
+        Some(Permission::Write),
+        "a stronger grant is preserved"
+    );
+
+    // A refusal is durable: recording it again writes nothing.
+    let fourth = store
+        .create_account(
+            checking(
+                home,
+                "Alice refused",
+                Some("FR76 0000 0000 0000 0000 0000 321"),
+            ),
+            alice,
+        )
+        .await
+        .expect("fourth account");
+    let fourth_claim = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "FR7600000000000000000000321".to_owned(),
+            requester_user_id: bob,
+            target_account_id: Some(fourth.id),
+        })
+        .await
+        .expect("fourth claim");
+    assert!(
+        store
+            .refuse_account_claim(alice, fourth_claim.id, at_micros(30))
+            .await
+            .expect("refuse")
+    );
+    assert!(
+        !store
+            .refuse_account_claim(alice, fourth_claim.id, at_micros(31))
+            .await
+            .expect("refused twice"),
+        "a refusal is idempotent"
+    );
+    assert_eq!(
+        store
+            .record_account_claim(
+                NewAccountClaim {
+                    household_id: home,
+                    iban: "FR7600000000000000000000321".to_owned(),
+                    requester_user_id: bob,
+                    target_account_id: Some(fourth.id),
+                },
+                bob_connection.id,
+                "CHK-044",
+                at_micros(32),
+            )
+            .await
+            .expect("refused record"),
+        ClaimDisposition::Refused
+    );
+    assert_eq!(
+        store
+            .connection_source(bob_connection.id, "CHK-044")
+            .await
+            .expect("source"),
+        None,
+        "a refusal writes no source"
+    );
+
+    // A plain share after a refusal is an agreement: the claim becomes
+    // accepted and the pending source activates.
+    store
+        .upsert_account_source(NewAccountSource {
+            account_id: fourth.id,
+            connection_id: bob_connection.id,
+            remote_account_id: "CHK-045".to_owned(),
+            authoritative: false,
+            state: SourceState::PendingClaim,
+        })
+        .await
+        .expect("pending source");
+    store
+        .set_account_access(
+            alice,
+            AccountAccess {
+                account_id: fourth.id,
+                user_id: bob,
+                permission: Permission::Read,
+            },
+        )
+        .await
+        .expect("share after refusal");
+    let settled = store
+        .get_account_claim(fourth_claim.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(settled.status, ClaimStatus::Accepted);
+    assert_eq!(
+        store
+            .connection_source(bob_connection.id, "CHK-045")
+            .await
+            .expect("source")
+            .expect("exists")
+            .state,
+        SourceState::Active
+    );
+
+    // Deleting a target cancels a pending or accepted claim (the decision
+    // died with the account) but keeps a refusal.
+    store
+        .delete_account(alice, fourth.id)
+        .await
+        .expect("delete");
+    let cancelled = store
+        .get_account_claim(fourth_claim.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(cancelled.status, ClaimStatus::Cancelled);
+    assert_eq!(cancelled.target_account_id, None);
+    assert!(
+        store
+            .list_account_claims_for_owner(home, alice)
+            .await
+            .expect("owner")
+            .iter()
+            .all(|claim| claim.id != fourth_claim.id),
+        "a cancelled claim has nothing to decide"
+    );
+
+    let fifth = store
+        .create_account(
+            checking(
+                home,
+                "Alice refused too",
+                Some("FR76 0000 0000 0000 0000 0000 654"),
+            ),
+            alice,
+        )
+        .await
+        .expect("fifth account");
+    let fifth_claim = store
+        .create_account_claim(NewAccountClaim {
+            household_id: home,
+            iban: "FR7600000000000000000000654".to_owned(),
+            requester_user_id: bob,
+            target_account_id: Some(fifth.id),
+        })
+        .await
+        .expect("fifth claim");
+    store
+        .refuse_account_claim(alice, fifth_claim.id, at_micros(40))
+        .await
+        .expect("refuse fifth");
+    store
+        .delete_account(alice, fifth.id)
+        .await
+        .expect("delete fifth");
+    let refused = store
+        .get_account_claim(fifth_claim.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(refused.status, ClaimStatus::Refused);
+    assert_eq!(refused.target_account_id, None);
+    assert_eq!(refused.decided_at, Some(at_micros(40)));
+
+    // A cancelled claim reopens as pending when the IBAN comes back.
+    let sixth = store
+        .create_account(
+            checking(
+                home,
+                "Alice again",
+                Some("FR76 0000 0000 0000 0000 0000 321"),
+            ),
+            alice,
+        )
+        .await
+        .expect("sixth account");
+    assert_eq!(
+        store
+            .record_account_claim(
+                NewAccountClaim {
+                    household_id: home,
+                    iban: "FR7600000000000000000000321".to_owned(),
+                    requester_user_id: bob,
+                    target_account_id: Some(sixth.id),
+                },
+                bob_connection.id,
+                "CHK-046",
+                at_micros(50),
+            )
+            .await
+            .expect("reopen"),
+        ClaimDisposition::Pending
+    );
+    let reopened = store
+        .get_account_claim(fourth_claim.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(reopened.status, ClaimStatus::Pending);
+    assert_eq!(reopened.target_account_id, Some(sixth.id));
+    assert_eq!(reopened.decided_at, None);
+}
+
+/// An acceptance and a discovery race: whichever transaction runs first, the
+/// source must never end up quarantined behind an accepted claim.
+async fn concurrent_accept_and_record(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let account = store
+        .create_account(
+            checking(
+                home,
+                "Alice checking",
+                Some("FR76 0000 0000 0000 0000 0000 123"),
+            ),
+            alice,
+        )
+        .await
+        .expect("account");
+    let connection = store
+        .create_connection(connection(home, bob))
+        .await
+        .expect("connection");
+    let claim = NewAccountClaim {
+        household_id: home,
+        iban: "FR7600000000000000000000123".to_owned(),
+        requester_user_id: bob,
+        target_account_id: Some(account.id),
+    };
+    assert_eq!(
+        store
+            .record_account_claim(claim.clone(), connection.id, "CHK-777", at_micros(1))
+            .await
+            .expect("record"),
+        ClaimDisposition::Pending
+    );
+    let pending = store
+        .account_claim_for_iban(home, "FR7600000000000000000000123", bob)
+        .await
+        .expect("claim")
+        .expect("exists");
+
+    let (accepted, recorded) = tokio::join!(
+        store.accept_account_claim(alice, pending.id, Permission::Read, at_micros(2)),
+        store.record_account_claim(claim, connection.id, "CHK-777", at_micros(2)),
+    );
+    accepted.expect("accept");
+    recorded.expect("record");
+
+    let claim = store
+        .get_account_claim(pending.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(claim.status, ClaimStatus::Accepted);
+    assert_eq!(
+        store
+            .connection_source(connection.id, "CHK-777")
+            .await
+            .expect("source")
+            .expect("exists")
+            .state,
+        SourceState::Active,
+        "an accepted claim is never quarantined again"
     );
 }
 

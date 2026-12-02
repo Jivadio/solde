@@ -10,16 +10,17 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use solde_core_domain::{
-    Account, AccountAccess, AccountId, AccountSource, Connection, ConnectionId, Date, Household,
-    HouseholdId, SyncJobId, Transaction, TransactionId, User, UserId,
+    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, Connection, ConnectionId,
+    Date, Household, HouseholdId, Permission, SyncJobId, Transaction, TransactionId, User, UserId,
 };
 
 use crate::StoreError;
 use crate::model::{
-    AccountChanges, ApiToken, ApiTokenId, ConnectionSecrets, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
-    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
+    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
+    NewUser, Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -200,6 +201,10 @@ pub trait Store: Send + Sync {
     /// not exist), [`StoreError::Forbidden`] when it does not allow
     /// [`Delete`](solde_core_domain::Action::Delete). So an owner whose
     /// access was just revoked can no longer delete the account.
+    ///
+    /// Claims pending or accepted on it are cancelled (the target is
+    /// cleared); a refused claim keeps its refusal, so the IBAN stays
+    /// blocked for its claimant.
     async fn delete_account(&self, actor: UserId, id: AccountId) -> Result<bool, StoreError>;
 
     /// Every access grant in the household: the input of
@@ -228,6 +233,12 @@ pub trait Store: Send + Sync {
     /// transaction, with no change on failure: concurrent calls can never
     /// leave an account without an owner, and a member whose access was
     /// just revoked can no longer act on the account.
+    ///
+    /// Sharing also activates the grantee's pending sources on that account
+    /// (they become `Active` and non-authoritative) and settles the claims
+    /// they made on it: pending or refused ones become accepted, because an
+    /// explicit share is an agreement. So a claim never stays refused while
+    /// its source is active.
     async fn set_account_access(
         &self,
         actor: UserId,
@@ -345,11 +356,128 @@ pub trait Store: Send + Sync {
         remote_account_id: &str,
     ) -> Result<Option<AccountId>, StoreError>;
 
+    /// The source one bank account of a connection already has, if any.
+    async fn connection_source(
+        &self,
+        connection_id: ConnectionId,
+        remote_account_id: &str,
+    ) -> Result<Option<AccountSource>, StoreError>;
+
     /// Every source feeding one account.
     async fn list_account_sources(
         &self,
         account_id: AccountId,
     ) -> Result<Vec<AccountSource>, StoreError>;
+
+    // --- Account claims ----------------------------------------------
+
+    /// Records (or returns) the member's claim on an account whose IBAN is
+    /// another member's private account.
+    ///
+    /// Idempotent per `(household, iban, requester)`: a later sync returns
+    /// the existing claim, whatever its status, so a refusal keeps blocking
+    /// the same IBAN. `iban` is normalized here; a blank one is refused with
+    /// [`StoreError::InvalidIngestion`]. A target outside the household is
+    /// [`StoreError::MissingReference`].
+    async fn create_account_claim(
+        &self,
+        claim: NewAccountClaim,
+    ) -> Result<AccountClaim, StoreError>;
+
+    async fn get_account_claim(
+        &self,
+        id: AccountClaimId,
+    ) -> Result<Option<AccountClaim>, StoreError>;
+
+    /// The claim `requester` already has for this normalized IBAN, whatever
+    /// its status.
+    async fn account_claim_for_iban(
+        &self,
+        household_id: HouseholdId,
+        iban: &str,
+        requester_user_id: UserId,
+    ) -> Result<Option<AccountClaim>, StoreError>;
+
+    /// The member's own claims, oldest first.
+    async fn list_account_claims_for_requester(
+        &self,
+        household_id: HouseholdId,
+        requester_user_id: UserId,
+    ) -> Result<Vec<AccountClaim>, StoreError>;
+
+    /// Claims whose target account the member owns, oldest first. Claims
+    /// whose target was deleted are left out (nothing to decide).
+    async fn list_account_claims_for_owner(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+    ) -> Result<Vec<AccountClaim>, StoreError>;
+
+    /// The household's accounts whose normalized IBAN equals `iban`, oldest
+    /// first. Visibility filtering stays the caller's job.
+    async fn accounts_with_iban(
+        &self,
+        household_id: HouseholdId,
+        iban: &str,
+    ) -> Result<Vec<AccountId>, StoreError>;
+
+    /// Records (or reuses) the member's claim for a bank account whose IBAN
+    /// is another member's private account, and points `connection_id`'s
+    /// source at it, atomically.
+    ///
+    /// The claim is keyed on `(household, normalized IBAN, requester)`:
+    ///
+    /// - no claim yet creates a pending one and a `PendingClaim` source;
+    /// - a **pending** claim keeps the source quarantined and follows a
+    ///   newly matched target;
+    /// - a **refused** claim writes nothing and returns
+    ///   [`ClaimDisposition::Refused`], so the IBAN stays blocked;
+    /// - an **accepted** claim writes the source `Active` at once, so a sync
+    ///   can never turn an accepted claim back into a quarantine;
+    /// - a **cancelled** claim (its account was deleted) reopens as pending
+    ///   for the new target.
+    ///
+    /// `claim.target_account_id` is required and must belong to the
+    /// household; `iban` is normalized here. A blank IBAN is
+    /// [`StoreError::InvalidIngestion`]; a foreign target or connection is
+    /// [`StoreError::MissingReference`]. The source is non-authoritative.
+    async fn record_account_claim(
+        &self,
+        claim: NewAccountClaim,
+        connection_id: ConnectionId,
+        remote_account_id: &str,
+        now: Timestamp,
+    ) -> Result<ClaimDisposition, StoreError>;
+
+    /// `actor` refuses a pending claim targeting an account they own.
+    ///
+    /// Atomic with the ownership check: [`StoreError::NotFound`] when the
+    /// claim is unknown or `actor` holds no grant on the target,
+    /// [`StoreError::Forbidden`] when their grant does not allow sharing, and
+    /// [`StoreError::Conflict`] when it was already accepted. Idempotent on a
+    /// refusal (`false`, no change): later syncs keep ignoring the IBAN.
+    async fn refuse_account_claim(
+        &self,
+        actor: UserId,
+        id: AccountClaimId,
+        now: Timestamp,
+    ) -> Result<bool, StoreError>;
+
+    /// `actor` accepts a pending claim targeting an account they own.
+    ///
+    /// In one serialized transaction: grants `permission` to the requester
+    /// (never downgrading a stronger grant they already hold), activates the
+    /// requester's pending sources on that account (non-authoritative), and
+    /// marks the claim accepted. Same errors as
+    /// [`Store::refuse_account_claim`]; an already accepted claim is a no-op
+    /// (`false`).
+    async fn accept_account_claim(
+        &self,
+        actor: UserId,
+        id: AccountClaimId,
+        permission: Permission,
+        now: Timestamp,
+    ) -> Result<bool, StoreError>;
 
     // --- Sync jobs and schedules -------------------------------------
 

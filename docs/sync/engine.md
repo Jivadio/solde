@@ -171,9 +171,62 @@ ingest. That is stable across syncs (both sides grow together) and correct on
 the very first one, so the app shows exactly what the bank reports instead of
 counting the synced rows twice.
 
-Matching a fetched account to an existing **manual** account by IBAN, and the
-"pending claim" state for an account another member owns, belong to M3c; the
-engine does not claim an existing manual account yet.
+## Account discovery and claims
+
+A fetched account is matched to the household ledger in this order:
+
+1. its source, keyed on `(connection_id, remote_account_id)`: an `Active`
+   source feeds the account, a `pending_claim` one writes nothing;
+2. a **refused** claim for the same normalized IBAN and member: while a
+   private account with that IBAN remains, the claim stays refused and the
+   IBAN is not requested again. If that account is deleted, nothing is left
+   to protect and the next sync creates the claimant's own account;
+3. exactly one account with that IBAN the connection owner can already see:
+   this connection is linked as an `Active`, non-authoritative source, and
+   the account's existing source keeps authority (a manual account with no
+   source receives the first one as authoritative);
+4. exactly one account with that IBAN the owner cannot see: that is another
+   member's private account. The claim and the `pending_claim` source are
+   recorded in **one serialized transaction**
+   (`Store::record_account_claim`), so an acceptance racing with the sync can
+   never be undone. An already accepted claim writes the source `Active` at
+   once; a refused one writes nothing. No balance and no transaction is
+   written until the owner shares the account;
+5. no account carries the IBAN: a new account owned by the connection owner.
+   Several carry it: ambiguous, so the remote account is skipped (the job
+   goes on) and nothing is written; the log names the connection and the
+   remote account, never the IBAN or an account id.
+
+Accepting a claim (`services::accept_claim`) grants the requested permission
+(never downgrading a stronger grant the claimant already holds), activates
+the claimant's pending sources on that account (non-authoritative), and
+settles the claim, all in one serialized transaction. A plain share does the
+same and also settles the grantee's claims on that account: a pending or
+refused claim becomes accepted, because an explicit share is an agreement.
+Refusing keeps the source quarantined and blocks the same IBAN for that
+member.
+
+A claim is keyed on `(household, normalized IBAN, requester)`: a member with
+several connections claims an IBAN once, and a refusal survives the deletion
+of a source or of the target account (the target is cleared, the decision
+stays). Deleting an account **cancels** its pending or accepted claims; if
+an account with the same IBAN appears later, the cancelled claim reopens as
+pending for the new target. The claimant's view (`services::PendingClaim`)
+never carries the other member's account id, name, balance or transactions,
+and masks the IBAN.
+
+The engine checks access against a snapshot taken when the job starts: after
+a revocation, a surviving source is skipped, and a revocation that commits
+while a job is already running takes effect on the next sync. Setting the
+opening balance edits the account, so it happens only when the owner's
+permission allows it; a shared read-only account still receives its
+transactions.
+
+Deduplication after a share relies on the ingestion key
+`(account_id, remote_id, occurrence_index)`: identical bank ids are never
+stored twice. Transactions a bank reports **without** an id are replaced only
+within the connection that imported them, so two sources can each keep a
+pending row of the same payment until the bank books it under an id.
 
 ## Idempotent ingestion
 
