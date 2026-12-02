@@ -4,10 +4,19 @@
 //! It is one JSON object whose keys are the connector manifest's
 //! `credential_fields` (the API collects them from the manifest), all
 //! strings. The blob is sealed as is; nothing here ever logs a value.
+//!
+//! Values are owned and wrapped in [`Zeroizing`] as soon as they are parsed:
+//! JSON escapes (`\"`, `\\`, `\u00e9`) force serde to build new strings, and
+//! those must be wiped like the sealed blob itself. Keys are field names,
+//! never secret.
 
 use std::collections::BTreeMap;
 
 use solde_connector_sdk::ConnectorManifest;
+use zeroize::Zeroizing;
+
+/// A parsed credential blob: field name to wrapped value.
+pub(crate) type Fields = BTreeMap<String, Zeroizing<String>>;
 
 /// Why a credential blob cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,18 +29,22 @@ pub(crate) enum CredentialError {
     UnknownField,
 }
 
-/// Parses the blob, borrowing from it: the caller keeps the plaintext in a
-/// zeroizing buffer, so nothing here allocates a second copy of a secret.
-pub(crate) fn parse(blob: &str) -> Result<BTreeMap<&str, &str>, CredentialError> {
-    serde_json::from_str(blob).map_err(|_| CredentialError::Malformed)
+/// Parses the blob into owned, zeroizing values.
+///
+/// The intermediate `String`s the deserializer allocates are moved straight
+/// into [`Zeroizing`], so no unprotected copy survives the call.
+pub(crate) fn parse(blob: &str) -> Result<Fields, CredentialError> {
+    let raw: BTreeMap<String, String> =
+        serde_json::from_str(blob).map_err(|_| CredentialError::Malformed)?;
+    Ok(raw
+        .into_iter()
+        .map(|(name, value)| (name, Zeroizing::new(value)))
+        .collect())
 }
 
 /// Checks the blob against the fields the connector declares: every one is
 /// present and filled, and nothing else is.
-pub(crate) fn check(
-    fields: &BTreeMap<&str, &str>,
-    manifest: &ConnectorManifest,
-) -> Result<(), CredentialError> {
+pub(crate) fn check(fields: &Fields, manifest: &ConnectorManifest) -> Result<(), CredentialError> {
     for declared in &manifest.credential_fields {
         match fields.get(declared.name) {
             Some(value) if !value.trim().is_empty() => {}
@@ -40,7 +53,7 @@ pub(crate) fn check(
     }
     let unknown = fields
         .keys()
-        .any(|name| !manifest.credential_fields.iter().any(|f| f.name == *name));
+        .any(|name| !manifest.credential_fields.iter().any(|f| f.name == name));
     if unknown {
         return Err(CredentialError::UnknownField);
     }
@@ -80,16 +93,56 @@ mod tests {
         assert_eq!(check(&fields, &manifest()), Ok(()));
     }
 
+    /// JSON escapes force owned strings; they must round-trip and still be
+    /// accepted. A password like `pa"ss\word` is the case a borrowed parse
+    /// used to reject.
+    #[test]
+    fn escaped_values_round_trip() {
+        let blob = r#"{"username":"jane\"doe","password":"pa\"ss\\word"}"#;
+        let fields = parse(blob).expect("escaped values parse");
+        assert_eq!(fields["username"].as_str(), "jane\"doe");
+        assert_eq!(fields["password"].as_str(), "pa\"ss\\word");
+        assert_eq!(check(&fields, &manifest()), Ok(()));
+
+        // A `\u` escape (`é`), which clients may produce too.
+        let blob = r#"{"username":"jane.doe","password":"caf\u00e9-secret"}"#;
+        let fields = parse(blob).expect("unicode escape parses");
+        assert_eq!(fields["password"].as_str(), "caf\u{e9}-secret");
+        assert_eq!(check(&fields, &manifest()), Ok(()));
+
+        // A slash escape, valid JSON as well.
+        let blob = r#"{"username":"jane.doe","password":"a\/b"}"#;
+        let fields = parse(blob).expect("slash escape parses");
+        assert_eq!(fields["password"].as_str(), "a/b");
+    }
+
     #[test]
     fn malformed_and_incomplete_blobs_are_refused() {
-        for blob in [
-            "not json",
-            r#"{"username":"jane.doe"}"#,
-            r#"{"username":"jane.doe","password":"   "}"#,
-            r#"{"username":"jane.doe","password":"x","extra":"y"}"#,
-        ] {
-            let result = parse(blob).and_then(|fields| check(&fields, &manifest()));
-            assert!(result.is_err(), "{blob}");
+        // Not a JSON object, a non-string value, an array: all malformed.
+        for blob in ["not json", r#"["a"]"#, r#"{"password":123}"#] {
+            assert_eq!(
+                parse(blob).err(),
+                Some(CredentialError::Malformed),
+                "{blob}"
+            );
         }
+        assert_eq!(
+            parse(r#"{"username":"jane.doe"}"#).map(|fields| check(&fields, &manifest())),
+            Ok(Err(CredentialError::MissingField))
+        );
+        assert_eq!(
+            parse(r#"{"username":"jane.doe","password":"   "}"#)
+                .map(|fields| check(&fields, &manifest())),
+            Ok(Err(CredentialError::MissingField))
+        );
+        assert_eq!(
+            parse("{}").map(|fields| check(&fields, &manifest())),
+            Ok(Err(CredentialError::MissingField))
+        );
+        assert_eq!(
+            parse(r#"{"username":"jane.doe","password":"x","extra":"y"}"#)
+                .map(|fields| check(&fields, &manifest())),
+            Ok(Err(CredentialError::UnknownField))
+        );
     }
 }

@@ -588,8 +588,11 @@ impl SyncEngine {
         let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
         let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
         let mut set = CredentialSet::new();
-        for (name, value) in fields {
-            set = set.with(name, value);
+        for (name, mut value) in fields {
+            // Move the parsed buffer into the set instead of copying it: the
+            // set wipes what it holds, and the emptied wrapper wipes nothing.
+            let owned = std::mem::take(&mut *value);
+            set = set.with(name, owned);
         }
         Ok(set)
     }
@@ -729,6 +732,8 @@ impl CredentialIntake for SyncEngine {
         let fields = credentials::parse(input.credential.as_str())
             .and_then(|fields| credentials::check(&fields, &manifest).map(|()| fields))
             .map_err(|_| FacadeError::Conflict)?;
+        // Owned values: wipe them as soon as the blob is checked, before the
+        // original string is sealed.
         drop(fields);
         let sealed = self
             .seal(
@@ -803,9 +808,10 @@ fn outcome(
 ) -> SyncJobOutcome {
     match result {
         Ok(()) => SyncJobOutcome::Succeeded,
-        Err(SyncError::Invalid(_)) | Err(SyncError::Gone) | Err(SyncError::LeaseLost) => {
-            SyncJobOutcome::Failed
-        }
+        Err(SyncError::Invalid(_)) | Err(SyncError::Gone) => SyncJobOutcome::Failed,
+        // Defensive: `run_lease` returns before classifying once the heartbeat
+        // reports the lease lost, so this arm is never reached in practice.
+        Err(SyncError::LeaseLost) => SyncJobOutcome::Failed,
         // A sealed blob that does not open (wrong key, tampered data) never
         // heals: retrying would only cost three pointless attempts.
         Err(SyncError::Vault) => SyncJobOutcome::Failed,
