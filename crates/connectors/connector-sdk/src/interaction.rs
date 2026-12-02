@@ -109,6 +109,7 @@ pub struct LoginContext<'a> {
     timeout: Duration,
     challenge_attempts: AtomicUsize,
     refused_requests: AtomicUsize,
+    sca_requests_sent: AtomicUsize,
 }
 
 impl<'a> LoginContext<'a> {
@@ -126,6 +127,7 @@ impl<'a> LoginContext<'a> {
             timeout: Self::DEFAULT_TIMEOUT,
             challenge_attempts: AtomicUsize::new(0),
             refused_requests: AtomicUsize::new(0),
+            sca_requests_sent: AtomicUsize::new(0),
         }
     }
 
@@ -140,6 +142,7 @@ impl<'a> LoginContext<'a> {
             timeout: Self::DEFAULT_TIMEOUT,
             challenge_attempts: AtomicUsize::new(0),
             refused_requests: AtomicUsize::new(0),
+            sca_requests_sent: AtomicUsize::new(0),
         }
     }
 
@@ -223,14 +226,17 @@ impl<'a> LoginContext<'a> {
         http: &HttpClient,
         req: HttpRequest,
     ) -> Result<HttpResponse, ConnectorError> {
-        if req.is_sca_trigger() && self.is_unattended() {
-            self.refused_requests.fetch_add(1, Ordering::SeqCst);
-            tracing::warn!(
-                method = %req.method(),
-                path = %redact_path(req.url().path()),
-                "refused an SCA-triggering request in unattended mode"
-            );
-            return Err(ConnectorError::ScaRequired);
+        if req.is_sca_trigger() {
+            if self.is_unattended() {
+                self.refused_requests.fetch_add(1, Ordering::SeqCst);
+                tracing::warn!(
+                    method = %req.method(),
+                    path = %redact_path(req.url().path()),
+                    "refused an SCA-triggering request in unattended mode"
+                );
+                return Err(ConnectorError::ScaRequired);
+            }
+            self.sca_requests_sent.fetch_add(1, Ordering::SeqCst);
         }
         http.send_checked(req).await
     }
@@ -243,6 +249,17 @@ impl<'a> LoginContext<'a> {
     /// How many SCA-triggering requests were refused (Unattended only).
     pub fn refused_requests(&self) -> usize {
         self.refused_requests.load(Ordering::SeqCst)
+    }
+
+    /// How many SCA-triggering requests this context let through to the
+    /// HTTP client. A request refused in Unattended mode is not counted.
+    ///
+    /// This counts dispatches, not confirmations: a request that fails in
+    /// transport after being handed to the client is counted too. Together
+    /// with a fixture scripted to answer, it tells how many OTPs a login
+    /// tried to trigger (typically one password login per fresh login).
+    pub fn sca_requests_sent(&self) -> usize {
+        self.sca_requests_sent.load(Ordering::SeqCst)
     }
 }
 
@@ -424,10 +441,16 @@ mod tests {
 
     #[tokio::test]
     async fn sca_requests_need_an_interactive_context() {
-        let set = FixtureSet::from_static(&[(
-            "1.json",
-            r#"{"request":{"method":"POST","path":"/login"},"response":{"status":200}}"#,
-        )])
+        let set = FixtureSet::from_static(&[
+            (
+                "1.json",
+                r#"{"request":{"method":"POST","path":"/login"},"response":{"status":200}}"#,
+            ),
+            (
+                "2.json",
+                r#"{"request":{"method":"GET","path":"/accounts"},"response":{"status":200}}"#,
+            ),
+        ])
         .unwrap();
         let http = HttpClient::replay(set).unwrap();
         let login =
@@ -445,11 +468,42 @@ mod tests {
             Err(ConnectorError::ScaRequired)
         ));
         assert_eq!(ctx.refused_requests(), 1);
+        assert_eq!(ctx.sca_requests_sent(), 0, "a refusal sends nothing");
         assert_eq!(http.request_count(), 0);
-        // Interactive: sent.
+        // Interactive: sent, and counted.
         let io = Answers(Ok(()));
         let ctx = LoginContext::interactive(&io, CredentialSet::new());
         assert_eq!(ctx.send(&http, login()).await.unwrap().status(), 200);
+        assert_eq!(ctx.sca_requests_sent(), 1);
         assert_eq!(http.request_count(), 1);
+        // A plain request is not an OTP trigger: it is not counted as one.
+        let plain = HttpRequest::get(Url::parse("https://b.invalid/accounts").unwrap());
+        assert_eq!(ctx.send(&http, plain).await.unwrap().status(), 200);
+        assert_eq!(ctx.sca_requests_sent(), 1);
+        assert_eq!(http.request_count(), 2);
+    }
+
+    /// The counter measures dispatches, not answered challenges or successful
+    /// responses: a request handed to the client counts even when it fails,
+    /// and an unreachable user does not add to it.
+    #[tokio::test]
+    async fn sca_count_is_a_dispatch_count() {
+        // No fixture for the marked request: replay fails, but it was sent.
+        let http = HttpClient::replay(FixtureSet::default()).unwrap();
+        let io = Answers(Err(InteractionError::Cancelled));
+        let ctx = LoginContext::interactive(&io, CredentialSet::new());
+        let login =
+            HttpRequest::post(Url::parse("https://b.invalid/login").unwrap()).triggers_sca();
+        assert!(ctx.send(&http, login).await.is_err());
+        assert_eq!(ctx.sca_requests_sent(), 1);
+        assert_eq!(http.request_count(), 1);
+
+        // The user does not answer: one send, one challenge, no more.
+        assert!(matches!(
+            ctx.challenge(otp()).await,
+            Err(ConnectorError::ChallengeCancelled)
+        ));
+        assert_eq!(ctx.sca_requests_sent(), 1);
+        assert_eq!(ctx.challenge_attempts(), 1);
     }
 }

@@ -464,6 +464,13 @@ pub async fn login_unattended(
         0,
         "the connector tried to send an SCA-triggering request in Unattended mode"
     );
+    // Defense in depth: `LoginContext::send` already refuses these before
+    // counting them, so this only fails if that rule ever changes.
+    assert_eq!(
+        ctx.sca_requests_sent(),
+        0,
+        "an SCA-triggering request was sent in Unattended mode"
+    );
     let report = UnattendedReport {
         result,
         requests: http.requests().split_off(before),

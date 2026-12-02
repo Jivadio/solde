@@ -227,6 +227,116 @@ fn interactive_login_flow() {
     );
 }
 
+/// Each fresh password login triggers exactly one SMS code: the context
+/// counts the SCA-triggering requests that actually left for the bank, not
+/// the challenges shown to the user.
+#[test]
+fn one_otp_per_fresh_login() {
+    let (bank, http) = fake_bank(&["day1"], day1());
+    let io = ScriptedInteraction::new(vec![Scripted::Code("123456".to_owned())]);
+    let ctx = interactive(&io, creds());
+    block_on(bank.login(&ctx, None)).expect("login succeeds");
+    assert_eq!(ctx.sca_requests_sent(), 1);
+    assert_eq!(ctx.challenge_attempts(), 1);
+
+    // Reusing a valid saved session sends no login at all.
+    block_on(bank.login(&ctx, Some(session("2026-04-15")))).expect("the session is reused");
+    assert_eq!(
+        ctx.sca_requests_sent(),
+        1,
+        "no new OTP for a reused session"
+    );
+    assert_eq!(ctx.challenge_attempts(), 1);
+    assert_eq!(
+        http.requests()
+            .iter()
+            .filter(|r| r.path == "/api/login")
+            .count(),
+        1,
+        "one password login, so one SMS"
+    );
+}
+
+/// A rejected code can be retried: the user asks for a new code, the
+/// connector logs in again, and the second code is accepted.
+#[test]
+fn otp_retry_flow() {
+    let (bank, http) = fake_bank(&["day1", "otp-retry"], day1());
+    let io = ScriptedInteraction::new(vec![
+        Scripted::Code("000000".to_owned()),
+        Scripted::Code("123456".to_owned()),
+    ]);
+    let ctx = interactive(&io, creds());
+
+    let rejected = block_on(bank.login(&ctx, None));
+    assert_eq!(rejected.err(), Some(ConnectorError::OtpRejected));
+    assert_eq!(ctx.sca_requests_sent(), 1);
+
+    let blob = block_on(bank.login(&ctx, None)).expect("the retry succeeds");
+    let saved = std::str::from_utf8(blob.expose()).expect("utf-8 session");
+    assert!(saved.contains("tok-CANARY-7f3a9c"), "{saved}");
+    // The second answer carries the session cookie the first one never got.
+    assert!(saved.contains("SID=CANARY-7f3a9c-sid"), "{saved}");
+    assert!(!saved.contains("lang="), "{saved}");
+
+    assert_eq!(io.count(), 2, "one challenge per attempt");
+    assert_eq!(ctx.challenge_attempts(), 2);
+    assert_eq!(ctx.sca_requests_sent(), 2, "one password login per attempt");
+    assert_eq!(
+        http.requests(),
+        [
+            req(Method::Post, "/api/login"),
+            req(Method::Post, "/api/login/otp"),
+            req(Method::Post, "/api/login"),
+            req(Method::Post, "/api/login/otp"),
+        ]
+    );
+}
+
+/// The retry scenario is still locked down in Unattended mode: no login, no
+/// new code, nothing sent.
+#[test]
+fn unattended_never_retries_a_login() {
+    let (bank, http) = fake_bank(&["day1", "otp-retry"], day1());
+    let report = block_on(login_unattended(&bank, &http, None));
+    assert_sends_nothing(&report);
+    assert_eq!(report.result.err(), Some(ConnectorError::ScaRequired));
+}
+
+/// The canary sits in the raw fixture body, but never in the parsed account,
+/// transaction or position data the sync stores.
+#[test]
+fn canary_in_raw_fixture_not_in_parsed_data() {
+    let raw = include_str!("../fixtures/day1/03-login-otp.json");
+    assert!(raw.contains(CANARY), "the raw fixture carries the canary");
+
+    let run = interactive_sync(&["day1"], day1());
+    for account in &run.accounts {
+        // Fixed messages only: a failure must not print the value that holds
+        // the canary.
+        assert!(
+            !account.name.contains(CANARY),
+            "an account name carries the canary"
+        );
+        assert!(
+            !account.iban.as_deref().unwrap_or("").contains(CANARY),
+            "an account IBAN carries the canary"
+        );
+    }
+    for transaction in run.all_transactions() {
+        assert!(
+            !transaction.label.contains(CANARY),
+            "a transaction label carries the canary"
+        );
+    }
+    for position in run.positions.values().flatten() {
+        assert!(
+            !position.name.contains(CANARY),
+            "a position name carries the canary"
+        );
+    }
+}
+
 #[test]
 fn login_errors() {
     // Wrong password: no challenge at all.
