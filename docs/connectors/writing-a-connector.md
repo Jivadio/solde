@@ -191,6 +191,15 @@ Errors: a challenge the user cancels is `ChallengeCancelled`, one left
 unanswered is `ChallengeTimeout` (the context enforces a 5-minute deadline),
 a code the bank refuses is `OtpRejected`, wrong credentials are `AuthFailed`.
 
+`LoginContext::sca_requests_sent()` tells how many SCA-triggering requests
+the context let through so far, across every `login` attempt made with it:
+typically one per fresh password login, none when a saved session is reused.
+A retry that asks for a new code without a new password login dispatches
+nothing more; one that logs in again (Fake Bank's `otp-retry` scenario) adds
+one per attempt. It counts dispatches, not confirmations: a request counted
+may still fail in transport. Tests assert it so a connector cannot quietly
+trigger the usual OTP twice.
+
 List every OTP trigger of your bank in its `protocol.md`.
 
 ## 5. Network access
@@ -295,9 +304,11 @@ Copy `crates/connectors/fake-bank/tests/connector.rs` and keep each check:
 - a full replay (`testkit::full_sync`) with the expected accounts and amounts;
 - zero challenge and no OTP-triggering request in Unattended mode
   (`testkit::login_unattended`, which also requires zero requests without a
-  session; `assert_sends_nothing` for a session you know is expired);
+  session and a zero `LoginContext::sca_requests_sent`; `assert_sends_nothing`
+  for a session you know is expired);
 - cancelled, timed-out and rejected codes (`ChallengeCancelled`,
-  `ChallengeTimeout`, `OtpRejected`);
+  `ChallengeTimeout`, `OtpRejected`), and a retry that asks for a new code
+  after a rejection;
 - no credentials in the session (`check_session_holds_no_credentials`);
 - no secret in logs or errors (`capture_logs`, `canary_credentials`,
   `assert_no_canary`), with the canary (`CANARY-7f3a9c`, allowlisted in
