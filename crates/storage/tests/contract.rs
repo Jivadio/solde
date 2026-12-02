@@ -1970,6 +1970,10 @@ async fn sync_schedules(store: Arc<dyn Store>) {
 
 async fn ingestion(store: Arc<dyn Store>) {
     let (home, alice, _) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
     let account = store
         .create_account(checking(home, "Alice checking", None), alice)
         .await
@@ -1985,11 +1989,25 @@ async fn ingestion(store: Arc<dyn Store>) {
 
     // A booked row is stored once, however many times it arrives.
     store
-        .ingest_transactions(account.id, vec![salary.clone()], day(1), day(31), now)
+        .ingest_transactions(
+            connection.id,
+            account.id,
+            vec![salary.clone()],
+            day(1),
+            day(31),
+            now,
+        )
         .await
         .expect("first");
     store
-        .ingest_transactions(account.id, vec![salary.clone()], day(1), day(31), now)
+        .ingest_transactions(
+            connection.id,
+            account.id,
+            vec![salary.clone()],
+            day(1),
+            day(31),
+            now,
+        )
         .await
         .expect("again");
     let listed = store.list_transactions(account.id, 10).await.expect("list");
@@ -2001,6 +2019,7 @@ async fn ingestion(store: Arc<dyn Store>) {
     for index in [0, 1] {
         store
             .ingest_transactions(
+                connection.id,
                 account.id,
                 vec![incoming(
                     Some(("bk-twin", index)),
@@ -2027,6 +2046,7 @@ async fn ingestion(store: Arc<dyn Store>) {
     // Pending -> booked on the same key updates one row.
     store
         .ingest_transactions(
+            connection.id,
             account.id,
             vec![incoming(
                 Some(("bk-2", 0)),
@@ -2042,6 +2062,7 @@ async fn ingestion(store: Arc<dyn Store>) {
         .expect("pending");
     store
         .ingest_transactions(
+            connection.id,
             account.id,
             vec![incoming(
                 Some(("bk-2", 0)),
@@ -2067,6 +2088,7 @@ async fn ingestion(store: Arc<dyn Store>) {
     // The bank books it under a new id: the local row keeps its id.
     store
         .ingest_transactions(
+            connection.id,
             account.id,
             vec![incoming(
                 Some(("bk-3", 0)),
@@ -2089,6 +2111,7 @@ async fn ingestion(store: Arc<dyn Store>) {
         .expect("exists");
     store
         .ingest_transactions(
+            connection.id,
             account.id,
             vec![incoming(
                 Some(("bk-3-booked", 0)),
@@ -2121,9 +2144,23 @@ async fn ingestion(store: Arc<dyn Store>) {
         "the paired row is not double-counted"
     );
 
+    // A manual pending transaction on the same account is never part of the
+    // sync's replaceable set: it has no source connection.
+    let manual_pending = store
+        .create_transaction(
+            alice,
+            NewTransaction {
+                status: TransactionStatus::Pending,
+                ..manual(account.id, day(14), -1_234, "Fake manual pending")
+            },
+        )
+        .await
+        .expect("manual pending");
+
     // Id-less pending rows are one replaceable set.
     store
         .ingest_transactions(
+            connection.id,
             account.id,
             vec![
                 incoming(None, day(14), -300, TransactionStatus::Pending),
@@ -2142,27 +2179,29 @@ async fn ingestion(store: Arc<dyn Store>) {
         .into_iter()
         .filter(|t| t.remote_id.is_none())
         .count();
-    assert_eq!(ghosts, 2);
+    assert_eq!(ghosts, 3, "two synced ghosts and the manual pending row");
     store
-        .ingest_transactions(account.id, Vec::new(), day(1), day(31), now)
+        .ingest_transactions(connection.id, account.id, Vec::new(), day(1), day(31), now)
         .await
         .expect("replace");
+    let unlabelled = store
+        .list_transactions(account.id, 20)
+        .await
+        .expect("list")
+        .into_iter()
+        .filter(|t| t.remote_id.is_none())
+        .collect::<Vec<_>>();
     assert_eq!(
-        store
-            .list_transactions(account.id, 20)
-            .await
-            .expect("list")
-            .into_iter()
-            .filter(|t| t.remote_id.is_none())
-            .count(),
-        0,
-        "the old set is gone"
+        unlabelled.iter().map(|t| t.id).collect::<Vec<_>>(),
+        vec![manual_pending.id],
+        "the sync's set is gone, the manual row stays"
     );
 
     // An identified pending row disappears once a complete fetch stops
     // returning it, but only for booking days the fetch covers.
     store
         .ingest_transactions(
+            connection.id,
             account.id,
             vec![incoming(
                 Some(("bk-day20", 0)),
@@ -2177,7 +2216,7 @@ async fn ingestion(store: Arc<dyn Store>) {
         .await
         .expect("pending");
     store
-        .ingest_transactions(account.id, Vec::new(), day(1), day(19), now)
+        .ingest_transactions(connection.id, account.id, Vec::new(), day(1), day(19), now)
         .await
         .expect("partial fetch");
     assert!(
@@ -2190,7 +2229,7 @@ async fn ingestion(store: Arc<dyn Store>) {
         "an uncovered day keeps its pending row"
     );
     store
-        .ingest_transactions(account.id, Vec::new(), day(1), day(31), now)
+        .ingest_transactions(connection.id, account.id, Vec::new(), day(1), day(31), now)
         .await
         .expect("complete fetch");
     assert!(
@@ -2222,7 +2261,7 @@ async fn ingestion(store: Arc<dyn Store>) {
     ];
     for bad in invalid {
         let result = store
-            .ingest_transactions(account.id, vec![bad], day(1), day(31), now)
+            .ingest_transactions(connection.id, account.id, vec![bad], day(1), day(31), now)
             .await;
         assert!(
             matches!(result, Err(StoreError::InvalidIngestion(_))),
@@ -2231,7 +2270,14 @@ async fn ingestion(store: Arc<dyn Store>) {
     }
     let twin = incoming(Some(("bk-dup", 0)), day(1), 1, TransactionStatus::Booked);
     let duplicate = store
-        .ingest_transactions(account.id, vec![twin.clone(), twin], day(1), day(31), now)
+        .ingest_transactions(
+            connection.id,
+            account.id,
+            vec![twin.clone(), twin],
+            day(1),
+            day(31),
+            now,
+        )
         .await;
     assert!(
         matches!(duplicate, Err(StoreError::InvalidIngestion(_))),

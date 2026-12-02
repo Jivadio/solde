@@ -435,7 +435,7 @@ pub trait Store: Send + Sync {
 
     // --- Ingestion ----------------------------------------------------
 
-    /// Ingests one account's successful fetch, atomically.
+    /// Ingests one account's successful fetch for one connection, atomically.
     ///
     /// - Rows carrying a bank id are upserted on
     ///   `(account_id, remote_id, occurrence_index)`; a booked row never
@@ -443,15 +443,18 @@ pub trait Store: Send + Sync {
     /// - A pending row whose booked version arrives under another (or no)
     ///   id is paired one-to-one by booking date, amount and currency and
     ///   keeps its local id.
-    /// - Pending rows without an id are replaced as a set.
-    /// - An identified pending row inside the fetched window that this fetch
-    ///   no longer returns is deleted. The window is `covered_from ..
-    ///   covered_through`: a day the fetch did not ask about is never
-    ///   touched, so a short window cannot delete anything.
+    /// - Pending rows without an id **that this connection imported** are
+    ///   replaced as a set. Manual transactions (no source connection) are
+    ///   never touched.
+    /// - An identified pending row of this connection, inside the fetched
+    ///   window, that this fetch no longer returns is deleted. The window is
+    ///   `covered_from ..= covered_through`: a day the fetch did not ask about
+    ///   is never touched, so a short window cannot delete anything.
     ///
     /// Call it only after a fetch that succeeded for the whole account.
     async fn ingest_transactions(
         &self,
+        connection_id: ConnectionId,
         account_id: AccountId,
         incoming: Vec<IncomingTransaction>,
         covered_from: Date,

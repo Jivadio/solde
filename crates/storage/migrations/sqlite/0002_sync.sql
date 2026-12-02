@@ -76,5 +76,9 @@ CREATE INDEX sync_schedules_due_idx ON sync_schedules (next_run_at);
 -- booked transaction within its account. Pending rows the bank gives no id
 -- keep both columns NULL and are replaced as a set instead.
 ALTER TABLE transactions ADD COLUMN occurrence_index INTEGER;
+-- Which connection imported the row. NULL for manual transactions, so a sync
+-- never touches one.
+ALTER TABLE transactions ADD COLUMN source_connection_id TEXT REFERENCES bank_connections (id) ON DELETE SET NULL;
 
 CREATE UNIQUE INDEX transactions_remote_key ON transactions (account_id, remote_id, occurrence_index) WHERE remote_id IS NOT NULL AND occurrence_index IS NOT NULL;
+CREATE INDEX transactions_source_idx ON transactions (source_connection_id);

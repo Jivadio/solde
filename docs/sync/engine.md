@@ -39,8 +39,10 @@ keeps a four-minute challenge from losing its job to another worker.
 Every renewal and every finish carries the fencing token
 (`renew_sync_job_lease`, `finish_sync_job`). A worker whose token moved —
 because its lease expired and another worker claimed the job — can no longer
-write anything: it leaves the job alone. A stale worker can never double-store
-transactions.
+write anything: it leaves the job alone. The moment the heartbeat loses the
+lease, the run itself is cancelled (the sync future is dropped, rolling back
+its open store transaction), so a stale worker stops writing instead of
+racing the new one.
 
 A job killed mid-run (process restart) is reclaimed once its lease expires:
 `claim_due_sync_job` also picks `running` jobs whose lease ran out.
@@ -124,7 +126,10 @@ most three retries**, then fails.
 
 A store failure (a busy lock, a hiccup) is treated as transient and retried.
 Data the ledger cannot map (`InvalidIngestion`, an unmappable date or
-currency) fails the job without retrying.
+currency) fails the job without retrying, and so does a vault error: a wrong
+master key or a tampered blob never heals, so three retries would only add
+noise. A run cancelled because another worker took the job over is never
+finished by the old worker at all.
 
 ## Where the credentials live
 
@@ -145,7 +150,10 @@ opened only for an interactive run.
 `CredentialIntake::submit_credential` checks the blob against the connector
 manifest before sealing it: a JSON object of strings, every declared field
 present and filled, nothing else. A malformed blob fails at submission, not
-as a failed job later, and no value reaches a log or an error.
+as a failed job later, and no value reaches a log or an error. The blob is
+parsed by borrowing from the zeroizing buffer it came in, so no second copy
+of a secret is allocated; only `CredentialSet` keeps the values, and it wipes
+them on drop.
 
 ## Account mapping
 
@@ -187,13 +195,15 @@ runs atomically, inside the store's serialized write transaction.
   is deterministic but arbitrary — the honest outcome for genuinely identical
   twins.
 - **Id-less pending rows** (`remote_id` and `occurrence_index` both empty)
-  are one replaceable set: deleted and re-inserted on each successful fetch.
+  are one replaceable set — but only the set **this connection** imported:
+  every ingested row records its `source_connection_id`, and a manual
+  transaction (no source connection) is never touched by a sync.
 - **Identified pending rows** inside the fetched window that a successful
   fetch no longer returns were cancelled or amended: deleted. The window is
   `covered_from ..= covered_through` (`covered_through` is the last complete
   booking day, `covered_from` is the start of the requested history), so a day
-  the fetch did not ask about is never touched. An incomplete fetch must not
-  call ingestion at all.
+  the fetch did not ask about is never touched, and another source's rows are
+  left alone. An incomplete fetch must not call ingestion at all.
 - **Invalid input is refused**: a booked row without an id, an id without an
   occurrence index (or the reverse), a blank id, or the same key twice in one
   batch. Nothing is written.

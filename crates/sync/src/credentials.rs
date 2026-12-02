@@ -20,15 +20,16 @@ pub(crate) enum CredentialError {
     UnknownField,
 }
 
-/// Parses the blob, without checking it against a manifest.
-pub(crate) fn parse(blob: &str) -> Result<BTreeMap<String, String>, CredentialError> {
+/// Parses the blob, borrowing from it: the caller keeps the plaintext in a
+/// zeroizing buffer, so nothing here allocates a second copy of a secret.
+pub(crate) fn parse(blob: &str) -> Result<BTreeMap<&str, &str>, CredentialError> {
     serde_json::from_str(blob).map_err(|_| CredentialError::Malformed)
 }
 
 /// Checks the blob against the fields the connector declares: every one is
 /// present and filled, and nothing else is.
 pub(crate) fn check(
-    fields: &BTreeMap<String, String>,
+    fields: &BTreeMap<&str, &str>,
     manifest: &ConnectorManifest,
 ) -> Result<(), CredentialError> {
     for declared in &manifest.credential_fields {
@@ -39,7 +40,7 @@ pub(crate) fn check(
     }
     let unknown = fields
         .keys()
-        .any(|name| !manifest.credential_fields.iter().any(|f| f.name == name));
+        .any(|name| !manifest.credential_fields.iter().any(|f| f.name == *name));
     if unknown {
         return Err(CredentialError::UnknownField);
     }

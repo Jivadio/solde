@@ -166,6 +166,8 @@ pub enum SyncError {
     Invalid(&'static str),
     /// The connection or its job disappeared while the job ran.
     Gone,
+    /// Another worker took the job over: this run was cancelled.
+    LeaseLost,
 }
 
 impl fmt::Display for SyncError {
@@ -176,6 +178,7 @@ impl fmt::Display for SyncError {
             Self::Vault => f.write_str("a sealed blob could not be opened"),
             Self::Invalid(what) => write!(f, "the bank data does not map: {what}"),
             Self::Gone => f.write_str("the connection or job is gone"),
+            Self::LeaseLost => f.write_str("another worker took the job over"),
         }
     }
 }
@@ -291,8 +294,15 @@ impl SyncEngine {
     /// Runs one claimed job, renewing its lease meanwhile.
     async fn run_lease(&self, lease: SyncJobLease) -> Result<SyncJobStatus, SyncError> {
         let lost = Arc::new(AtomicBool::new(false));
-        let heartbeat = self.spawn_heartbeat(lease.clone(), Arc::clone(&lost));
-        let result = self.sync(&lease).await;
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let heartbeat = self.spawn_heartbeat(lease.clone(), Arc::clone(&lost), Arc::clone(&stop));
+        // Cancelling the run the moment the lease is lost closes the window
+        // in which a stale worker could still write: dropping the future
+        // aborts its store transaction, and every later write is skipped.
+        let result = tokio::select! {
+            () = stop.notified() => Err(SyncError::LeaseLost),
+            result = self.sync(&lease) => result,
+        };
         heartbeat.abort();
         if lost.load(Ordering::SeqCst) {
             // Another worker owns the job now: touch nothing.
@@ -318,6 +328,7 @@ impl SyncEngine {
         &self,
         lease: SyncJobLease,
         lost: Arc<AtomicBool>,
+        stop: Arc<tokio::sync::Notify>,
     ) -> tokio::task::JoinHandle<()> {
         let store = Arc::clone(&self.store);
         let interval = self.config.heartbeat;
@@ -332,11 +343,13 @@ impl SyncEngine {
                     Ok(true) => {}
                     Ok(false) => {
                         lost.store(true, Ordering::SeqCst);
+                        stop.notify_one();
                         return;
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "cannot renew the job lease");
                         lost.store(true, Ordering::SeqCst);
+                        stop.notify_one();
                         return;
                     }
                 }
@@ -402,6 +415,7 @@ impl SyncEngine {
                     .map_err(|_| SyncError::Invalid("transaction"))?;
                 self.store
                     .ingest_transactions(
+                        connection.id,
                         account_id,
                         incoming,
                         covered_from,
@@ -789,11 +803,14 @@ fn outcome(
 ) -> SyncJobOutcome {
     match result {
         Ok(()) => SyncJobOutcome::Succeeded,
-        Err(SyncError::Invalid(_)) | Err(SyncError::Gone) => SyncJobOutcome::Failed,
-        // A store failure is transient (a hiccup, a busy lock).
-        Err(SyncError::Store(_)) | Err(SyncError::Vault) => {
-            retry_or_fail(config, attempts, None, now)
+        Err(SyncError::Invalid(_)) | Err(SyncError::Gone) | Err(SyncError::LeaseLost) => {
+            SyncJobOutcome::Failed
         }
+        // A sealed blob that does not open (wrong key, tampered data) never
+        // heals: retrying would only cost three pointless attempts.
+        Err(SyncError::Vault) => SyncJobOutcome::Failed,
+        // A store failure is transient (a hiccup, a busy lock).
+        Err(SyncError::Store(_)) => retry_or_fail(config, attempts, None, now),
         Err(SyncError::Connector(err)) => connector_outcome(config, err, attempts, now),
     }
 }
@@ -1021,6 +1038,16 @@ mod tests {
     #[test]
     fn invalid_data_fails_without_retrying() {
         let result = Err(SyncError::Invalid("transaction"));
+        assert_eq!(
+            outcome(&config(), &result, 1, Utc::now()),
+            SyncJobOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn a_vault_error_is_permanent() {
+        // A wrong key or a tampered blob never heals: no retries.
+        let result = Err(SyncError::Vault);
         assert_eq!(
             outcome(&config(), &result, 1, Utc::now()),
             SyncJobOutcome::Failed

@@ -1724,6 +1724,7 @@ where
 
     async fn ingest_transactions(
         &self,
+        connection_id: ConnectionId,
         account_id: AccountId,
         incoming: Vec<IncomingTransaction>,
         covered_from: Date,
@@ -1782,6 +1783,7 @@ where
             booking_date: NaiveDate,
             amount_minor: i64,
             currency: String,
+            source_connection_id: Option<u128>,
         }
         fn key_of(remote_id: &Option<String>, index: Option<i64>) -> Option<(String, i64)> {
             match (remote_id, index) {
@@ -1793,7 +1795,7 @@ where
         let mut tx = self.begin_exclusive().await?;
         let stored: Vec<Stored> = sqlx::query(
             "SELECT id, remote_id, occurrence_index, status, booking_date, amount_minor, \
-             currency FROM transactions WHERE account_id = $1 ORDER BY id",
+             currency, source_connection_id FROM transactions WHERE account_id = $1 ORDER BY id",
         )
         .bind(Self::id(account_id.as_u128()))
         .fetch_all(&mut *tx)
@@ -1808,6 +1810,7 @@ where
                 booking_date: row.try_get("booking_date")?,
                 amount_minor: row.try_get("amount_minor")?,
                 currency: row.try_get("currency")?,
+                source_connection_id: Self::get_opt_id(row, "source_connection_id")?,
             })
         })
         .collect::<Result<_, StoreError>>()?;
@@ -1897,7 +1900,7 @@ where
             sqlx::query(
                 "UPDATE transactions SET remote_id = $1, occurrence_index = $2, status = $3, \
                  booking_date = $4, value_date = $5, amount_minor = $6, currency = $7, \
-                 label = $8 WHERE id = $9",
+                 label = $8, source_connection_id = $9 WHERE id = $10",
             )
             .bind(remote_id)
             .bind(occurrence)
@@ -1907,28 +1910,34 @@ where
             .bind(incoming_tx.amount.amount_minor())
             .bind(incoming_tx.amount.currency().as_str().to_owned())
             .bind(incoming_tx.label.clone())
+            .bind(Self::id(connection_id.as_u128()))
             .bind(Self::id(candidate.id))
             .execute(&mut *tx)
             .await?;
         }
 
-        // 3. Pending rows without an id are one replaceable set.
+        // 3. Pending rows without an id are one replaceable set — but only
+        //    the set this connection imported. A manual pending transaction
+        //    (no source connection) is never touched.
         sqlx::query(
             "DELETE FROM transactions WHERE account_id = $1 AND remote_id IS NULL \
-             AND status = $2",
+             AND status = $2 AND source_connection_id = $3",
         )
         .bind(Self::id(account_id.as_u128()))
         .bind(status_to_text(TransactionStatus::Pending).to_owned())
+        .bind(Self::id(connection_id.as_u128()))
         .execute(&mut *tx)
         .await?;
 
         // 4. An identified pending row this complete fetch no longer returns
         //    was cancelled or amended: drop it. A day outside the fetched
         //    window is never touched, so a short window cannot delete
-        //    anything it did not ask about.
+        //    anything it did not ask about, and another source's rows (or a
+        //    manual one) are left alone.
         for row in &stored {
             if row.status != TransactionStatus::Pending
                 || row.remote_id.is_none()
+                || row.source_connection_id != Some(connection_id.as_u128())
                 || paired_rows.contains(&row.id)
                 || row.booking_date > complete_through
                 || row.booking_date < covered_from
@@ -1958,8 +1967,9 @@ where
             sqlx::query(
                 "INSERT INTO transactions \
                  (id, account_id, booking_date, value_date, amount_minor, currency, label, \
-                  status, remote_id, occurrence_index, category_id, category_source, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11, $12)",
+                  status, remote_id, occurrence_index, source_connection_id, category_id, \
+                  category_source, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, $12, $13)",
             )
             .bind(Self::id(new_id()))
             .bind(Self::id(account_id.as_u128()))
@@ -1971,6 +1981,7 @@ where
             .bind(status_to_text(incoming_tx.status).to_owned())
             .bind(incoming_tx.remote_id.clone())
             .bind(incoming_tx.occurrence_index.map(i64::from))
+            .bind(Self::id(connection_id.as_u128()))
             .bind(category_source_to_text(CategorySource::None).to_owned())
             .bind(Self::ts(now))
             .execute(&mut *tx)
