@@ -1,11 +1,12 @@
 # Writing a bank connector
 
 Thank you for helping Solde talk to more banks! This guide gets you from zero
-to a tested connector. The short version: copy `fake-bank`, keep every network
-call inside the SDK, test against anonymized fixtures, and never trigger a
-2FA code during an unattended sync.
+to a tested connector. The short version: copy `fake-bank` (or generate the
+skeleton from `templates/connector`), keep every network call inside the SDK,
+test against anonymized fixtures, and never trigger a 2FA code during an
+unattended sync.
 
-## 1. Start from Fake Bank
+## 1. Start from Fake Bank (or the template)
 
 `crates/connectors/fake-bank` is the reference connector. It is small, fully
 commented, and its tests use the shared testkit.
@@ -22,6 +23,21 @@ commented, and its tests use the shared testkit.
    protocol first in `docs/connectors/<bank>/protocol.md`.
 4. Keep `stability: Stability::Experimental`: every new direct connector
    starts there, because banks change their private APIs without notice.
+
+If you prefer a smaller starting point, generate the skeleton instead of
+copying Fake Bank:
+
+```sh
+cargo generate --path templates/connector --name <bank> --destination crates/connectors
+```
+
+It writes `crates/connectors/<bank>` with the package `solde-connector-<bank>`,
+the connector id `<bank>`, and the 2FA rule already in `login`. It holds no
+tests and no fixtures: once it compiles, copy the checks from
+`crates/connectors/fake-bank/tests/connector.rs` (section 7). `templates/` is
+excluded from the workspace, so the template does not compile in place; the
+steps above (workspace `members`, `ALLOWED_EDGES`) still apply before your
+first `cargo check`. See `templates/connector/README.md`.
 
 ## 2. Dependencies and guardrails
 
@@ -149,9 +165,10 @@ with `Challenge::Redirect { label, url }`, and check the answer with
 `ctx.verify_callback(&callback_url)`: it verifies the callback URL and the
 `state` (constant-time) and returns the query parameters (e.g. `code`), or
 `ConnectorError::CallbackRejected`. `redirect_target()` is always `None` in
-Unattended mode. The app-side callback route that produces the answer
-arrives with the sync engine (M3); `crates/connectors/connector-sdk/tests/redirect.rs`
-shows the whole round trip.
+Unattended mode. The app side is not wired yet: there is no callback route, and
+the sync engine still refuses every `Redirect` challenge. You can implement and
+unit-test this round trip (`crates/connectors/connector-sdk/tests/redirect.rs`
+shows the whole thing), but you cannot run it end to end today.
 
 In Unattended mode, reuse `prev` only. If strong authentication would be
 needed, return `ConnectorError::ScaRequired` **before sending anything that
@@ -319,3 +336,25 @@ Solde is AGPL-3.0-or-later. Do not copy code from projects with an
 incompatible licence (for example Apache 2.0 + Commons Clause). Reading them
 to understand a bank is fine; write your own code from the documented
 protocol.
+
+## 10. Before you open the PR
+
+A checklist to go through before asking for review:
+
+- [ ] The crate is declared in the workspace `Cargo.toml` and in
+      `ALLOWED_EDGES`, and the package is `solde-connector-<bank>`
+      (`publish = false`, SPDX headers, `[lints] workspace = true`).
+- [ ] `docs/connectors/<bank>/protocol.md` lists the endpoints, the amount and
+      date formats, the pagination and **every** OTP trigger.
+- [ ] `manifest()` keeps `stability: Stability::Experimental` and only declares
+      the capabilities you implement.
+- [ ] The tests of section 7 are copied and pass offline.
+- [ ] `cargo fmt --all --check` and
+      `cargo clippy --workspace --all-targets -- -D warnings` pass.
+- [ ] `cargo nextest run --workspace`, `cargo xtask check-deps`,
+      `cargo xtask clippy-connectors` and `cargo xtask fixtures-scrub-check`
+      pass.
+- [ ] No real credentials, names, IBANs, account numbers, labels or
+      screenshots: code, fixtures, logs and the PR text are clean.
+- [ ] The connector was tried against your own account (section 8), and the PR
+      only says whether it worked, without any data.

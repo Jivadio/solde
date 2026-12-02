@@ -180,6 +180,8 @@ Use the address the server actually sees for your proxy. With Docker's port publ
 
 Your proxy should also pass the `Host` header through and must not cache `/api` responses (Solde marks them `no-store`).
 
+Ready-to-use nginx, Caddy and Traefik configurations are in [reverse-proxy.md](reverse-proxy.md).
+
 ## Upgrading
 
 1. Back up the data (see above). Your key does not change during an upgrade.

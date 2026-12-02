@@ -1,0 +1,29 @@
+# cargo-generate template for a bank connector. Render it with:
+#
+#     cargo generate --path templates/connector --name <bank> --destination crates/connectors
+#
+# This file is NOT a workspace member (`templates/` is excluded in the root
+# `Cargo.toml`). It carries cargo-generate placeholders and `*.workspace = true`
+# values, so it only makes sense once rendered into `crates/connectors/<bank>`.
+# See `README.md` in this directory and `docs/connectors/writing-a-connector.md`.
+[package]
+name = "solde-connector-{{project-name}}"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# Connector crates may depend directly only on the SDK and on crates listed in
+# crates/connectors/allowed-deps.toml (checked by `cargo xtask check-deps`).
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+solde-connector-sdk = { path = "../connector-sdk" }
+
+[dev-dependencies]
+solde-connector-sdk = { path = "../connector-sdk", features = ["testkit"] }
+
+[lints]
+workspace = true
