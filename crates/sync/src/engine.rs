@@ -431,9 +431,10 @@ impl SyncEngine {
         for remote in accounts {
             let (account_id, created) = match self.account_for(&connection, &remote).await? {
                 Discovered::Quarantined => {
+                    // The remote id is the bank's own account identifier,
+                    // which can be an account number: never log it.
                     tracing::debug!(
                         connection = %connection.id,
-                        remote = %remote.remote_id.as_str(),
                         "account quarantined until its owner decides; nothing written"
                     );
                     continue;
@@ -441,7 +442,6 @@ impl SyncEngine {
                 Discovered::Skipped(reason) => {
                     tracing::warn!(
                         connection = %connection.id,
-                        remote = %remote.remote_id.as_str(),
                         reason,
                         "account skipped: its IBAN matches several household accounts"
                     );

@@ -177,8 +177,10 @@ A fetched account is matched to the household ledger in this order:
 
 1. its source, keyed on `(connection_id, remote_account_id)`: an `Active`
    source feeds the account, a `pending_claim` one writes nothing;
-2. a **refused** claim for the same normalized IBAN and member: the IBAN is
-   ignored for good, so a refusal does not come back on every sync;
+2. a **refused** claim for the same normalized IBAN and member: while a
+   private account with that IBAN remains, the claim stays refused and the
+   IBAN is not requested again. If that account is deleted, nothing is left
+   to protect and the next sync creates the claimant's own account;
 3. exactly one account with that IBAN the connection owner can already see:
    this connection is linked as an `Active`, non-authoritative source, and
    the account's existing source keeps authority (a manual account with no
@@ -213,8 +215,9 @@ pending for the new target. The claimant's view (`services::PendingClaim`)
 never carries the other member's account id, name, balance or transactions,
 and masks the IBAN.
 
-The engine writes only while the connection owner still has access to the
-account: after a revocation, a surviving source is skipped. Setting the
+The engine checks access against a snapshot taken when the job starts: after
+a revocation, a surviving source is skipped, and a revocation that commits
+while a job is already running takes effect on the next sync. Setting the
 opening balance edits the account, so it happens only when the owner's
 permission allows it; a shared read-only account still receives its
 transactions.

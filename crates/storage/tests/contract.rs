@@ -1703,7 +1703,7 @@ async fn account_claims(store: Arc<dyn Store>) {
         .await;
     assert!(
         matches!(blank, Err(StoreError::InvalidIngestion(_))),
-        "{blank:?}"
+        "a blank IBAN is refused"
     );
     let foreign = store
         .create_account_claim(NewAccountClaim {
@@ -1715,7 +1715,7 @@ async fn account_claims(store: Arc<dyn Store>) {
         .await;
     assert!(
         matches!(foreign, Err(StoreError::MissingReference)),
-        "{foreign:?}"
+        "a target outside the household is refused"
     );
     let unknown_member = store
         .create_account_claim(NewAccountClaim {
@@ -1727,7 +1727,7 @@ async fn account_claims(store: Arc<dyn Store>) {
         .await;
     assert!(
         matches!(unknown_member, Err(StoreError::MissingReference)),
-        "{unknown_member:?}"
+        "an unknown member is refused"
     );
 
     // Lookups ignore spaces and case.
