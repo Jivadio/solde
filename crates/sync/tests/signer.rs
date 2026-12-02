@@ -10,7 +10,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use solde_connector_sdk::{
     BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
     CredentialKind, JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
@@ -63,6 +63,9 @@ struct Seen {
 struct SigningBank {
     signer: Option<Arc<dyn RequestSigner>>,
     seen: Arc<Seen>,
+    /// What the bank announces as its expiry; the test can change it between
+    /// two runs.
+    expires: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
 }
 
 #[async_trait]
@@ -97,7 +100,12 @@ impl BankConnector for SigningBank {
             return Err(ConnectorError::broken("a JWT has three parts"));
         }
         self.seen.signed.store(true, Ordering::SeqCst);
-        Ok(LoginOutcome::new(SessionBlob::new(b"session".to_vec())))
+        let outcome = LoginOutcome::new(SessionBlob::new(b"session".to_vec()));
+        let expires = *self.expires.lock().expect("expiry");
+        Ok(match expires {
+            Some(expires) => outcome.with_valid_until(expires),
+            None => outcome,
+        })
     }
 
     async fn accounts(&self, _s: &SessionBlob) -> Result<Vec<RemoteAccount>, ConnectorError> {
@@ -116,6 +124,7 @@ impl BankConnector for SigningBank {
 
 struct SigningConnectors {
     seen: Arc<Seen>,
+    expires: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
 }
 
 impl ConnectorSource for SigningConnectors {
@@ -131,6 +140,7 @@ impl ConnectorSource for SigningConnectors {
             connector: Box::new(SigningBank {
                 signer,
                 seen: Arc::clone(&self.seen),
+                expires: Arc::clone(&self.expires),
             }),
             clock: Clock::system(Tz::UTC),
         })
@@ -151,13 +161,40 @@ fn vault() -> Vault {
     Vault::new(&MasterKey::from_base64(&fake_key()).expect("valid key"), 1)
 }
 
+/// A throwaway SQLite database file, removed on drop. A file (not `:memory:`)
+/// because the tests drive the engine from a second task, and a pool may
+/// recycle its single in-memory connection under load.
+struct TempDb(std::path::PathBuf);
+
+impl TempDb {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("solde-signer-{}.db", uuid::Uuid::now_v7())))
+    }
+
+    fn url(&self) -> String {
+        format!(
+            "sqlite://{}",
+            self.0.display().to_string().replace('\\', "/")
+        )
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("db-wal"));
+        let _ = std::fs::remove_file(self.0.with_extension("db-shm"));
+    }
+}
+
 /// A household with one member and one signing connection, whose credentials
 /// are `credentials` (a JSON object of strings), sealed the way the engine
 /// seals them.
-async fn setup(credentials: serde_json::Value) -> (Arc<dyn Store>, Requester, ConnectionId) {
-    let store: Arc<dyn Store> = solde_services::connect("sqlite::memory:")
-        .await
-        .expect("in-memory store");
+async fn setup(
+    credentials: serde_json::Value,
+) -> (Arc<dyn Store>, Requester, ConnectionId, TempDb) {
+    let db = TempDb::new();
+    let store: Arc<dyn Store> = solde_services::connect(&db.url()).await.expect("store");
     let (household, alice) = solde_services::bootstrap(
         &*store,
         "Fake home",
@@ -196,15 +233,23 @@ async fn setup(credentials: serde_json::Value) -> (Arc<dyn Store>, Requester, Co
         user: alice.id,
         household: household.id,
     };
-    (store, requester, connection.id)
+    (store, requester, connection.id, db)
 }
 
 fn engine(store: Arc<dyn Store>, seen: Arc<Seen>) -> Arc<SyncEngine> {
+    engine_announcing(store, seen, Arc::new(Mutex::new(None)))
+}
+
+fn engine_announcing(
+    store: Arc<dyn Store>,
+    seen: Arc<Seen>,
+    expires: Arc<Mutex<Option<chrono::DateTime<Utc>>>>,
+) -> Arc<SyncEngine> {
     Arc::new(SyncEngine::new(
         store,
         &MasterKey::from_base64(&fake_key()).expect("valid key"),
         1,
-        Arc::new(SigningConnectors { seen }),
+        Arc::new(SigningConnectors { seen, expires }),
         SyncConfig::with_worker("test-worker"),
     ))
 }
@@ -224,7 +269,7 @@ async fn schedule(store: &dyn Store, connection: ConnectionId) {
 
 #[tokio::test]
 async fn an_unattended_sync_gets_the_signing_key() {
-    let (store, _requester, connection) = setup(serde_json::json!({
+    let (store, _requester, connection, _db) = setup(serde_json::json!({
         "application_id": "app-1",
         "password": "not-a-real-password",
         "private_key": KEY,
@@ -256,7 +301,7 @@ async fn an_unattended_sync_gets_the_signing_key() {
 
 #[tokio::test]
 async fn an_interactive_login_never_receives_the_signing_key() {
-    let (store, requester, connection) = setup(serde_json::json!({
+    let (store, requester, connection, _db) = setup(serde_json::json!({
         "application_id": "app-1",
         "password": "not-a-real-password",
         "private_key": KEY,
@@ -285,6 +330,98 @@ async fn an_interactive_login_never_receives_the_signing_key() {
 }
 
 #[tokio::test]
+async fn an_expired_announced_session_is_still_recorded() {
+    let (store, _requester, connection, _db) = setup(serde_json::json!({
+        "application_id": "app-1",
+        "password": "not-a-real-password",
+        "private_key": KEY,
+    }))
+    .await;
+    let seen = Arc::new(Seen::default());
+    // Long past: the run must stop, but the date is still what the renewal
+    // notices and the "re-authorise" state need.
+    let expired = Utc
+        .timestamp_opt(1_600_000_000, 0)
+        .single()
+        .expect("valid instant");
+    let engine = engine_announcing(
+        Arc::clone(&store),
+        Arc::clone(&seen),
+        Arc::new(Mutex::new(Some(expired))),
+    );
+    schedule(&*store, connection).await;
+
+    let status = engine
+        .poll_once(Utc::now())
+        .await
+        .expect("poll")
+        .expect("ran");
+    assert_eq!(status, SyncJobStatus::NeedsUserAction);
+    assert_eq!(
+        store
+            .connection_consent_expiry(connection)
+            .await
+            .expect("expiry"),
+        Some(expired),
+        "the announced date survives the refusal"
+    );
+}
+
+#[tokio::test]
+async fn a_revalidation_without_an_announcement_keeps_the_known_expiry() {
+    let (store, _requester, connection, _db) = setup(serde_json::json!({
+        "application_id": "app-1",
+        "password": "not-a-real-password",
+        "private_key": KEY,
+    }))
+    .await;
+    let seen = Arc::new(Seen::default());
+    // In the future, so the run proceeds and the session is saved.
+    let announced = Utc
+        .timestamp_opt(2_000_000_000, 0)
+        .single()
+        .expect("valid instant");
+    let expiry = Arc::new(Mutex::new(Some(announced)));
+    let engine = engine_announcing(Arc::clone(&store), Arc::clone(&seen), Arc::clone(&expiry));
+    schedule(&*store, connection).await;
+    assert_eq!(
+        engine
+            .poll_once(Utc::now())
+            .await
+            .expect("poll")
+            .expect("ran"),
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(
+        store
+            .connection_consent_expiry(connection)
+            .await
+            .expect("expiry"),
+        Some(announced)
+    );
+
+    // The next revalidation announces nothing: the date we know stays.
+    *expiry.lock().expect("expiry") = None;
+    schedule(&*store, connection).await;
+    assert_eq!(
+        engine
+            .poll_once(Utc::now())
+            .await
+            .expect("poll")
+            .expect("ran"),
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(
+        store
+            .connection_consent_expiry(connection)
+            .await
+            .expect("expiry"),
+        Some(announced),
+        "a connector that announces nothing must not erase a known expiry"
+    );
+}
+
+#[tokio::test]
 async fn a_signing_key_that_cannot_be_opened_fails_the_job() {
     // A key that is not a PKCS#8 PEM, then no key at all.
     for credentials in [
@@ -298,7 +435,7 @@ async fn a_signing_key_that_cannot_be_opened_fails_the_job() {
             "password": "not-a-real-password",
         }),
     ] {
-        let (store, _requester, connection) = setup(credentials).await;
+        let (store, _requester, connection, _db) = setup(credentials).await;
         let seen = Arc::new(Seen::default());
         let engine = engine(Arc::clone(&store), Arc::clone(&seen));
         schedule(&*store, connection).await;
@@ -318,4 +455,57 @@ async fn a_signing_key_that_cannot_be_opened_fails_the_job() {
             "a broken key asks for no 2FA either"
         );
     }
+}
+
+#[tokio::test]
+async fn a_failed_expiry_write_does_not_undo_the_saved_session() {
+    let (store, _requester, connection, db) = setup(serde_json::json!({
+        "application_id": "app-1",
+        "password": "not-a-real-password",
+        "private_key": KEY,
+    }))
+    .await;
+
+    // Break only the expiry column, behind the store's back: recording the
+    // date now fails, and the session must still be saved. `sqlx` is a
+    // dev-dependency for exactly this: reaching the schema to force a real
+    // database error, rather than mocking the whole `Store` trait.
+    let pool = sqlx::SqlitePool::connect(&db.url()).await.expect("pool");
+    sqlx::query("ALTER TABLE bank_connections DROP COLUMN consent_valid_until")
+        .execute(&pool)
+        .await
+        .expect("drop the column");
+    pool.close().await;
+
+    let seen = Arc::new(Seen::default());
+    let announced = Utc
+        .timestamp_opt(2_000_000_000, 0)
+        .single()
+        .expect("valid instant");
+    let engine = engine_announcing(
+        Arc::clone(&store),
+        Arc::clone(&seen),
+        Arc::new(Mutex::new(Some(announced))),
+    );
+    schedule(&*store, connection).await;
+
+    assert_eq!(
+        engine
+            .poll_once(Utc::now())
+            .await
+            .expect("poll")
+            .expect("ran"),
+        SyncJobStatus::Succeeded,
+        "a best-effort write must never fail the job"
+    );
+    let secrets = store
+        .connection_secrets(connection)
+        .await
+        .expect("secrets")
+        .expect("exists");
+    assert!(
+        secrets.sealed_session.is_some(),
+        "the session of a completed login was saved"
+    );
+    assert!(seen.signed.load(Ordering::SeqCst));
 }

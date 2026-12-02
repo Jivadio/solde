@@ -368,6 +368,27 @@ pub trait Store: Send + Sync {
     /// is broken).
     async fn dismiss_source_proposal(&self, id: ConnectionId) -> Result<bool, StoreError>;
 
+    /// Records when the bank announced the connection's consent (or saved
+    /// session) stops working; `None` clears it. Returns whether the
+    /// connection exists.
+    ///
+    /// Not a secret: a date only. It lets the renewal notices (D-14, D-3, D0)
+    /// read the expiry without opening the sealed session. The engine only
+    /// writes a date a connector actually announced, so a connector that
+    /// stops announcing one leaves the last known date alone.
+    async fn set_connection_consent_expiry(
+        &self,
+        id: ConnectionId,
+        valid_until: Option<Timestamp>,
+    ) -> Result<bool, StoreError>;
+
+    /// The announced consent expiry, or `None` when the connection is unknown
+    /// or never announced one.
+    async fn connection_consent_expiry(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<Timestamp>, StoreError>;
+
     // --- Account sources ---------------------------------------------
 
     /// Records (or updates) the source feeding one account from one

@@ -211,10 +211,21 @@ that only signs bytes, handed over in `ConnectorEnv`. It never becomes a
 Signing starts no 2FA; the request-marking rules above are unchanged.
 
 `LoginOutcome::valid_until`, when a connector sets it, is the instant the bank
-announced its session will stop working. The engine refuses an already expired
-session before any data call (`SessionExpired`, so `needs_user_action`), and
-the next step, storing it for consent-renewal notices, will use the same
-field.
+announced its session (or consent) will stop working. The engine:
+
+- records it in `bank_connections.consent_valid_until` (schema v5), even when
+  it is already past: the renewal notices (D-14, D-3, D0) and the
+  "re-authorise" state will read that date without opening the sealed session;
+- writes it **best-effort**, once the session is saved: the column only feeds
+  notices, so a store hiccup must never undo a consent the owner just gave (a
+  redirect state cannot be replayed). The next successful login re-announces
+  it;
+- leaves the last known date alone when a connector announces nothing, so a
+  session revalidation cannot erase a consent that is still valid. The known
+  date can then go stale (past) until the next announced expiry; the notices
+  must read a past date on a healthy session as "unknown", not as "expired";
+- fails an already expired instant with `SessionExpired` (`needs_user_action`)
+  before any data call, after noting the date.
 
 A connection is created through `ConnectionDirectory::create_connection`,
 which checks the credential like below, inserts the row, seals the credential

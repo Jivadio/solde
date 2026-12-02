@@ -251,6 +251,22 @@ async fn unattended_syncs_wait_for_the_owner_then_an_interactive_one_runs() {
     assert_eq!(otp_answers, 1, "one OTP, exactly");
     assert_eq!(status, SyncJobStatus::Succeeded);
 
+    // The expiry the bank announced is stored for the renewal notices
+    // (the fake bank's day is 2026-04-15, good until its end).
+    let announced = NaiveDate::from_ymd_opt(2026, 4, 15)
+        .expect("valid date")
+        .and_hms_opt(23, 59, 59)
+        .expect("valid time")
+        .and_utc();
+    assert_eq!(
+        store
+            .connection_consent_expiry(connection)
+            .await
+            .expect("expiry"),
+        Some(announced),
+        "the announced consent expiry is stored in the clear"
+    );
+
     // The triggered job was the interactive one.
     let job = engine
         .get_job(requester, &resumed.job_id)

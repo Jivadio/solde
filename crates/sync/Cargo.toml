@@ -40,6 +40,8 @@ solde-connector-sdk = { path = "../connectors/connector-sdk", features = ["testk
 # A fake master key, built at run time so no key-shaped literal sits in the source.
 base64.workspace = true
 serde_json.workspace = true
+# One test breaks a column behind the store's back, to prove a best-effort write.
+sqlx.workspace = true
 
 [lints]
 workspace = true

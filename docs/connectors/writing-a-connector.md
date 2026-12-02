@@ -89,9 +89,11 @@ The app builds one instance per bank connection, with that connection's own
   session will stop working. The credentials are in the `LoginContext` (see
   section 4): `ctx.credentials_required()?` in Interactive mode; there are
   none when unattended. When you reuse `prev`, state its expiry again: the app
-  never decodes your session. In replay, `Clock::now()` is midnight UTC of the
-  fixture day, so an expiry earlier that day looks already past: when the bank
-  only announces a date, use the end of that day (as `fake-bank` does).
+  never decodes your session. State it at every login, even when nothing
+  changed: the engine cannot read it back from your session. In replay,
+  `Clock::now()` is midnight UTC of the fixture day, so an expiry earlier that
+  day looks already past: when the bank only announces a date, use the end of
+  that day (as `fake-bank` does).
 - `accounts`, `transactions(since)`, and `positions` if the bank has them
   (the default returns `Unsupported`).
 

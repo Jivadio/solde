@@ -1561,6 +1561,86 @@ async fn connections_and_sources(store: Arc<dyn Store>) {
             .expect("unknown")
     );
 
+    // The consent expiry the bank announces: stored in the clear (a date,
+    // not a secret), replaced on each login, cleared when nothing is
+    // announced any more.
+    assert_eq!(
+        store
+            .connection_consent_expiry(created.id)
+            .await
+            .expect("expiry"),
+        None,
+        "nothing announced at creation"
+    );
+    // Microsecond precision is what both backends keep: nanoseconds are
+    // truncated on write.
+    let expires = Utc
+        .timestamp_opt(1_800_000_000 + 3_600, 999_999_999)
+        .single()
+        .expect("valid instant");
+    let stored = Utc
+        .timestamp_opt(1_800_000_000 + 3_600, 999_999_000)
+        .single()
+        .expect("valid instant");
+    assert!(
+        store
+            .set_connection_consent_expiry(created.id, Some(expires))
+            .await
+            .expect("set expiry")
+    );
+    assert_eq!(
+        store
+            .connection_consent_expiry(created.id)
+            .await
+            .expect("expiry"),
+        Some(stored),
+        "a date, stored to the microsecond on both backends"
+    );
+    // A later login replaces it.
+    let renewed = Utc
+        .timestamp_opt(1_800_000_000 + 7_200, 0)
+        .single()
+        .expect("valid instant");
+    assert!(
+        store
+            .set_connection_consent_expiry(created.id, Some(renewed))
+            .await
+            .expect("renew expiry")
+    );
+    assert_eq!(
+        store
+            .connection_consent_expiry(created.id)
+            .await
+            .expect("expiry"),
+        Some(renewed)
+    );
+    assert!(
+        store
+            .set_connection_consent_expiry(created.id, None)
+            .await
+            .expect("clear expiry")
+    );
+    assert_eq!(
+        store
+            .connection_consent_expiry(created.id)
+            .await
+            .expect("expiry"),
+        None
+    );
+    assert!(
+        !store
+            .set_connection_consent_expiry(ConnectionId::from_u128(998), None)
+            .await
+            .expect("unknown")
+    );
+    assert_eq!(
+        store
+            .connection_consent_expiry(ConnectionId::from_u128(998))
+            .await
+            .expect("unknown"),
+        None
+    );
+
     // Account sources: keyed by the bank's account id within the
     // connection, so a second sync updates one row.
     let account = store

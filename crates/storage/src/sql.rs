@@ -1545,6 +1545,20 @@ where
         Ok(DB::rows_affected(&result) > 0)
     }
 
+    async fn set_connection_consent_expiry(
+        &self,
+        id: ConnectionId,
+        valid_until: Option<Timestamp>,
+    ) -> Result<bool, StoreError> {
+        let result =
+            sqlx::query("UPDATE bank_connections SET consent_valid_until = $1 WHERE id = $2")
+                .bind(valid_until.map(Self::ts))
+                .bind(Self::id(id.as_u128()))
+                .execute(&self.writer)
+                .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
     async fn connection_source_state(
         &self,
         id: ConnectionId,
@@ -1604,6 +1618,20 @@ where
         .execute(&self.writer)
         .await?;
         Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn connection_consent_expiry(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<Timestamp>, StoreError> {
+        let row = sqlx::query("SELECT consent_valid_until FROM bank_connections WHERE id = $1")
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&self.reader)
+            .await?;
+        match row {
+            Some(row) => Self::get_opt_ts(&row, "consent_valid_until"),
+            None => Ok(None),
+        }
     }
 
     // --- Account sources ---------------------------------------------
