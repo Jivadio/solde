@@ -1,0 +1,1111 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! The sync engine: claims jobs, runs them through their connector and
+//! ingests what it fetches, idempotently.
+//!
+//! # Guarantees
+//!
+//! - One active job per connection, enforced by the store (a partial unique
+//!   index), whatever the backend.
+//! - A worker holds a lease renewed by a background task, so a long 2FA wait
+//!   never loses it. Every write back carries a fencing token: a worker whose
+//!   lease expired can neither renew nor finish the job.
+//! - Only a job its owner started interactively may answer a challenge.
+//!   Scheduled and MCP-triggered jobs run unattended; a connector that needs
+//!   strong authentication returns [`ConnectorError::ScaRequired`] before
+//!   sending anything, and the job waits for its owner
+//!   ([`SyncJobStatus::NeedsUserAction`]).
+//! - `Network` and `RateLimited` failures are retried with a bounded
+//!   backoff; permanent failures end the job.
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use chrono::Utc;
+use solde_connector_sdk::http::{HttpClient, HttpConfig};
+use solde_connector_sdk::{
+    BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialSet,
+    LoginContext, SessionBlob, Tz,
+};
+use solde_core_domain::{Connection, ConnectionId, SourceState, SyncJobStatus, SyncTriggerKind};
+use solde_secrets::{MasterKey, Sealed, Vault};
+use solde_services::{
+    AccountChanges, ConnectionSecrets, NewAccount, NewAccountSource, NewSyncJob, Store, StoreError,
+    SyncJob, SyncJobLease, SyncJobOutcome, Timestamp,
+};
+use solde_sync_facade::{
+    ChallengeIntake, ChallengeView, CredentialInput, CredentialIntake, FacadeError,
+    InteractiveSync, Requester, SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
+};
+use zeroize::Zeroizing;
+
+use crate::broker::{self, ChallengeRegistry};
+use crate::credentials;
+use crate::mapping;
+
+/// The vault row schema version, part of every seal's AAD.
+const VAULT_SCHEMA: u32 = 1;
+/// AAD domain for credentials (`cred_id, conn_id, schema`).
+const CREDENTIALS_DOMAIN: &[u8] = b"credentials";
+/// AAD domain for the saved bank session.
+const SESSION_DOMAIN: &[u8] = b"session";
+/// The longest a `RateLimited` delay is honoured before a retry.
+const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How the engine runs, and how patient it is.
+#[derive(Debug, Clone)]
+pub struct SyncConfig {
+    /// Opaque worker id, recorded on the job's lease.
+    pub worker_id: String,
+    /// How long one claim lasts; renewed by the heartbeat.
+    pub lease: Duration,
+    /// How often the heartbeat renews it, whatever the job is doing.
+    pub heartbeat: Duration,
+    /// Delays before each retry of a transient failure (so at most
+    /// `retry_delays.len()` retries).
+    pub retry_delays: Vec<Duration>,
+    /// How many days of history a sync asks for on a first sync. Later syncs
+    /// ask for the same window, which is safe: ingestion only removes rows
+    /// inside the window it actually fetched.
+    pub backfill_days: i64,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            worker_id: format!("solde-{}", uuid::Uuid::now_v7()),
+            lease: Duration::from_secs(30),
+            heartbeat: Duration::from_secs(10),
+            retry_delays: vec![
+                Duration::from_secs(1),
+                Duration::from_secs(4),
+                Duration::from_secs(16),
+            ],
+            backfill_days: 14,
+        }
+    }
+}
+
+impl SyncConfig {
+    /// The default configuration with a given worker id.
+    pub fn with_worker(worker: impl Into<String>) -> Self {
+        Self {
+            worker_id: worker.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A connector ready to talk to one bank, with the clock it must use.
+pub struct BuiltConnector {
+    pub connector: Box<dyn BankConnector>,
+    pub clock: Clock,
+}
+
+/// Builds one connector instance per connection.
+pub trait ConnectorSource: Send + Sync {
+    /// The connector for `connector_id`, or [`ConnectorError::Unsupported`]
+    /// when it is not registered.
+    fn build(&self, connector_id: &str) -> Result<BuiltConnector, ConnectorError>;
+
+    /// The manifest of `connector_id`, when it is registered. Used to check
+    /// submitted credentials before they are sealed, without building a
+    /// connector or touching the network.
+    fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest>;
+}
+
+/// The live connectors of [`solde_connector_registry`].
+pub struct RegistryConnectors {
+    zone: Tz,
+}
+
+impl RegistryConnectors {
+    /// Live connectors, reading the bank's date in UTC.
+    pub fn new() -> Self {
+        Self { zone: Tz::UTC }
+    }
+
+    /// Live connectors, reading the bank's date in `zone`.
+    pub fn with_timezone(zone: Tz) -> Self {
+        Self { zone }
+    }
+}
+
+impl Default for RegistryConnectors {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConnectorSource for RegistryConnectors {
+    fn build(&self, connector_id: &str) -> Result<BuiltConnector, ConnectorError> {
+        let entry =
+            solde_connector_registry::by_id(connector_id).ok_or(ConnectorError::Unsupported)?;
+        let clock = Clock::system(self.zone);
+        let http = HttpClient::new(HttpConfig::live())?;
+        let connector = (entry.build)(ConnectorEnv::new(http, clock))?;
+        Ok(BuiltConnector { connector, clock })
+    }
+
+    fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest> {
+        solde_connector_registry::by_id(connector_id).map(|entry| entry.manifest)
+    }
+}
+
+/// What went wrong running a job.
+#[derive(Debug)]
+pub enum SyncError {
+    /// The store failed; safe to retry later.
+    Store(StoreError),
+    /// The connector failed: classified by the retry policy.
+    Connector(ConnectorError),
+    /// A sealed blob does not open: wrong key, or tampered data.
+    Vault,
+    /// The bank gave something the ledger cannot store.
+    Invalid(&'static str),
+    /// The connection or its job disappeared while the job ran.
+    Gone,
+    /// Another worker took the job over: this run was cancelled.
+    LeaseLost,
+}
+
+impl fmt::Display for SyncError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Store(_) => f.write_str("the store failed"),
+            Self::Connector(err) => err.fmt(f),
+            Self::Vault => f.write_str("a sealed blob could not be opened"),
+            Self::Invalid(what) => write!(f, "the bank data does not map: {what}"),
+            Self::Gone => f.write_str("the connection or job is gone"),
+            Self::LeaseLost => f.write_str("another worker took the job over"),
+        }
+    }
+}
+
+impl std::error::Error for SyncError {}
+
+impl From<StoreError> for SyncError {
+    fn from(err: StoreError) -> Self {
+        Self::Store(err)
+    }
+}
+
+fn chrono_duration(duration: Duration) -> chrono::Duration {
+    chrono::Duration::from_std(duration).unwrap_or_else(|_| chrono::Duration::minutes(1))
+}
+
+fn facade_status(status: SyncJobStatus) -> FacadeStatus {
+    match status {
+        SyncJobStatus::Queued => FacadeStatus::Queued,
+        SyncJobStatus::Running => FacadeStatus::Running,
+        SyncJobStatus::NeedsUserAction => FacadeStatus::NeedsUserAction,
+        SyncJobStatus::Succeeded => FacadeStatus::Succeeded,
+        SyncJobStatus::Failed => FacadeStatus::Failed,
+    }
+}
+
+fn view(job: &SyncJob) -> SyncJobView {
+    SyncJobView {
+        job_id: job.id.to_string(),
+        connection: job.connection_id,
+        status: facade_status(job.status),
+    }
+}
+
+/// The sync engine of one process.
+pub struct SyncEngine {
+    store: Arc<dyn Store>,
+    vault: Vault,
+    connectors: Arc<dyn ConnectorSource>,
+    challenges: Arc<ChallengeRegistry>,
+    config: SyncConfig,
+}
+
+impl SyncEngine {
+    /// Builds an engine holding the vault for this instance's master key.
+    pub fn new(
+        store: Arc<dyn Store>,
+        master_key: &MasterKey,
+        key_id: u32,
+        connectors: Arc<dyn ConnectorSource>,
+        config: SyncConfig,
+    ) -> Self {
+        Self {
+            store,
+            vault: Vault::new(master_key, key_id),
+            connectors,
+            challenges: Arc::new(ChallengeRegistry::new()),
+            config,
+        }
+    }
+
+    /// The challenges waiting across connections.
+    pub fn challenges(&self) -> Arc<ChallengeRegistry> {
+        Arc::clone(&self.challenges)
+    }
+
+    pub fn config(&self) -> &SyncConfig {
+        &self.config
+    }
+
+    // --- The run loop -------------------------------------------------
+
+    /// One scheduler tick: turns due schedules into jobs, then claims and
+    /// runs at most one due job. Returns the status the job ended with.
+    pub async fn poll_once(&self, now: Timestamp) -> Result<Option<SyncJobStatus>, SyncError> {
+        self.materialize_schedules(now).await?;
+        let lease_until = now + chrono_duration(self.config.lease);
+        let Some(lease) = self
+            .store
+            .claim_due_sync_job(&self.config.worker_id, now, lease_until)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(self.run_lease(lease).await?))
+    }
+
+    /// Records a job for every due schedule, then moves it to its next run.
+    async fn materialize_schedules(&self, now: Timestamp) -> Result<(), SyncError> {
+        while let Some(schedule) = self.store.due_sync_schedule(now).await? {
+            if let Some(connection) = self.store.get_connection(schedule.connection_id).await? {
+                self.store
+                    .ensure_sync_job(NewSyncJob {
+                        connection_id: connection.id,
+                        household_id: connection.household_id,
+                        requested_by: None,
+                        trigger: SyncTriggerKind::Scheduled,
+                    })
+                    .await?;
+            }
+            let next = now + chrono::Duration::seconds(i64::from(schedule.interval_seconds));
+            if !self
+                .store
+                .advance_sync_schedule(schedule.connection_id, next)
+                .await?
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs one claimed job, renewing its lease meanwhile.
+    async fn run_lease(&self, lease: SyncJobLease) -> Result<SyncJobStatus, SyncError> {
+        let lost = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(tokio::sync::Notify::new());
+        let heartbeat = self.spawn_heartbeat(lease.clone(), Arc::clone(&lost), Arc::clone(&stop));
+        // Cancelling the run the moment the lease is lost closes the window
+        // in which a stale worker could still write: dropping the future
+        // aborts its store transaction, and every later write is skipped.
+        let result = tokio::select! {
+            () = stop.notified() => Err(SyncError::LeaseLost),
+            result = self.sync(&lease) => result,
+        };
+        heartbeat.abort();
+        if lost.load(Ordering::SeqCst) {
+            // Another worker owns the job now: touch nothing.
+            tracing::warn!(job = %lease.job.id, "lease lost, leaving the job alone");
+            return Ok(lease.job.status);
+        }
+        let now = Utc::now();
+        let outcome = self.outcome(&result, lease.job.attempts, now);
+        if !self.store.finish_sync_job(&lease, outcome, now).await? {
+            // The fencing token moved: another worker took over.
+            return Ok(lease.job.status);
+        }
+        Ok(match outcome {
+            SyncJobOutcome::Succeeded => SyncJobStatus::Succeeded,
+            SyncJobOutcome::Failed => SyncJobStatus::Failed,
+            SyncJobOutcome::NeedsUserAction => SyncJobStatus::NeedsUserAction,
+            SyncJobOutcome::Retry { .. } => SyncJobStatus::Queued,
+        })
+    }
+
+    /// Renews the lease until it is lost or the job is over.
+    fn spawn_heartbeat(
+        &self,
+        lease: SyncJobLease,
+        lost: Arc<AtomicBool>,
+        stop: Arc<tokio::sync::Notify>,
+    ) -> tokio::task::JoinHandle<()> {
+        let store = Arc::clone(&self.store);
+        let interval = self.config.heartbeat;
+        let lease_for = chrono_duration(self.config.lease);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let until = Utc::now() + lease_for;
+                match store.renew_sync_job_lease(&lease, until).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        lost.store(true, Ordering::SeqCst);
+                        stop.notify_one();
+                        return;
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "cannot renew the job lease");
+                        lost.store(true, Ordering::SeqCst);
+                        stop.notify_one();
+                        return;
+                    }
+                }
+            }
+        })
+    }
+
+    /// The whole run of one job.
+    async fn sync(&self, lease: &SyncJobLease) -> Result<(), SyncError> {
+        let connection = self.connection(lease.job.connection_id).await?;
+        let secrets = self.secrets(connection.id).await?;
+        let built = self
+            .connectors
+            .build(&connection.connector_id)
+            .map_err(SyncError::Connector)?;
+        let manifest = built.connector.manifest();
+        let previous = self.open_session(connection.id, &secrets)?;
+
+        let interactive = self.may_interact(lease, &connection);
+        let interaction = self.challenges.for_connection(connection.id);
+        let context = if interactive {
+            let credentials = self.open_credentials(connection.id, &secrets.sealed_credentials)?;
+            LoginContext::interactive(&interaction, credentials)
+        } else {
+            LoginContext::unattended()
+        };
+
+        let session = built
+            .connector
+            .login(&context, previous)
+            .await
+            .map_err(SyncError::Connector)?;
+        // Persist the session at once: the next unattended run reuses it
+        // without any credential and without any 2FA.
+        let sealed = self.seal(connection.id, SESSION_DOMAIN, session.expose())?;
+        self.store
+            .set_connection_session(connection.id, Some(sealed))
+            .await?;
+
+        let accounts = built
+            .connector
+            .accounts(&session)
+            .await
+            .map_err(SyncError::Connector)?;
+        let complete_through = mapping::date(built.clock.last_complete_day())
+            .map_err(|_| SyncError::Invalid("date"))?;
+        let since =
+            built.clock.last_complete_day() - chrono::Duration::days(self.config.backfill_days);
+        let covered_from = mapping::date(since).map_err(|_| SyncError::Invalid("date"))?;
+
+        for remote in accounts {
+            let account_id = self.account_for(&connection, &remote).await?;
+            if manifest.capabilities.transactions {
+                let rows = built
+                    .connector
+                    .transactions(&session, &remote.remote_id, since)
+                    .await
+                    .map_err(SyncError::Connector)?;
+                let incoming = rows
+                    .into_iter()
+                    .map(mapping::transaction)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| SyncError::Invalid("transaction"))?;
+                self.store
+                    .ingest_transactions(
+                        connection.id,
+                        account_id,
+                        incoming,
+                        covered_from,
+                        complete_through,
+                        Utc::now(),
+                    )
+                    .await?;
+            }
+            // Positions are not stored yet (M4); the capability is ignored
+            // rather than pretending to keep them.
+            if let Some(balance) = remote.balance_minor {
+                self.align_opening_balance(&connection, account_id, balance)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether this job may surface a 2FA challenge: only an interactive
+    /// job the connection owner started.
+    fn may_interact(&self, lease: &SyncJobLease, connection: &Connection) -> bool {
+        may_interact(lease, connection)
+    }
+
+    /// The local account a remote one feeds, creating it (and its source) on
+    /// first sight. The account starts with no opening balance: the sync
+    /// sets it from the bank's balance once the fetch is ingested.
+    async fn account_for(
+        &self,
+        connection: &Connection,
+        remote: &solde_connector_sdk::RemoteAccount,
+    ) -> Result<solde_core_domain::AccountId, SyncError> {
+        let remote_key = remote.remote_id.as_str().to_owned();
+        if let Some(account_id) = self
+            .store
+            .connection_source_account(connection.id, &remote_key)
+            .await?
+        {
+            return Ok(account_id);
+        }
+        let currency = mapping::currency(remote.currency)
+            .map_err(|_| SyncError::Invalid("account currency"))?;
+        let account = self
+            .store
+            .create_account(
+                NewAccount {
+                    household_id: connection.household_id,
+                    kind: mapping::account_kind(remote.kind),
+                    name: remote.name.clone(),
+                    iban: remote.iban.clone(),
+                    currency,
+                    balance_minor: None,
+                },
+                connection.owner_user_id,
+            )
+            .await?;
+        self.store
+            .upsert_account_source(NewAccountSource {
+                account_id: account.id,
+                connection_id: connection.id,
+                remote_account_id: remote_key,
+                authoritative: true,
+                state: SourceState::Active,
+            })
+            .await?;
+        Ok(account.id)
+    }
+
+    /// Stores the bank's current balance as the account's opening balance.
+    ///
+    /// `accounts.balance_minor` is the *opening* balance and
+    /// `services::current_balance` adds every booked transaction to it. The
+    /// bank's balance already includes the booked rows the sync ingests, so
+    /// the opening balance is `bank balance - booked total` (in the account
+    /// currency). Recomputing it on every sync is stable: the bank balance
+    /// grows with the booked rows, so the difference does not move, while a
+    /// brand-new account gets the right starting point.
+    async fn align_opening_balance(
+        &self,
+        connection: &Connection,
+        account: solde_core_domain::AccountId,
+        bank_balance_minor: i64,
+    ) -> Result<(), SyncError> {
+        let totals = self.store.booked_totals(connection.household_id).await?;
+        let booked = totals.get(&account).copied().unwrap_or(0);
+        let opening = i128::from(bank_balance_minor) - booked;
+        let opening = i64::try_from(opening).map_err(|_| SyncError::Invalid("opening balance"))?;
+        self.store
+            .update_account(
+                connection.owner_user_id,
+                account,
+                AccountChanges {
+                    name: None,
+                    balance_minor: Some(Some(opening)),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    // --- Errors and retries -------------------------------------------
+
+    /// How a run ends, as the store records it.
+    fn outcome(
+        &self,
+        result: &Result<(), SyncError>,
+        attempts: u32,
+        now: Timestamp,
+    ) -> SyncJobOutcome {
+        outcome(&self.config, result, attempts, now)
+    }
+
+    // --- Sealing ------------------------------------------------------
+
+    fn seal(
+        &self,
+        connection: ConnectionId,
+        domain: &[u8],
+        plaintext: &[u8],
+    ) -> Result<String, SyncError> {
+        let sealed = self
+            .vault
+            .seal(
+                connection.to_string().as_bytes(),
+                domain,
+                VAULT_SCHEMA,
+                plaintext,
+            )
+            .map_err(|_| SyncError::Vault)?;
+        serde_json::to_string(&sealed).map_err(|_| SyncError::Vault)
+    }
+
+    fn open(
+        &self,
+        connection: ConnectionId,
+        domain: &[u8],
+        sealed: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, SyncError> {
+        let parsed: Sealed = serde_json::from_str(sealed).map_err(|_| SyncError::Vault)?;
+        self.vault
+            .unseal(
+                &parsed,
+                connection.to_string().as_bytes(),
+                domain,
+                VAULT_SCHEMA,
+            )
+            .map_err(|_| SyncError::Vault)
+    }
+
+    fn open_session(
+        &self,
+        connection: ConnectionId,
+        secrets: &ConnectionSecrets,
+    ) -> Result<Option<SessionBlob>, SyncError> {
+        match &secrets.sealed_session {
+            Some(sealed) => {
+                let bytes = self.open(connection, SESSION_DOMAIN, sealed)?;
+                Ok(Some(SessionBlob::new(bytes.to_vec())))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn open_credentials(
+        &self,
+        connection: ConnectionId,
+        sealed: &str,
+    ) -> Result<CredentialSet, SyncError> {
+        let bytes = self.open(connection, CREDENTIALS_DOMAIN, sealed)?;
+        let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
+        let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
+        let mut set = CredentialSet::new();
+        for (name, mut value) in fields {
+            // Move the parsed buffer into the set instead of copying it: the
+            // set wipes what it holds, and the emptied wrapper wipes nothing.
+            let owned = std::mem::take(&mut *value);
+            set = set.with(name, owned);
+        }
+        Ok(set)
+    }
+
+    // --- Ownership ----------------------------------------------------
+
+    /// The connection, if `requester` owns it in their household. Another
+    /// member learns nothing: the answer is the same as an unknown id.
+    async fn owned(
+        &self,
+        requester: Requester,
+        id: ConnectionId,
+    ) -> Result<Connection, FacadeError> {
+        let connection = self
+            .store
+            .get_connection(id)
+            .await
+            .map_err(|_| FacadeError::NotFound)?
+            .ok_or(FacadeError::NotFound)?;
+        if connection.household_id != requester.household
+            || connection.owner_user_id != requester.user
+        {
+            return Err(FacadeError::NotFound);
+        }
+        Ok(connection)
+    }
+
+    async fn connection(&self, id: ConnectionId) -> Result<Connection, SyncError> {
+        self.store.get_connection(id).await?.ok_or(SyncError::Gone)
+    }
+
+    async fn secrets(&self, id: ConnectionId) -> Result<ConnectionSecrets, SyncError> {
+        self.store
+            .connection_secrets(id)
+            .await?
+            .ok_or(SyncError::Gone)
+    }
+
+    async fn job(&self, job_id: &str) -> Result<SyncJob, FacadeError> {
+        let id = job_id
+            .parse::<solde_services::SyncJobId>()
+            .map_err(|_| FacadeError::NotFound)?;
+        self.store
+            .get_sync_job(id)
+            .await
+            .map_err(|_| FacadeError::NotFound)?
+            .ok_or(FacadeError::NotFound)
+    }
+}
+
+impl SyncTrigger for SyncEngine {
+    async fn trigger_background_sync(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+    ) -> Result<SyncJobView, FacadeError> {
+        let connection = self.owned(requester, connection).await?;
+        let job = self
+            .store
+            .ensure_sync_job(NewSyncJob {
+                connection_id: connection.id,
+                household_id: connection.household_id,
+                requested_by: Some(requester.user),
+                trigger: SyncTriggerKind::Mcp,
+            })
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        Ok(view(&job))
+    }
+
+    async fn get_job(
+        &self,
+        requester: Requester,
+        job_id: &str,
+    ) -> Result<SyncJobView, FacadeError> {
+        let job = self.job(job_id).await?;
+        self.owned(requester, job.connection_id).await?;
+        Ok(view(&job))
+    }
+}
+
+impl InteractiveSync for SyncEngine {
+    async fn request_interactive_sync(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+    ) -> Result<SyncJobView, FacadeError> {
+        let connection = self.owned(requester, connection).await?;
+        // An active job is taken over in place, never duplicated. A queued
+        // job also becomes interactive, so the owner's request is not served
+        // unattended; a running one cannot change context mid-flight.
+        if let Some(active) = self
+            .store
+            .active_sync_job(connection.id)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+        {
+            return match active.status {
+                SyncJobStatus::Queued | SyncJobStatus::NeedsUserAction => {
+                    let taken = self
+                        .store
+                        .resume_sync_job(requester.user, connection.id, Utc::now())
+                        .await
+                        .map_err(|_| FacadeError::Conflict)?;
+                    Ok(view(&taken))
+                }
+                _ => Err(FacadeError::Conflict),
+            };
+        }
+        let job = self
+            .store
+            .ensure_sync_job(NewSyncJob {
+                connection_id: connection.id,
+                household_id: connection.household_id,
+                requested_by: Some(requester.user),
+                trigger: SyncTriggerKind::UserInteractive,
+            })
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        Ok(view(&job))
+    }
+}
+
+impl CredentialIntake for SyncEngine {
+    async fn submit_credential(
+        &self,
+        requester: Requester,
+        input: CredentialInput,
+    ) -> Result<(), FacadeError> {
+        let connection = self.owned(requester, input.connection).await?;
+        // Check the blob now, so a malformed one fails here instead of as a
+        // failed job later. The manifest is the field schema.
+        let manifest = self
+            .connectors
+            .manifest(&connection.connector_id)
+            .ok_or(FacadeError::NotFound)?;
+        let fields = credentials::parse(input.credential.as_str())
+            .and_then(|fields| credentials::check(&fields, &manifest).map(|()| fields))
+            .map_err(|_| FacadeError::Conflict)?;
+        // Owned values: wipe them as soon as the blob is checked, before the
+        // original string is sealed.
+        drop(fields);
+        let sealed = self
+            .seal(
+                connection.id,
+                CREDENTIALS_DOMAIN,
+                input.credential.as_str().as_bytes(),
+            )
+            .map_err(|_| FacadeError::Conflict)?;
+        let updated = self
+            .store
+            .set_connection_credentials(connection.id, sealed)
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        if !updated {
+            return Err(FacadeError::NotFound);
+        }
+        Ok(())
+    }
+}
+
+impl ChallengeIntake for SyncEngine {
+    async fn get_challenge(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+    ) -> Result<Option<ChallengeView>, FacadeError> {
+        let connection = self.owned(requester, connection).await?;
+        let waiting = self.challenges.waiting(connection.id);
+        Ok(waiting.map(|(challenge_id, kind)| ChallengeView {
+            challenge_id,
+            connection: connection.id,
+            kind,
+        }))
+    }
+
+    async fn answer_challenge(
+        &self,
+        requester: Requester,
+        challenge_id: &str,
+        answer: solde_sync_facade::SecretString,
+    ) -> Result<(), FacadeError> {
+        let connection = match self.challenges.connection_of(challenge_id) {
+            Some(connection) => connection,
+            None => return Err(FacadeError::NotFound),
+        };
+        let connection = self.owned(requester, connection).await?;
+        let Some((_, kind)) = self.challenges.waiting(connection.id) else {
+            return Err(FacadeError::NotFound);
+        };
+        if !self.challenges.answer(
+            challenge_id,
+            broker::response(kind, answer.as_str().to_owned()),
+        ) {
+            return Err(FacadeError::NotFound);
+        }
+        Ok(())
+    }
+}
+
+/// Only an interactive job the connection owner started may surface a 2FA
+/// challenge: everything else runs unattended.
+fn may_interact(lease: &SyncJobLease, connection: &Connection) -> bool {
+    lease.job.trigger.may_interact() && lease.job.requested_by == Some(connection.owner_user_id)
+}
+
+/// How a run ends, as the store records it.
+fn outcome(
+    config: &SyncConfig,
+    result: &Result<(), SyncError>,
+    attempts: u32,
+    now: Timestamp,
+) -> SyncJobOutcome {
+    match result {
+        Ok(()) => SyncJobOutcome::Succeeded,
+        Err(SyncError::Invalid(_)) | Err(SyncError::Gone) => SyncJobOutcome::Failed,
+        // Defensive: `run_lease` returns before classifying once the heartbeat
+        // reports the lease lost, so this arm is never reached in practice.
+        Err(SyncError::LeaseLost) => SyncJobOutcome::Failed,
+        // A sealed blob that does not open (wrong key, tampered data) never
+        // heals: retrying would only cost three pointless attempts.
+        Err(SyncError::Vault) => SyncJobOutcome::Failed,
+        // A store failure is transient (a hiccup, a busy lock).
+        Err(SyncError::Store(_)) => retry_or_fail(config, attempts, None, now),
+        Err(SyncError::Connector(err)) => connector_outcome(config, err, attempts, now),
+    }
+}
+
+/// The retry policy for one connector failure.
+fn connector_outcome(
+    config: &SyncConfig,
+    err: &ConnectorError,
+    attempts: u32,
+    now: Timestamp,
+) -> SyncJobOutcome {
+    match err {
+        ConnectorError::Network(_) => retry_or_fail(config, attempts, None, now),
+        ConnectorError::RateLimited { retry_after } => {
+            // `retry_after` says WHEN to retry, not whether a retry is
+            // allowed: the shared budget still bounds it, so a bank that
+            // keeps answering 429 cannot hold a job forever.
+            let delay = retry_after.map(|asked| asked.min(MAX_RATE_LIMIT_DELAY));
+            retry_or_fail(config, attempts, delay, now)
+        }
+        // Strong auth in Unattended mode, or a session the connector could
+        // not refresh: only the owner can unblock this.
+        ConnectorError::ScaRequired | ConnectorError::SessionExpired => {
+            SyncJobOutcome::NeedsUserAction
+        }
+        ConnectorError::AuthFailed
+        | ConnectorError::Broken { .. }
+        | ConnectorError::Unsupported => SyncJobOutcome::Failed,
+        ConnectorError::OtpRejected
+        | ConnectorError::ChallengeCancelled
+        | ConnectorError::ChallengeTimeout
+        | ConnectorError::CallbackRejected { .. } => SyncJobOutcome::NeedsUserAction,
+        // A new connector failure kind: fail closed, never retry blind.
+        _ => SyncJobOutcome::Failed,
+    }
+}
+
+/// The next retry, or a permanent failure once the budget is spent.
+/// `attempts` counts claims, so the first run is attempt 1.
+///
+/// `delay` is the connector's own wish (a `retry_after`); it only chooses
+/// when the retry happens. The budget is checked first, so no connector hint
+/// can extend it.
+fn retry_or_fail(
+    config: &SyncConfig,
+    attempts: u32,
+    delay: Option<Duration>,
+    now: Timestamp,
+) -> SyncJobOutcome {
+    let used = attempts.saturating_sub(1);
+    let Ok(used) = usize::try_from(used) else {
+        return SyncJobOutcome::Failed;
+    };
+    let Some(backoff) = config.retry_delays.get(used) else {
+        return SyncJobOutcome::Failed;
+    };
+    let delay = delay.filter(|delay| !delay.is_zero()).unwrap_or(*backoff);
+    SyncJobOutcome::Retry {
+        at: now + chrono_duration(delay),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> SyncConfig {
+        SyncConfig::default()
+    }
+
+    #[test]
+    fn retries_follow_the_budget_then_fail() {
+        let now = Utc::now();
+        for (attempts, expected) in [(1, true), (3, true), (4, false)] {
+            let retry = matches!(
+                retry_or_fail(&config(), attempts, None, now),
+                SyncJobOutcome::Retry { .. }
+            );
+            assert_eq!(retry, expected, "attempt {attempts}");
+        }
+    }
+
+    #[test]
+    fn permanent_connector_errors_fail_at_once() {
+        let now = Utc::now();
+        for error in [
+            ConnectorError::AuthFailed,
+            ConnectorError::Unsupported,
+            ConnectorError::broken("changed"),
+        ] {
+            assert_eq!(
+                connector_outcome(&config(), &error, 1, now),
+                SyncJobOutcome::Failed
+            );
+        }
+    }
+
+    #[test]
+    fn strong_auth_waits_for_the_owner() {
+        let now = Utc::now();
+        for error in [
+            ConnectorError::ScaRequired,
+            ConnectorError::SessionExpired,
+            ConnectorError::OtpRejected,
+            ConnectorError::ChallengeCancelled,
+            ConnectorError::ChallengeTimeout,
+        ] {
+            assert_eq!(
+                connector_outcome(&config(), &error, 1, now),
+                SyncJobOutcome::NeedsUserAction
+            );
+        }
+    }
+
+    #[test]
+    fn network_errors_retry_until_the_budget_is_spent() {
+        let now = Utc::now();
+        assert!(matches!(
+            connector_outcome(
+                &config(),
+                &ConnectorError::Network("timeout".to_owned()),
+                1,
+                now
+            ),
+            SyncJobOutcome::Retry { .. }
+        ));
+        assert_eq!(
+            connector_outcome(
+                &config(),
+                &ConnectorError::Network("timeout".to_owned()),
+                9,
+                now
+            ),
+            SyncJobOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn rate_limits_respect_their_delay() {
+        let now = Utc::now();
+        let outcome = connector_outcome(
+            &config(),
+            &ConnectorError::RateLimited {
+                retry_after: Some(Duration::from_secs(120)),
+            },
+            1,
+            now,
+        );
+        assert!(matches!(
+            outcome,
+            SyncJobOutcome::Retry { at } if at > now + chrono::Duration::seconds(60)
+        ));
+    }
+
+    #[test]
+    fn rate_limits_cannot_bypass_the_retry_budget() {
+        let now = Utc::now();
+        let spent = config().retry_delays.len() as u32 + 1;
+        // The last attempt fails whatever the bank asks for.
+        assert_eq!(
+            connector_outcome(
+                &config(),
+                &ConnectorError::RateLimited {
+                    retry_after: Some(Duration::from_secs(120)),
+                },
+                spent,
+                now,
+            ),
+            SyncJobOutcome::Failed
+        );
+        // The attempt before it still gets its retry.
+        assert!(matches!(
+            connector_outcome(
+                &config(),
+                &ConnectorError::RateLimited {
+                    retry_after: Some(Duration::from_secs(120)),
+                },
+                spent - 1,
+                now,
+            ),
+            SyncJobOutcome::Retry { .. }
+        ));
+    }
+
+    #[test]
+    fn a_rate_limit_without_a_usable_delay_falls_back_to_the_backoff() {
+        let now = Utc::now();
+        for retry_after in [None, Some(Duration::ZERO)] {
+            let outcome = connector_outcome(
+                &config(),
+                &ConnectorError::RateLimited { retry_after },
+                1,
+                now,
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    SyncJobOutcome::Retry { at } if at == now + chrono::Duration::seconds(1)
+                ),
+                "{retry_after:?}: {outcome:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_huge_rate_limit_delay_is_capped() {
+        let now = Utc::now();
+        let outcome = connector_outcome(
+            &config(),
+            &ConnectorError::RateLimited {
+                retry_after: Some(Duration::from_secs(48 * 60 * 60)),
+            },
+            1,
+            now,
+        );
+        assert!(
+            matches!(
+                outcome,
+                SyncJobOutcome::Retry { at } if at == now + chrono::Duration::hours(6)
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn invalid_data_fails_without_retrying() {
+        let result = Err(SyncError::Invalid("transaction"));
+        assert_eq!(
+            outcome(&config(), &result, 1, Utc::now()),
+            SyncJobOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn a_vault_error_is_permanent() {
+        // A wrong key or a tampered blob never heals: no retries.
+        let result = Err(SyncError::Vault);
+        assert_eq!(
+            outcome(&config(), &result, 1, Utc::now()),
+            SyncJobOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn only_the_owner_started_interactive_job_may_interact() {
+        let connection = Connection {
+            id: ConnectionId::from_u128(1),
+            household_id: solde_core_domain::HouseholdId::from_u128(2),
+            owner_user_id: solde_core_domain::UserId::from_u128(3),
+            connector_id: "fake-bank".to_owned(),
+        };
+        let lease = |trigger, requested_by| SyncJobLease {
+            job: SyncJob {
+                id: solde_core_domain::SyncJobId::from_u128(4),
+                connection_id: connection.id,
+                household_id: connection.household_id,
+                requested_by,
+                trigger,
+                status: SyncJobStatus::Running,
+                attempts: 1,
+                lease_expires_at: None,
+                next_attempt_at: None,
+                created_at: Utc::now(),
+                finished_at: None,
+            },
+            worker: "test".to_owned(),
+            token: 1,
+        };
+        let owner = Some(connection.owner_user_id);
+        let other = Some(solde_core_domain::UserId::from_u128(9));
+        assert!(may_interact(
+            &lease(SyncTriggerKind::UserInteractive, owner),
+            &connection
+        ));
+        assert!(!may_interact(
+            &lease(SyncTriggerKind::UserInteractive, other),
+            &connection
+        ));
+        assert!(!may_interact(
+            &lease(SyncTriggerKind::UserInteractive, None),
+            &connection
+        ));
+        assert!(!may_interact(
+            &lease(SyncTriggerKind::Scheduled, owner),
+            &connection
+        ));
+        assert!(!may_interact(
+            &lease(SyncTriggerKind::Mcp, owner),
+            &connection
+        ));
+    }
+}

@@ -7,28 +7,31 @@
 //! database), so the contract tests in `tests/contract.rs` exercise every
 //! method on both backends.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
-    Account, AccountAccess, AccountId, AccountKind, Action, CategoryId, CategorySource, Currency,
-    Household, HouseholdId, Money, Permission, Role, Transaction, TransactionId, TransactionStatus,
-    User, UserId, normalize_iban,
+    Account, AccountAccess, AccountId, AccountKind, AccountSource, Action, CategoryId,
+    CategorySource, Connection, ConnectionId, Currency, Date, Household, HouseholdId, Money,
+    Permission, Role, SyncJobId, SyncJobStatus, SyncTriggerKind, Transaction, TransactionId,
+    TransactionStatus, User, UserId, normalize_iban,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
 use crate::StoreError;
 use crate::codec::{
     category_source_from_text, category_source_to_text, date_from_db, date_to_db,
-    permission_from_text, permission_to_text, role_from_text, role_to_text, status_from_text,
-    status_to_text,
+    job_status_from_text, job_status_to_text, permission_from_text, permission_to_text,
+    role_from_text, role_to_text, source_state_from_text, source_state_to_text, status_from_text,
+    status_to_text, trigger_kind_from_text, trigger_kind_to_text,
 };
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
-    AccountChanges, ApiToken, ApiTokenId, Invitation, InvitationId, NewAccount, NewApiToken,
-    NewInvitation, NewMember, NewSession, NewTransaction, NewUser, Session, Timestamp,
-    UserCredentials,
+    AccountChanges, ApiToken, ApiTokenId, ConnectionSecrets, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
+    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
@@ -94,7 +97,54 @@ macro_rules! account_columns {
 macro_rules! transaction_columns {
     () => {
         "id, account_id, booking_date, value_date, amount_minor, currency, label, status, \
-         remote_id, category_id, category_source"
+         remote_id, occurrence_index, category_id, category_source"
+    };
+}
+macro_rules! connection_columns {
+    () => {
+        "id, household_id, owner_user_id, connector_id"
+    };
+}
+macro_rules! account_source_columns {
+    () => {
+        "id, account_id, connection_id, authoritative, state"
+    };
+}
+macro_rules! sync_job_columns {
+    () => {
+        "id, connection_id, household_id, requested_by, trigger_kind, status, attempts, \
+         lease_expires_at, next_attempt_at, created_at, finished_at"
+    };
+}
+macro_rules! sync_schedule_columns {
+    () => {
+        "connection_id, interval_seconds, next_run_at, enabled"
+    };
+}
+/// The connection's active job: at most one, by the partial unique index.
+macro_rules! active_job_select {
+    () => {
+        concat!(
+            "SELECT ",
+            sync_job_columns!(),
+            " FROM sync_jobs WHERE connection_id = $1 AND status IN ",
+            "('queued', 'running', 'needs_user_action')",
+            " ORDER BY created_at DESC, id DESC LIMIT 1"
+        )
+    };
+}
+/// The oldest job a worker may claim: queued and due, or running with an
+/// expired lease.
+macro_rules! claimable_job_select {
+    () => {
+        concat!(
+            "SELECT ",
+            sync_job_columns!(),
+            " FROM sync_jobs WHERE (status = 'queued' AND (next_attempt_at IS NULL",
+            " OR next_attempt_at <= $1)) OR (status = 'running'",
+            " AND lease_expires_at IS NOT NULL AND lease_expires_at <= $1)",
+            " ORDER BY COALESCE(next_attempt_at, created_at), created_at LIMIT 1"
+        )
     };
 }
 
@@ -142,6 +192,7 @@ where
     for<'q> Option<String>: sqlx::Encode<'q, DB>,
     for<'q> Option<NaiveDate>: sqlx::Encode<'q, DB>,
     for<'q> Option<DB::Timestamp>: sqlx::Encode<'q, DB>,
+    for<'q> Option<DB::Id>: sqlx::Encode<'q, DB>,
 {
     /// Starts a write transaction that must not interleave with another
     /// process (migrations, bootstrap, access changes, account deletion,
@@ -301,6 +352,10 @@ where
     fn decode_transaction(row: &DB::Row) -> Result<Transaction, StoreError> {
         let currency = Currency::new(&row.try_get::<String, _>("currency")?)
             .map_err(|_| StoreError::Corrupt("currency"))?;
+        let occurrence_index = row
+            .try_get::<Option<i64>, _>("occurrence_index")?
+            .map(|index| u32::try_from(index).map_err(|_| StoreError::Corrupt("occurrence index")))
+            .transpose()?;
         Ok(Transaction {
             id: TransactionId::from_u128(Self::get_id(row, "id")?),
             account_id: AccountId::from_u128(Self::get_id(row, "account_id")?),
@@ -313,10 +368,59 @@ where
             label: row.try_get("label")?,
             status: status_from_text(&row.try_get::<String, _>("status")?)?,
             remote_id: row.try_get("remote_id")?,
+            occurrence_index,
             category: Self::get_opt_id(row, "category_id")?.map(CategoryId::from_u128),
             category_source: category_source_from_text(
                 &row.try_get::<String, _>("category_source")?,
             )?,
+        })
+    }
+
+    fn decode_connection(row: &DB::Row) -> Result<Connection, StoreError> {
+        Ok(Connection {
+            id: ConnectionId::from_u128(Self::get_id(row, "id")?),
+            household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
+            owner_user_id: UserId::from_u128(Self::get_id(row, "owner_user_id")?),
+            connector_id: row.try_get("connector_id")?,
+        })
+    }
+
+    fn decode_account_source(row: &DB::Row) -> Result<AccountSource, StoreError> {
+        Ok(AccountSource {
+            id: solde_core_domain::AccountSourceId::from_u128(Self::get_id(row, "id")?),
+            account_id: AccountId::from_u128(Self::get_id(row, "account_id")?),
+            connection_id: ConnectionId::from_u128(Self::get_id(row, "connection_id")?),
+            authoritative: row.try_get::<i64, _>("authoritative")? != 0,
+            state: source_state_from_text(&row.try_get::<String, _>("state")?)?,
+        })
+    }
+
+    fn decode_sync_job(row: &DB::Row) -> Result<SyncJob, StoreError> {
+        let attempts = u32::try_from(row.try_get::<i64, _>("attempts")?)
+            .map_err(|_| StoreError::Corrupt("sync job attempts"))?;
+        Ok(SyncJob {
+            id: SyncJobId::from_u128(Self::get_id(row, "id")?),
+            connection_id: ConnectionId::from_u128(Self::get_id(row, "connection_id")?),
+            household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
+            requested_by: Self::get_opt_id(row, "requested_by")?.map(UserId::from_u128),
+            trigger: trigger_kind_from_text(&row.try_get::<String, _>("trigger_kind")?)?,
+            status: job_status_from_text(&row.try_get::<String, _>("status")?)?,
+            attempts,
+            lease_expires_at: Self::get_opt_ts(row, "lease_expires_at")?,
+            next_attempt_at: Self::get_opt_ts(row, "next_attempt_at")?,
+            created_at: Self::get_ts(row, "created_at")?,
+            finished_at: Self::get_opt_ts(row, "finished_at")?,
+        })
+    }
+
+    fn decode_sync_schedule(row: &DB::Row) -> Result<SyncSchedule, StoreError> {
+        let interval_seconds = u32::try_from(row.try_get::<i64, _>("interval_seconds")?)
+            .map_err(|_| StoreError::Corrupt("sync schedule interval"))?;
+        Ok(SyncSchedule {
+            connection_id: ConnectionId::from_u128(Self::get_id(row, "connection_id")?),
+            interval_seconds,
+            next_run_at: Self::get_ts(row, "next_run_at")?,
+            enabled: row.try_get::<i64, _>("enabled")? != 0,
         })
     }
 
@@ -425,6 +529,18 @@ where
             Err(StoreError::LastOwner)
         }
     }
+
+    /// The connection's active job, read inside `tx`.
+    async fn select_active_job(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncJob>, StoreError> {
+        let row = sqlx::query(active_job_select!())
+            .bind(Self::id(connection_id.as_u128()))
+            .fetch_optional(&mut **tx)
+            .await?;
+        row.as_ref().map(Self::decode_sync_job).transpose()
+    }
 }
 
 /// `SELECT <columns> <rest>` as one `&'static str`.
@@ -451,6 +567,7 @@ where
     for<'q> Option<String>: sqlx::Encode<'q, DB>,
     for<'q> Option<NaiveDate>: sqlx::Encode<'q, DB>,
     for<'q> Option<DB::Timestamp>: sqlx::Encode<'q, DB>,
+    for<'q> Option<DB::Id>: sqlx::Encode<'q, DB>,
 {
     fn backend(&self) -> Backend {
         DB::BACKEND
@@ -1047,6 +1164,7 @@ where
             label: transaction.label,
             status: transaction.status,
             remote_id: None,
+            occurrence_index: None,
             category: None,
             category_source: CategorySource::None,
         };
@@ -1060,8 +1178,9 @@ where
         .await?;
         sqlx::query(
             "INSERT INTO transactions (id, account_id, booking_date, value_date, amount_minor, \
-             currency, label, status, remote_id, category_id, category_source, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, $9, $10)",
+             currency, label, status, remote_id, occurrence_index, category_id, category_source, \
+             created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, NULL, $9, $10)",
         )
         .bind(Self::id(created.id.as_u128()))
         .bind(Self::id(created.account_id.as_u128()))
@@ -1142,5 +1261,734 @@ where
             Ok((account_id, (i128::from(high) << 32) + i128::from(low)))
         })
         .collect()
+    }
+
+    // --- Bank connections --------------------------------------------
+
+    async fn create_connection(&self, connection: NewConnection) -> Result<Connection, StoreError> {
+        let created = Connection {
+            id: ConnectionId::from_u128(new_id()),
+            household_id: connection.household_id,
+            owner_user_id: connection.owner_user_id,
+            connector_id: connection.connector_id,
+        };
+        // The owner must already belong to the household (the schema holds
+        // the two references separately).
+        let result = sqlx::query(
+            "INSERT INTO bank_connections \
+             (id, household_id, owner_user_id, connector_id, sealed_credentials, sealed_session, \
+              created_at) \
+             SELECT $1, $2, $3, $4, $5, $6, $7 FROM users u \
+             WHERE u.id = $3 AND u.household_id = $2",
+        )
+        .bind(Self::id(created.id.as_u128()))
+        .bind(Self::id(created.household_id.as_u128()))
+        .bind(Self::id(created.owner_user_id.as_u128()))
+        .bind(created.connector_id.clone())
+        .bind(connection.sealed_credentials)
+        .bind(connection.sealed_session)
+        .bind(Self::ts(now()))
+        .execute(&self.writer)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::MissingReference);
+        }
+        Ok(created)
+    }
+
+    async fn get_connection(&self, id: ConnectionId) -> Result<Option<Connection>, StoreError> {
+        sqlx::query(select!(
+            connection_columns,
+            "FROM bank_connections WHERE id = $1"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_connection)
+        .transpose()
+    }
+
+    async fn list_connections(
+        &self,
+        household_id: HouseholdId,
+    ) -> Result<Vec<Connection>, StoreError> {
+        sqlx::query(select!(
+            connection_columns,
+            "FROM bank_connections WHERE household_id = $1 ORDER BY created_at, id"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_connection)
+        .collect()
+    }
+
+    async fn connection_secrets(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<ConnectionSecrets>, StoreError> {
+        let row = sqlx::query(
+            "SELECT sealed_credentials, sealed_session FROM bank_connections WHERE id = $1",
+        )
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| {
+            Ok(ConnectionSecrets {
+                sealed_credentials: row.try_get("sealed_credentials")?,
+                sealed_session: row.try_get("sealed_session")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn set_connection_session(
+        &self,
+        id: ConnectionId,
+        sealed_session: Option<String>,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE bank_connections SET sealed_session = $1 WHERE id = $2")
+            .bind(sealed_session)
+            .bind(Self::id(id.as_u128()))
+            .execute(&self.writer)
+            .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn set_connection_credentials(
+        &self,
+        id: ConnectionId,
+        sealed_credentials: String,
+    ) -> Result<bool, StoreError> {
+        let result =
+            sqlx::query("UPDATE bank_connections SET sealed_credentials = $1 WHERE id = $2")
+                .bind(sealed_credentials)
+                .bind(Self::id(id.as_u128()))
+                .execute(&self.writer)
+                .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    // --- Account sources ---------------------------------------------
+
+    async fn upsert_account_source(
+        &self,
+        source: NewAccountSource,
+    ) -> Result<AccountSource, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let result = sqlx::query(
+            "INSERT INTO account_sources \
+             (id, account_id, connection_id, remote_account_id, authoritative, state) \
+             SELECT $1, a.id, c.id, $4, $5, $6 FROM accounts a \
+             JOIN bank_connections c ON c.id = $3 AND c.household_id = a.household_id \
+             WHERE a.id = $2 \
+             ON CONFLICT (connection_id, remote_account_id) DO UPDATE SET \
+               account_id = excluded.account_id, \
+               authoritative = excluded.authoritative, \
+               state = excluded.state",
+        )
+        .bind(Self::id(
+            solde_core_domain::AccountSourceId::from_u128(new_id()).as_u128(),
+        ))
+        .bind(Self::id(source.account_id.as_u128()))
+        .bind(Self::id(source.connection_id.as_u128()))
+        .bind(source.remote_account_id.clone())
+        .bind(i64::from(source.authoritative))
+        .bind(source_state_to_text(source.state).to_owned())
+        .execute(&mut *tx)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::MissingReference);
+        }
+        if source.authoritative {
+            // One authoritative source per account.
+            sqlx::query(
+                "UPDATE account_sources SET authoritative = 0 \
+                 WHERE account_id = $1 AND connection_id <> $2 AND authoritative = 1",
+            )
+            .bind(Self::id(source.account_id.as_u128()))
+            .bind(Self::id(source.connection_id.as_u128()))
+            .execute(&mut *tx)
+            .await?;
+        }
+        let row = sqlx::query(select!(
+            account_source_columns,
+            "FROM account_sources WHERE connection_id = $1 AND remote_account_id = $2"
+        ))
+        .bind(Self::id(source.connection_id.as_u128()))
+        .bind(source.remote_account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let stored = Self::decode_account_source(&row)?;
+        tx.commit().await?;
+        Ok(stored)
+    }
+
+    async fn list_connection_sources(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Vec<AccountSource>, StoreError> {
+        sqlx::query(select!(
+            account_source_columns,
+            "FROM account_sources WHERE connection_id = $1 ORDER BY id"
+        ))
+        .bind(Self::id(connection_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_account_source)
+        .collect()
+    }
+
+    async fn list_account_sources(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<AccountSource>, StoreError> {
+        sqlx::query(select!(
+            account_source_columns,
+            "FROM account_sources WHERE account_id = $1 ORDER BY id"
+        ))
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_account_source)
+        .collect()
+    }
+
+    async fn connection_source_account(
+        &self,
+        connection_id: ConnectionId,
+        remote_account_id: &str,
+    ) -> Result<Option<AccountId>, StoreError> {
+        let row = sqlx::query(
+            "SELECT account_id FROM account_sources \
+             WHERE connection_id = $1 AND remote_account_id = $2",
+        )
+        .bind(Self::id(connection_id.as_u128()))
+        .bind(remote_account_id.to_owned())
+        .fetch_optional(&self.reader)
+        .await?;
+        row.as_ref()
+            .map(|row| Ok(AccountId::from_u128(Self::get_id(row, "account_id")?)))
+            .transpose()
+    }
+
+    // --- Sync jobs and schedules -------------------------------------
+
+    async fn ensure_sync_job(&self, job: NewSyncJob) -> Result<SyncJob, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        sqlx::query(
+            "INSERT INTO sync_jobs \
+             (id, connection_id, household_id, requested_by, trigger_kind, status, attempts, \
+              fencing_token, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, 0, 0, $7, $7) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(Self::id(new_id()))
+        .bind(Self::id(job.connection_id.as_u128()))
+        .bind(Self::id(job.household_id.as_u128()))
+        .bind(job.requested_by.map(|id| Self::id(id.as_u128())))
+        .bind(trigger_kind_to_text(job.trigger).to_owned())
+        .bind(job_status_to_text(SyncJobStatus::Queued).to_owned())
+        .bind(Self::ts(now()))
+        .execute(&mut *tx)
+        .await?;
+        let stored = Self::select_active_job(&mut tx, job.connection_id).await?;
+        tx.commit().await?;
+        stored.ok_or(StoreError::Conflict)
+    }
+
+    async fn get_sync_job(&self, id: SyncJobId) -> Result<Option<SyncJob>, StoreError> {
+        sqlx::query(select!(sync_job_columns, "FROM sync_jobs WHERE id = $1"))
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&self.reader)
+            .await?
+            .as_ref()
+            .map(Self::decode_sync_job)
+            .transpose()
+    }
+
+    async fn active_sync_job(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncJob>, StoreError> {
+        let row = sqlx::query(active_job_select!())
+            .bind(Self::id(connection_id.as_u128()))
+            .fetch_optional(&self.reader)
+            .await?;
+        row.as_ref().map(Self::decode_sync_job).transpose()
+    }
+
+    async fn claim_due_sync_job(
+        &self,
+        worker: &str,
+        now: Timestamp,
+        lease_until: Timestamp,
+    ) -> Result<Option<SyncJobLease>, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let row = sqlx::query(claimable_job_select!())
+            .bind(Self::ts(now))
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let id = Self::get_id(&row, "id")?;
+        sqlx::query(
+            "UPDATE sync_jobs SET status = $1, worker = $2, \
+             fencing_token = fencing_token + 1, lease_expires_at = $3, \
+             attempts = attempts + 1, updated_at = $4 \
+             WHERE id = $5",
+        )
+        .bind(job_status_to_text(SyncJobStatus::Running).to_owned())
+        .bind(worker.to_owned())
+        .bind(Self::ts(lease_until))
+        .bind(Self::ts(now))
+        .bind(Self::id(id))
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query(select!(
+            sync_job_columns,
+            ", fencing_token FROM sync_jobs WHERE id = $1"
+        ))
+        .bind(Self::id(id))
+        .fetch_one(&mut *tx)
+        .await?;
+        let claimed = Self::decode_sync_job(&row)?;
+        let token = u64::try_from(row.try_get::<i64, _>("fencing_token")?)
+            .map_err(|_| StoreError::Corrupt("fencing token"))?;
+        tx.commit().await?;
+        Ok(Some(SyncJobLease {
+            job: claimed,
+            worker: worker.to_owned(),
+            token,
+        }))
+    }
+
+    async fn renew_sync_job_lease(
+        &self,
+        lease: &SyncJobLease,
+        lease_until: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE sync_jobs SET lease_expires_at = $1, updated_at = $2 \
+             WHERE id = $3 AND fencing_token = $4 AND worker = $5 AND status = $6",
+        )
+        .bind(Self::ts(lease_until))
+        .bind(Self::ts(now()))
+        .bind(Self::id(lease.job.id.as_u128()))
+        .bind(i64::try_from(lease.token).map_err(|_| StoreError::Corrupt("fencing token"))?)
+        .bind(lease.worker.clone())
+        .bind(job_status_to_text(SyncJobStatus::Running).to_owned())
+        .execute(&self.writer)
+        .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn finish_sync_job(
+        &self,
+        lease: &SyncJobLease,
+        outcome: SyncJobOutcome,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let (status, next_attempt_at, finished_at) = match outcome {
+            SyncJobOutcome::Succeeded => (SyncJobStatus::Succeeded, None, Some(Self::ts(now))),
+            SyncJobOutcome::Failed => (SyncJobStatus::Failed, None, Some(Self::ts(now))),
+            SyncJobOutcome::NeedsUserAction => (SyncJobStatus::NeedsUserAction, None, None),
+            SyncJobOutcome::Retry { at } => (SyncJobStatus::Queued, Some(Self::ts(at)), None),
+        };
+        let result = sqlx::query(
+            "UPDATE sync_jobs SET status = $1, next_attempt_at = $2, lease_expires_at = NULL, \
+             worker = NULL, finished_at = $3, updated_at = $4 \
+             WHERE id = $5 AND fencing_token = $6 AND worker = $7",
+        )
+        .bind(job_status_to_text(status).to_owned())
+        .bind(next_attempt_at)
+        .bind(finished_at)
+        .bind(Self::ts(now))
+        .bind(Self::id(lease.job.id.as_u128()))
+        .bind(i64::try_from(lease.token).map_err(|_| StoreError::Corrupt("fencing token"))?)
+        .bind(lease.worker.clone())
+        .execute(&self.writer)
+        .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn resume_sync_job(
+        &self,
+        actor: UserId,
+        connection_id: ConnectionId,
+        now: Timestamp,
+    ) -> Result<SyncJob, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let owner = sqlx::query("SELECT owner_user_id FROM bank_connections WHERE id = $1")
+            .bind(Self::id(connection_id.as_u128()))
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(owner) = owner else {
+            return Err(StoreError::NotFound);
+        };
+        if UserId::from_u128(Self::get_id(&owner, "owner_user_id")?) != actor {
+            return Err(StoreError::NotFound);
+        }
+        let result = sqlx::query(
+            "UPDATE sync_jobs SET status = $1, trigger_kind = $2, requested_by = $3, \
+             next_attempt_at = NULL, attempts = 0, updated_at = $4 \
+             WHERE connection_id = $5 AND status IN ($6, $7)",
+        )
+        .bind(job_status_to_text(SyncJobStatus::Queued).to_owned())
+        .bind(trigger_kind_to_text(SyncTriggerKind::UserInteractive).to_owned())
+        .bind(Self::id(actor.as_u128()))
+        .bind(Self::ts(now))
+        .bind(Self::id(connection_id.as_u128()))
+        .bind(job_status_to_text(SyncJobStatus::NeedsUserAction).to_owned())
+        .bind(job_status_to_text(SyncJobStatus::Queued).to_owned())
+        .execute(&mut *tx)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::Conflict);
+        }
+        let stored = Self::select_active_job(&mut tx, connection_id).await?;
+        tx.commit().await?;
+        stored.ok_or(StoreError::Conflict)
+    }
+
+    async fn set_sync_schedule(&self, schedule: SyncSchedule) -> Result<SyncSchedule, StoreError> {
+        sqlx::query(
+            "INSERT INTO sync_schedules \
+             (connection_id, interval_seconds, next_run_at, enabled) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (connection_id) DO UPDATE SET \
+               interval_seconds = excluded.interval_seconds, \
+               next_run_at = excluded.next_run_at, \
+               enabled = excluded.enabled",
+        )
+        .bind(Self::id(schedule.connection_id.as_u128()))
+        .bind(i64::from(schedule.interval_seconds))
+        .bind(Self::ts(schedule.next_run_at))
+        .bind(i64::from(schedule.enabled))
+        .execute(&self.writer)
+        .await?;
+        Ok(SyncSchedule {
+            next_run_at: truncate(schedule.next_run_at),
+            ..schedule
+        })
+    }
+
+    async fn set_sync_schedule_enabled(
+        &self,
+        connection_id: ConnectionId,
+        enabled: bool,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE sync_schedules SET enabled = $1 WHERE connection_id = $2")
+            .bind(i64::from(enabled))
+            .bind(Self::id(connection_id.as_u128()))
+            .execute(&self.writer)
+            .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn due_sync_schedule(&self, now: Timestamp) -> Result<Option<SyncSchedule>, StoreError> {
+        sqlx::query(select!(
+            sync_schedule_columns,
+            "FROM sync_schedules WHERE enabled = 1 AND next_run_at <= $1 \
+             ORDER BY next_run_at LIMIT 1"
+        ))
+        .bind(Self::ts(now))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_sync_schedule)
+        .transpose()
+    }
+
+    async fn advance_sync_schedule(
+        &self,
+        connection_id: ConnectionId,
+        next_run_at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let result =
+            sqlx::query("UPDATE sync_schedules SET next_run_at = $1 WHERE connection_id = $2")
+                .bind(Self::ts(next_run_at))
+                .bind(Self::id(connection_id.as_u128()))
+                .execute(&self.writer)
+                .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    // --- Ingestion ----------------------------------------------------
+
+    async fn ingest_transactions(
+        &self,
+        connection_id: ConnectionId,
+        account_id: AccountId,
+        incoming: Vec<IncomingTransaction>,
+        covered_from: Date,
+        covered_through: Date,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        // Validate the whole batch before writing anything.
+        let covered_from = date_to_db(covered_from)?;
+        let complete_through = date_to_db(covered_through)?;
+        let booking_dates: Vec<NaiveDate> = incoming
+            .iter()
+            .map(|tx| date_to_db(tx.booking_date))
+            .collect::<Result<_, _>>()?;
+        let value_dates: Vec<Option<NaiveDate>> = incoming
+            .iter()
+            .map(|tx| tx.value_date.map(date_to_db).transpose())
+            .collect::<Result<_, _>>()?;
+        let mut incoming_keys: BTreeSet<(String, i64)> = BTreeSet::new();
+        for tx in &incoming {
+            match (&tx.remote_id, tx.occurrence_index) {
+                (Some(id), Some(_)) if id.trim().is_empty() => {
+                    return Err(StoreError::InvalidIngestion("blank remote id"));
+                }
+                (Some(_), None) => {
+                    return Err(StoreError::InvalidIngestion(
+                        "a remote id without an occurrence index",
+                    ));
+                }
+                (None, Some(_)) => {
+                    return Err(StoreError::InvalidIngestion(
+                        "an occurrence index without a remote id",
+                    ));
+                }
+                (None, None) if tx.status == TransactionStatus::Booked => {
+                    return Err(StoreError::InvalidIngestion(
+                        "a booked transaction without a remote id",
+                    ));
+                }
+                (Some(id), Some(index)) => {
+                    let key = (id.clone(), i64::from(index));
+                    if !incoming_keys.insert(key) {
+                        return Err(StoreError::InvalidIngestion(
+                            "duplicate remote id in one fetch",
+                        ));
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+
+        struct Stored {
+            id: u128,
+            remote_id: Option<String>,
+            occurrence_index: Option<i64>,
+            status: TransactionStatus,
+            booking_date: NaiveDate,
+            amount_minor: i64,
+            currency: String,
+            source_connection_id: Option<u128>,
+        }
+        fn key_of(remote_id: &Option<String>, index: Option<i64>) -> Option<(String, i64)> {
+            match (remote_id, index) {
+                (Some(id), Some(index)) => Some((id.clone(), index)),
+                _ => None,
+            }
+        }
+
+        let mut tx = self.begin_exclusive().await?;
+        let stored: Vec<Stored> = sqlx::query(
+            "SELECT id, remote_id, occurrence_index, status, booking_date, amount_minor, \
+             currency, source_connection_id FROM transactions WHERE account_id = $1 ORDER BY id",
+        )
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(Stored {
+                id: Self::get_id(row, "id")?,
+                remote_id: row.try_get("remote_id")?,
+                occurrence_index: row.try_get("occurrence_index")?,
+                status: status_from_text(&row.try_get::<String, _>("status")?)?,
+                booking_date: row.try_get("booking_date")?,
+                amount_minor: row.try_get("amount_minor")?,
+                currency: row.try_get("currency")?,
+                source_connection_id: Self::get_opt_id(row, "source_connection_id")?,
+            })
+        })
+        .collect::<Result<_, StoreError>>()?;
+
+        // 1. Rows that already carry their key: a booked row never changes,
+        //    a pending one may still be amended by the bank.
+        let mut to_insert: Vec<usize> = Vec::new();
+        for (index, incoming_tx) in incoming.iter().enumerate() {
+            let Some(key) = key_of(
+                &incoming_tx.remote_id,
+                incoming_tx.occurrence_index.map(i64::from),
+            ) else {
+                to_insert.push(index);
+                continue;
+            };
+            match stored
+                .iter()
+                .find(|row| key_of(&row.remote_id, row.occurrence_index).as_ref() == Some(&key))
+            {
+                Some(row) if row.status == TransactionStatus::Booked => {}
+                Some(row) => {
+                    sqlx::query(
+                        "UPDATE transactions SET booking_date = $1, value_date = $2, \
+                         amount_minor = $3, currency = $4, label = $5, status = $6 \
+                         WHERE id = $7",
+                    )
+                    .bind(booking_dates[index])
+                    .bind(value_dates[index])
+                    .bind(incoming_tx.amount.amount_minor())
+                    .bind(incoming_tx.amount.currency().as_str().to_owned())
+                    .bind(incoming_tx.label.clone())
+                    .bind(status_to_text(incoming_tx.status).to_owned())
+                    .bind(Self::id(row.id))
+                    .execute(&mut *tx)
+                    .await?;
+                }
+                None => to_insert.push(index),
+            }
+        }
+
+        // 2. Pair a booked row that arrived under a new (or no) id with the
+        //    pending row it replaces, one-to-one, by date, amount and
+        //    currency. Pending candidates sort by id (UUIDv7: creation
+        //    order); booked ones by their new key.
+        let mut booked_new: Vec<usize> = to_insert
+            .iter()
+            .copied()
+            .filter(|index| incoming[*index].status == TransactionStatus::Booked)
+            .collect();
+        booked_new.sort_by(|a, b| {
+            let key = |index: usize| {
+                (
+                    incoming[index].remote_id.clone().unwrap_or_default(),
+                    incoming[index].occurrence_index.unwrap_or(0),
+                )
+            };
+            key(*a).cmp(&key(*b))
+        });
+        let mut candidates: Vec<&Stored> = stored
+            .iter()
+            .filter(|row| row.status == TransactionStatus::Pending)
+            .filter(|row| {
+                key_of(&row.remote_id, row.occurrence_index)
+                    .is_none_or(|key| !incoming_keys.contains(&key))
+            })
+            .collect();
+        candidates.sort_by_key(|row| row.id);
+        let mut paired_rows: BTreeSet<u128> = BTreeSet::new();
+        let mut paired_keys: BTreeSet<(String, i64)> = BTreeSet::new();
+        let mut used: BTreeSet<usize> = BTreeSet::new();
+        for candidate in &candidates {
+            let found = booked_new.iter().enumerate().find(|(position, index)| {
+                !used.contains(position)
+                    && booking_dates[**index] == candidate.booking_date
+                    && incoming[**index].amount.amount_minor() == candidate.amount_minor
+                    && incoming[**index].amount.currency().as_str() == candidate.currency
+            });
+            let Some((position, index)) = found else {
+                continue;
+            };
+            used.insert(position);
+            paired_rows.insert(candidate.id);
+            let incoming_tx = &incoming[*index];
+            let remote_id = incoming_tx.remote_id.clone().unwrap_or_default();
+            let occurrence = i64::from(incoming_tx.occurrence_index.unwrap_or(0));
+            paired_keys.insert((remote_id.clone(), occurrence));
+            sqlx::query(
+                "UPDATE transactions SET remote_id = $1, occurrence_index = $2, status = $3, \
+                 booking_date = $4, value_date = $5, amount_minor = $6, currency = $7, \
+                 label = $8, source_connection_id = $9 WHERE id = $10",
+            )
+            .bind(remote_id)
+            .bind(occurrence)
+            .bind(status_to_text(TransactionStatus::Booked).to_owned())
+            .bind(booking_dates[*index])
+            .bind(value_dates[*index])
+            .bind(incoming_tx.amount.amount_minor())
+            .bind(incoming_tx.amount.currency().as_str().to_owned())
+            .bind(incoming_tx.label.clone())
+            .bind(Self::id(connection_id.as_u128()))
+            .bind(Self::id(candidate.id))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // 3. Pending rows without an id are one replaceable set — but only
+        //    the set this connection imported. A manual pending transaction
+        //    (no source connection) is never touched.
+        sqlx::query(
+            "DELETE FROM transactions WHERE account_id = $1 AND remote_id IS NULL \
+             AND status = $2 AND source_connection_id = $3",
+        )
+        .bind(Self::id(account_id.as_u128()))
+        .bind(status_to_text(TransactionStatus::Pending).to_owned())
+        .bind(Self::id(connection_id.as_u128()))
+        .execute(&mut *tx)
+        .await?;
+
+        // 4. An identified pending row this complete fetch no longer returns
+        //    was cancelled or amended: drop it. A day outside the fetched
+        //    window is never touched, so a short window cannot delete
+        //    anything it did not ask about, and another source's rows (or a
+        //    manual one) are left alone.
+        for row in &stored {
+            if row.status != TransactionStatus::Pending
+                || row.remote_id.is_none()
+                || row.source_connection_id != Some(connection_id.as_u128())
+                || paired_rows.contains(&row.id)
+                || row.booking_date > complete_through
+                || row.booking_date < covered_from
+            {
+                continue;
+            }
+            let absent = key_of(&row.remote_id, row.occurrence_index)
+                .is_none_or(|key| !incoming_keys.contains(&key));
+            if absent {
+                sqlx::query("DELETE FROM transactions WHERE id = $1")
+                    .bind(Self::id(row.id))
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+
+        // 5. Insert what is left: new keys, and the id-less pending set.
+        for &index in &to_insert {
+            let incoming_tx = &incoming[index];
+            if let Some(key) = key_of(
+                &incoming_tx.remote_id,
+                incoming_tx.occurrence_index.map(i64::from),
+            ) && paired_keys.contains(&key)
+            {
+                continue;
+            }
+            sqlx::query(
+                "INSERT INTO transactions \
+                 (id, account_id, booking_date, value_date, amount_minor, currency, label, \
+                  status, remote_id, occurrence_index, source_connection_id, category_id, \
+                  category_source, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, $12, $13)",
+            )
+            .bind(Self::id(new_id()))
+            .bind(Self::id(account_id.as_u128()))
+            .bind(booking_dates[index])
+            .bind(value_dates[index])
+            .bind(incoming_tx.amount.amount_minor())
+            .bind(incoming_tx.amount.currency().as_str().to_owned())
+            .bind(incoming_tx.label.clone())
+            .bind(status_to_text(incoming_tx.status).to_owned())
+            .bind(incoming_tx.remote_id.clone())
+            .bind(incoming_tx.occurrence_index.map(i64::from))
+            .bind(Self::id(connection_id.as_u128()))
+            .bind(category_source_to_text(CategorySource::None).to_owned())
+            .bind(Self::ts(now))
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
     }
 }

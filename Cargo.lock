@@ -1909,13 +1909,22 @@ dependencies = [
 name = "solde-sync"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "serde_json",
  "solde-connector-fake-bank",
  "solde-connector-registry",
  "solde-connector-sdk",
+ "solde-core-domain",
  "solde-pricing",
  "solde-secrets",
  "solde-services",
  "solde-sync-facade",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

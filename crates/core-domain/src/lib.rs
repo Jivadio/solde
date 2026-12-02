@@ -25,6 +25,7 @@ pub mod date;
 pub mod household;
 pub mod ids;
 pub mod money;
+pub mod sync;
 
 pub use date::{Date, InvalidDate};
 pub use household::{
@@ -33,7 +34,8 @@ pub use household::{
     UnknownAccountKind, User, authoritative_source, normalize_iban, permission_on,
 };
 pub use ids::{
-    AccountId, AccountSourceId, CategoryId, ConnectionId, HouseholdId, InvalidId, TransactionId,
-    UserId,
+    AccountId, AccountSourceId, CategoryId, ConnectionId, HouseholdId, InvalidId, SyncJobId,
+    TransactionId, UserId,
 };
 pub use money::{Currency, InvalidCurrency, Money, MoneyError};
+pub use sync::{SyncJobStatus, SyncTriggerKind};

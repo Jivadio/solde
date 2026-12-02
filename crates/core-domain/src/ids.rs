@@ -97,6 +97,10 @@ define_id!(
 );
 define_id!(TransactionId, "Identifies a [`crate::Transaction`].");
 define_id!(
+    SyncJobId,
+    "Identifies one sync job (see [`crate::SyncJobStatus`])."
+);
+define_id!(
     CategoryId,
     "Identifies a budget category (the tree itself ships in M4)."
 );

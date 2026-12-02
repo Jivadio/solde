@@ -9,7 +9,8 @@
 
 use chrono::{DateTime, Utc};
 use solde_core_domain::{
-    AccountKind, Currency, Date, HouseholdId, Money, Role, TransactionStatus, User, UserId,
+    AccountKind, Currency, Date, HouseholdId, Money, Role, SourceState, SyncJobId, SyncJobStatus,
+    SyncTriggerKind, TransactionStatus, User, UserId,
 };
 
 /// A UTC instant, as stored in `TIMESTAMPTZ` (Postgres) or fixed-width text
@@ -143,6 +144,125 @@ pub struct AccountChanges {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewTransaction {
     pub account_id: solde_core_domain::AccountId,
+    pub booking_date: Date,
+    pub value_date: Option<Date>,
+    pub amount: Money,
+    pub label: String,
+    pub status: TransactionStatus,
+}
+
+// --- Bank connections and their account sources ----------------------
+
+/// A bank connection to create. The owner is the only member who may
+/// complete its 2FA.
+pub struct NewConnection {
+    pub household_id: HouseholdId,
+    pub owner_user_id: UserId,
+    /// Connector manifest id (`"fake-bank"`, ...).
+    pub connector_id: String,
+    /// Opaque ciphertext of the connector's credentials (vault envelope).
+    pub sealed_credentials: String,
+    /// Opaque ciphertext of the saved bank session, if any.
+    pub sealed_session: Option<String>,
+}
+
+/// The sealed blobs of one connection. No `Debug`: ciphertext only, but it
+/// must never reach a log by accident.
+pub struct ConnectionSecrets {
+    pub sealed_credentials: String,
+    pub sealed_session: Option<String>,
+}
+
+/// One connection feeding one account. `(connection_id, remote_account_id)`
+/// identifies it, so syncing the same bank account twice updates one row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAccountSource {
+    pub account_id: solde_core_domain::AccountId,
+    pub connection_id: solde_core_domain::ConnectionId,
+    /// The bank's own account id, unique within the connection.
+    pub remote_account_id: String,
+    /// Whether this source wins on conflicts.
+    pub authoritative: bool,
+    pub state: SourceState,
+}
+
+// --- Sync jobs --------------------------------------------------------
+
+/// A sync job, as stored. No credentials: it only records how the sync was
+/// started and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncJob {
+    pub id: SyncJobId,
+    pub connection_id: solde_core_domain::ConnectionId,
+    pub household_id: HouseholdId,
+    /// The member whose action started it, if any (scheduled jobs have none).
+    pub requested_by: Option<UserId>,
+    pub trigger: SyncTriggerKind,
+    pub status: SyncJobStatus,
+    /// How many times a worker claimed it.
+    pub attempts: u32,
+    /// When the current claim expires (only while `running`).
+    pub lease_expires_at: Option<Timestamp>,
+    /// When a queued job becomes claimable (only after a retry).
+    pub next_attempt_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub finished_at: Option<Timestamp>,
+}
+
+/// A sync job to record. Creation is idempotent per connection: while an
+/// active job exists, the store returns it instead of creating another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSyncJob {
+    pub connection_id: solde_core_domain::ConnectionId,
+    pub household_id: HouseholdId,
+    pub requested_by: Option<UserId>,
+    pub trigger: SyncTriggerKind,
+}
+
+/// A worker's claim on a job: the token proves the claim is current, so a
+/// worker whose lease expired can no longer renew or finish it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncJobLease {
+    pub job: SyncJob,
+    /// Opaque worker id (never a secret).
+    pub worker: String,
+    /// Monotonic fence, incremented on every claim.
+    pub token: u64,
+}
+
+/// How a claimed job ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncJobOutcome {
+    /// Committed everything it fetched.
+    Succeeded,
+    /// Permanent failure: the job is over.
+    Failed,
+    /// Needs the connection owner: the job stays active, without a lease.
+    NeedsUserAction,
+    /// Transient failure: the job is queued again for `at`.
+    Retry { at: Timestamp },
+}
+
+/// One connection's schedule (v1: a fixed interval, no cron).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncSchedule {
+    pub connection_id: solde_core_domain::ConnectionId,
+    pub interval_seconds: u32,
+    pub next_run_at: Timestamp,
+    pub enabled: bool,
+}
+
+// --- Ingestion --------------------------------------------------------
+
+/// One transaction as a connector reported it, ready to be ingested.
+///
+/// Booked transactions carry the bank's id and the SDK's occurrence index,
+/// which together identify them within the account. Pending transactions the
+/// bank gives no id keep both empty and are replaced as a set on each sync.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingTransaction {
+    pub remote_id: Option<String>,
+    pub occurrence_index: Option<u32>,
     pub booking_date: Date,
     pub value_date: Option<Date>,
     pub amount: Money,

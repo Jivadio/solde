@@ -33,6 +33,9 @@ pub enum StoreError {
     /// Q-DATE: only years 0000-9999 can be stored, so the text form stays a
     /// fixed-width, sortable `YYYY-MM-DD` on every backend.
     DateOutOfRange(Date),
+    /// A sync gave the store something it cannot store consistently, such as
+    /// a booked transaction without a bank id. Nothing was written.
+    InvalidIngestion(&'static str),
     /// The database was migrated by a newer Solde than this binary. Running
     /// an older binary on a newer schema could corrupt data, so the store
     /// refuses to open: upgrade Solde instead.
@@ -66,6 +69,7 @@ impl fmt::Display for StoreError {
             StoreError::DateOutOfRange(_) => {
                 f.write_str("date out of range (only years 0000 to 9999 can be stored)")
             }
+            StoreError::InvalidIngestion(what) => write!(f, "invalid sync data: {what}"),
             StoreError::SchemaTooNew { database, binary } => write!(
                 f,
                 "the database schema (version {database}) is newer than this Solde \
@@ -107,6 +111,7 @@ impl StoreError {
             StoreError::DuplicateIban => "duplicate_iban",
             StoreError::Forbidden => "forbidden",
             StoreError::DateOutOfRange(_) => "date_out_of_range",
+            StoreError::InvalidIngestion(_) => "invalid_ingestion",
             StoreError::SchemaTooNew { .. } => "schema_too_new",
             StoreError::UnsupportedUrl => "unsupported_url",
             StoreError::Corrupt(_) => "corrupt",

@@ -97,6 +97,11 @@ pub struct RemoteTransaction {
     /// missing ids with [`crate::ids::synthesize_remote_ids`]. Ids only need
     /// to be unique within one account.
     pub remote_id: Option<String>,
+    /// Which of several identical rows this is: the rank among its twins
+    /// (same booking date, amount, currency and normalized label). `Some(0)`
+    /// for a bank id that is unique within the account; `None` when the row
+    /// has no id. Together with `remote_id` it is the engine's ingestion key.
+    pub occurrence_index: Option<u32>,
     pub booking_date: NaiveDate,
     pub value_date: Option<NaiveDate>,
     /// Signed minor units: `-4290` is a 42.90 debit.
@@ -117,6 +122,7 @@ impl RemoteTransaction {
     ) -> Self {
         Self {
             remote_id: None,
+            occurrence_index: None,
             booking_date,
             value_date: None,
             amount_minor,
@@ -127,9 +133,19 @@ impl RemoteTransaction {
     }
 
     /// An empty or whitespace-only id counts as missing (`None`), so it
-    /// gets a synthetic id instead of colliding with other blank ids.
+    /// gets a synthetic id instead of colliding with other blank ids. A real
+    /// bank id is unique within its account, so it gets occurrence index 0.
     pub fn with_remote_id(mut self, remote_id: Option<String>) -> Self {
-        self.remote_id = remote_id.filter(|id| !id.trim().is_empty());
+        match remote_id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => {
+                self.remote_id = Some(id);
+                self.occurrence_index = Some(0);
+            }
+            None => {
+                self.remote_id = None;
+                self.occurrence_index = None;
+            }
+        }
         self
     }
 
@@ -196,11 +212,13 @@ mod tests {
     fn blank_remote_id_counts_as_missing() {
         assert_eq!(tx().with_remote_id(Some(String::new())).remote_id, None);
         assert_eq!(tx().with_remote_id(Some("  \t".to_owned())).remote_id, None);
+        let named = tx().with_remote_id(Some("bank-1".to_owned()));
+        assert_eq!(named.remote_id.as_deref(), Some("bank-1"));
+        assert_eq!(named.occurrence_index, Some(0), "a bank id is unique");
         assert_eq!(
-            tx().with_remote_id(Some("bank-1".to_owned()))
-                .remote_id
-                .as_deref(),
-            Some("bank-1")
+            tx().with_remote_id(Some(String::new())).occurrence_index,
+            None,
+            "no id, no index"
         );
     }
 }
