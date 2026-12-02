@@ -16,13 +16,14 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountId, AccountKind, Currency, Date, Money, Permission, Role, TransactionStatus, UserId,
+    AccountId, AccountKind, ClaimStatus, Currency, Date, Money, Permission, Role, SourceState,
+    TransactionStatus, UserId,
 };
 use solde_services::{
     AccountUpdate, INVITATION_TTL, MAX_AMOUNT_MINOR, NewManualAccount, NewManualTransaction,
     NewMemberInput, ServiceError, ValidationError, Viewer,
 };
-use solde_storage::{SqlStore, Store, Timestamp};
+use solde_storage::{NewAccountClaim, NewAccountSource, NewConnection, SqlStore, Store, Timestamp};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 const PG_URL_VAR: &str = "SOLDE_TEST_DATABASE_URL";
@@ -141,6 +142,7 @@ on_every_backend!(
     sharing_rules,
     bootstrap_and_invitations,
     iban_duplicates_never_leak,
+    claims_never_leak_a_private_account,
     concurrent_duplicate_iban,
     concurrent_share_and_revoke,
     concurrent_delete_and_revoke,
@@ -850,6 +852,184 @@ async fn iban_duplicates_never_leak(store: &dyn Store) {
         |err| matches!(err, ServiceError::DuplicateIban),
         "bob duplicate",
     );
+}
+
+/// A bank connection found an account whose IBAN is another member's private
+/// account: the owner sees the claim on that account, the claimant only a
+/// synthetic placeholder, and only the owner can settle it.
+async fn claims_never_leak_a_private_account(store: &dyn Store) {
+    let (admin, members) = household(
+        store,
+        &[
+            ("Alice Test", "alice@example.test", Role::Member),
+            ("Bob Test", "bob@example.test", Role::Member),
+        ],
+    )
+    .await;
+    let (alice, bob) = (&members[0], &members[1]);
+    let carol = &admin;
+    let s = store;
+
+    let alice_account =
+        solde_services::create_account(s, alice, with_iban("Alice private", FAKE_IBAN))
+            .await
+            .expect("alice account")
+            .account
+            .id;
+
+    // The sync engine records the claim and the quarantined source; this
+    // test drives the same store calls directly.
+    let bob_connection = s
+        .create_connection(NewConnection {
+            household_id: bob.household_id(),
+            owner_user_id: bob.user_id(),
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    let claim = s
+        .create_account_claim(NewAccountClaim {
+            household_id: bob.household_id(),
+            iban: "fr76 0000 0000 0000 0000 0000 000".to_owned(),
+            requester_user_id: bob.user_id(),
+            target_account_id: Some(alice_account),
+        })
+        .await
+        .expect("claim");
+    s.upsert_account_source(NewAccountSource {
+        account_id: alice_account,
+        connection_id: bob_connection.id,
+        remote_account_id: "CHK-001".to_owned(),
+        authoritative: false,
+        state: SourceState::PendingClaim,
+    })
+    .await
+    .expect("pending source");
+
+    // Bob's placeholder carries no account details, only a masked IBAN.
+    let bob_claims = solde_services::list_claims_for_requester(s, bob)
+        .await
+        .expect("bob claims");
+    assert_eq!(bob_claims.len(), 1);
+    assert_eq!(bob_claims[0].id, claim.id);
+    assert_eq!(bob_claims[0].iban_masked, "**** 0000");
+    assert_eq!(bob_claims[0].status, ClaimStatus::Pending);
+
+    // Alice sees the claim on the account she owns, with the requester's name.
+    let alice_claims = solde_services::list_claims_for_owner(s, alice)
+        .await
+        .expect("alice claims");
+    assert_eq!(alice_claims.len(), 1);
+    assert_eq!(alice_claims[0].claim.id, claim.id);
+    assert_eq!(alice_claims[0].requester_name, "Bob Test");
+
+    // Another member sees nothing, on either side.
+    assert!(
+        solde_services::list_claims_for_owner(s, carol)
+            .await
+            .expect("carol owner")
+            .is_empty()
+    );
+    assert!(
+        solde_services::list_claims_for_requester(s, carol)
+            .await
+            .expect("carol claims")
+            .is_empty()
+    );
+    assert!(
+        solde_services::list_claims_for_owner(s, bob)
+            .await
+            .expect("bob is not an owner")
+            .is_empty()
+    );
+
+    // Only Alice may settle the claim; Bob and Carol answer NotFound.
+    assert_not_found(
+        solde_services::accept_claim(s, bob, claim.id, Permission::Read).await,
+        "bob accept",
+    );
+    assert_not_found(
+        solde_services::refuse_claim(s, bob, claim.id).await,
+        "bob refuse",
+    );
+    assert_not_found(
+        solde_services::accept_claim(s, carol, claim.id, Permission::Read).await,
+        "carol accept",
+    );
+
+    // Accepting grants the access; the quarantined source is activated too.
+    solde_services::accept_claim(s, alice, claim.id, Permission::Read)
+        .await
+        .expect("accept");
+    assert!(visible_set(s, bob).await.contains(&alice_account));
+    let bob_claims = solde_services::list_claims_for_requester(s, bob)
+        .await
+        .expect("bob claims");
+    assert_eq!(bob_claims[0].status, ClaimStatus::Accepted);
+    assert!(
+        solde_services::list_transactions(s, bob, alice_account, 10)
+            .await
+            .expect("transactions")
+            .is_empty(),
+        "nothing was written before the share"
+    );
+
+    // A refusal is durable; accepting the same claim afterwards conflicts.
+    let other = solde_services::create_account(
+        s,
+        alice,
+        with_iban("Alice other", "FR76 0000 0000 0000 0000 0000 097"),
+    )
+    .await
+    .expect("other account")
+    .account
+    .id;
+    let refused = s
+        .create_account_claim(NewAccountClaim {
+            household_id: bob.household_id(),
+            iban: "FR7600000000000000000000097".to_owned(),
+            requester_user_id: bob.user_id(),
+            target_account_id: Some(other),
+        })
+        .await
+        .expect("second claim");
+    solde_services::refuse_claim(s, alice, refused.id)
+        .await
+        .expect("refuse");
+    expect_error(
+        solde_services::accept_claim(s, alice, refused.id, Permission::Read).await,
+        |err| matches!(err, ServiceError::Conflict),
+        "accept a refused claim",
+    );
+    let listed = solde_services::list_claims_for_owner(s, alice)
+        .await
+        .expect("owner");
+    let listed = listed
+        .iter()
+        .find(|claim| claim.claim.id == refused.id)
+        .expect("still listed");
+    assert_eq!(listed.claim.status, ClaimStatus::Refused);
+    assert!(
+        !visible_set(s, bob).await.contains(&other),
+        "a refusal grants nothing"
+    );
+
+    // An explicit share afterwards is an agreement: it settles the refusal
+    // instead of leaving a refused claim next to an active source.
+    solde_services::share_account(s, alice, other, bob.user_id(), Permission::Read)
+        .await
+        .expect("share after refusal");
+    let settled = solde_services::list_claims_for_owner(s, alice)
+        .await
+        .expect("owner");
+    let settled = settled
+        .iter()
+        .find(|claim| claim.claim.id == refused.id)
+        .expect("still listed");
+    assert_eq!(settled.claim.status, ClaimStatus::Accepted);
+    assert!(visible_set(s, bob).await.contains(&other));
 }
 
 /// How many times each race below is replayed: enough to hit the window

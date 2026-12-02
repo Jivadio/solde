@@ -95,6 +95,10 @@ define_id!(
     AccountSourceId,
     "Identifies a [`crate::AccountSource`] (one connection feeding one account)."
 );
+define_id!(
+    AccountClaimId,
+    "Identifies a claim on an account another member owns (see [`crate::ClaimStatus`])."
+);
 define_id!(TransactionId, "Identifies a [`crate::Transaction`].");
 define_id!(
     SyncJobId,

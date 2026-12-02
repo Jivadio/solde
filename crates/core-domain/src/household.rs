@@ -246,6 +246,27 @@ pub fn authoritative_source(sources: &[AccountSource]) -> Option<&AccountSource>
     }
 }
 
+/// Where a member's claim on another member's account stands.
+///
+/// A claim records that one member's bank connection discovered an account
+/// whose IBAN is another member's private account. Until it is accepted the
+/// source feeding that connection is quarantined: nothing is written into the
+/// account and no access is granted. A refusal is durable: the same IBAN is
+/// never claimed again for that member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ClaimStatus {
+    /// Waiting for the account's owner to share it or refuse.
+    Pending,
+    /// The owner shared the account; the connection may now feed it.
+    Accepted,
+    /// The owner refused; later syncs ignore this IBAN for this member.
+    Refused,
+    /// The account the claim was about was deleted before any decision.
+    /// Nothing was decided: a later account with the same IBAN can be
+    /// claimed again.
+    Cancelled,
+}
+
 /// Booking status of a transaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TransactionStatus {

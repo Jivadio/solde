@@ -12,26 +12,28 @@ use std::collections::{BTreeSet, HashMap};
 use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
-    Account, AccountAccess, AccountId, AccountKind, AccountSource, Action, CategoryId,
-    CategorySource, Connection, ConnectionId, Currency, Date, Household, HouseholdId, Money,
-    Permission, Role, SyncJobId, SyncJobStatus, SyncTriggerKind, Transaction, TransactionId,
-    TransactionStatus, User, UserId, normalize_iban,
+    Account, AccountAccess, AccountClaimId, AccountId, AccountKind, AccountSource, Action,
+    CategoryId, CategorySource, ClaimStatus, Connection, ConnectionId, Currency, Date, Household,
+    HouseholdId, Money, Permission, Role, SourceState, SyncJobId, SyncJobStatus, SyncTriggerKind,
+    Transaction, TransactionId, TransactionStatus, User, UserId, normalize_iban,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
 use crate::StoreError;
 use crate::codec::{
-    category_source_from_text, category_source_to_text, date_from_db, date_to_db,
-    job_status_from_text, job_status_to_text, permission_from_text, permission_to_text,
-    role_from_text, role_to_text, source_state_from_text, source_state_to_text, status_from_text,
-    status_to_text, trigger_kind_from_text, trigger_kind_to_text,
+    category_source_from_text, category_source_to_text, claim_status_from_text,
+    claim_status_to_text, date_from_db, date_to_db, job_status_from_text, job_status_to_text,
+    permission_from_text, permission_to_text, role_from_text, role_to_text, source_state_from_text,
+    source_state_to_text, status_from_text, status_to_text, trigger_kind_from_text,
+    trigger_kind_to_text,
 };
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
-    AccountChanges, ApiToken, ApiTokenId, ConnectionSecrets, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
-    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
+    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
+    NewUser, Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
@@ -108,6 +110,17 @@ macro_rules! connection_columns {
 macro_rules! account_source_columns {
     () => {
         "id, account_id, connection_id, authoritative, state"
+    };
+}
+macro_rules! account_claim_columns {
+    () => {
+        "id, household_id, iban, requester_user_id, target_account_id, status, created_at, decided_at"
+    };
+}
+/// `SELECT <columns> <rest>` as one `&'static str`.
+macro_rules! select {
+    ($columns:ident, $rest:literal) => {
+        concat!("SELECT ", $columns!(), " ", $rest)
     };
 }
 macro_rules! sync_job_columns {
@@ -395,6 +408,20 @@ where
         })
     }
 
+    fn decode_account_claim(row: &DB::Row) -> Result<AccountClaim, StoreError> {
+        Ok(AccountClaim {
+            id: AccountClaimId::from_u128(Self::get_id(row, "id")?),
+            household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
+            iban: row.try_get("iban")?,
+            requester_user_id: UserId::from_u128(Self::get_id(row, "requester_user_id")?),
+            target_account_id: Self::get_opt_id(row, "target_account_id")?
+                .map(AccountId::from_u128),
+            status: claim_status_from_text(&row.try_get::<String, _>("status")?)?,
+            created_at: Self::get_ts(row, "created_at")?,
+            decided_at: Self::get_opt_ts(row, "decided_at")?,
+        })
+    }
+
     fn decode_sync_job(row: &DB::Row) -> Result<SyncJob, StoreError> {
         let attempts = u32::try_from(row.try_get::<i64, _>("attempts")?)
             .map_err(|_| StoreError::Corrupt("sync job attempts"))?;
@@ -530,6 +557,119 @@ where
         }
     }
 
+    /// Activates the pending sources `user_id`'s connections hold on
+    /// `account_id`: the owner shared the account, so those connections may
+    /// feed it now. They stay non-authoritative.
+    async fn activate_pending_sources<'c, E>(
+        executor: E,
+        account_id: AccountId,
+        user_id: UserId,
+    ) -> Result<(), StoreError>
+    where
+        E: Executor<'c, Database = DB>,
+    {
+        sqlx::query(
+            "UPDATE account_sources SET state = $1, authoritative = 0 \
+             WHERE account_id = $2 AND state = $3 \
+             AND connection_id IN (SELECT c.id FROM bank_connections c \
+                 JOIN accounts a ON a.household_id = c.household_id \
+                 WHERE a.id = $2 AND c.owner_user_id = $4)",
+        )
+        .bind(source_state_to_text(SourceState::Active).to_owned())
+        .bind(Self::id(account_id.as_u128()))
+        .bind(source_state_to_text(SourceState::PendingClaim).to_owned())
+        .bind(Self::id(user_id.as_u128()))
+        .execute(executor)
+        .await?;
+        Ok(())
+    }
+
+    /// Upserts one source inside `tx`, keeping at most one authoritative
+    /// source per account.
+    async fn put_account_source(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        source: NewAccountSource,
+    ) -> Result<AccountSource, StoreError> {
+        let result = sqlx::query(
+            "INSERT INTO account_sources \
+             (id, account_id, connection_id, remote_account_id, authoritative, state) \
+             SELECT $1, a.id, c.id, $4, $5, $6 FROM accounts a \
+             JOIN bank_connections c ON c.id = $3 AND c.household_id = a.household_id \
+             WHERE a.id = $2 \
+             ON CONFLICT (connection_id, remote_account_id) DO UPDATE SET \
+               account_id = excluded.account_id, \
+               authoritative = excluded.authoritative, \
+               state = excluded.state",
+        )
+        .bind(Self::id(
+            solde_core_domain::AccountSourceId::from_u128(new_id()).as_u128(),
+        ))
+        .bind(Self::id(source.account_id.as_u128()))
+        .bind(Self::id(source.connection_id.as_u128()))
+        .bind(source.remote_account_id.clone())
+        .bind(i64::from(source.authoritative))
+        .bind(source_state_to_text(source.state).to_owned())
+        .execute(&mut **tx)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::MissingReference);
+        }
+        if source.authoritative {
+            // One authoritative source per account.
+            sqlx::query(
+                "UPDATE account_sources SET authoritative = 0 \
+                 WHERE account_id = $1 AND connection_id <> $2 AND authoritative = 1",
+            )
+            .bind(Self::id(source.account_id.as_u128()))
+            .bind(Self::id(source.connection_id.as_u128()))
+            .execute(&mut **tx)
+            .await?;
+        }
+        let row = sqlx::query(select!(
+            account_source_columns,
+            "FROM account_sources WHERE connection_id = $1 AND remote_account_id = $2"
+        ))
+        .bind(Self::id(source.connection_id.as_u128()))
+        .bind(source.remote_account_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        Self::decode_account_source(&row)
+    }
+
+    /// One claim, read inside `tx`.
+    async fn select_account_claim(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        id: AccountClaimId,
+    ) -> Result<Option<AccountClaim>, StoreError> {
+        let row = sqlx::query(select!(
+            account_claim_columns,
+            "FROM account_claims WHERE id = $1"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&mut **tx)
+        .await?;
+        row.as_ref().map(Self::decode_account_claim).transpose()
+    }
+
+    /// One claim by its natural key, read inside `tx`.
+    async fn select_account_claim_by_key(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        household_id: HouseholdId,
+        iban: &str,
+        requester_user_id: UserId,
+    ) -> Result<Option<AccountClaim>, StoreError> {
+        let row = sqlx::query(select!(
+            account_claim_columns,
+            "FROM account_claims WHERE household_id = $1 AND iban = $2 AND requester_user_id = $3"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .bind(normalize_iban(iban))
+        .bind(Self::id(requester_user_id.as_u128()))
+        .fetch_optional(&mut **tx)
+        .await?;
+        row.as_ref().map(Self::decode_account_claim).transpose()
+    }
+
     /// The connection's active job, read inside `tx`.
     async fn select_active_job(
         tx: &mut sqlx::Transaction<'_, DB>,
@@ -541,13 +681,6 @@ where
             .await?;
         row.as_ref().map(Self::decode_sync_job).transpose()
     }
-}
-
-/// `SELECT <columns> <rest>` as one `&'static str`.
-macro_rules! select {
-    ($columns:ident, $rest:literal) => {
-        concat!("SELECT ", $columns!(), " ", $rest)
-    };
 }
 
 #[async_trait]
@@ -1063,6 +1196,20 @@ where
     async fn delete_account(&self, actor: UserId, id: AccountId) -> Result<bool, StoreError> {
         let mut tx = self.begin_exclusive().await?;
         Self::ensure_actor_allows(&mut tx, actor, id, Action::Delete).await?;
+        // A pending or accepted decision dies with the account; a refusal
+        // stays, with its target cleared by the foreign key, so the IBAN
+        // keeps being ignored for its claimant.
+        sqlx::query(
+            "UPDATE account_claims SET status = $2, decided_at = $3 \
+             WHERE target_account_id = $1 AND status IN ($4, $5)",
+        )
+        .bind(Self::id(id.as_u128()))
+        .bind(claim_status_to_text(ClaimStatus::Cancelled).to_owned())
+        .bind(Self::ts(now()))
+        .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+        .bind(claim_status_to_text(ClaimStatus::Accepted).to_owned())
+        .execute(&mut *tx)
+        .await?;
         let result = sqlx::query("DELETE FROM accounts WHERE id = $1")
             .bind(Self::id(id.as_u128()))
             .execute(&mut *tx)
@@ -1122,6 +1269,23 @@ where
             return Err(StoreError::MissingReference);
         }
         Self::ensure_owner_left(&mut tx, access.account_id).await?;
+        Self::activate_pending_sources(&mut *tx, access.account_id, access.user_id).await?;
+        // An explicit share settles this member's claims on the account: a
+        // pending or refused one becomes accepted, so a refusal never stands
+        // while the source is active.
+        sqlx::query(
+            "UPDATE account_claims SET status = $2, decided_at = $3 \
+             WHERE target_account_id = $1 AND requester_user_id = $4 \
+             AND status IN ($5, $6)",
+        )
+        .bind(Self::id(access.account_id.as_u128()))
+        .bind(claim_status_to_text(ClaimStatus::Accepted).to_owned())
+        .bind(Self::ts(now()))
+        .bind(Self::id(access.user_id.as_u128()))
+        .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+        .bind(claim_status_to_text(ClaimStatus::Refused).to_owned())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -1378,50 +1542,7 @@ where
         source: NewAccountSource,
     ) -> Result<AccountSource, StoreError> {
         let mut tx = self.begin_exclusive().await?;
-        let result = sqlx::query(
-            "INSERT INTO account_sources \
-             (id, account_id, connection_id, remote_account_id, authoritative, state) \
-             SELECT $1, a.id, c.id, $4, $5, $6 FROM accounts a \
-             JOIN bank_connections c ON c.id = $3 AND c.household_id = a.household_id \
-             WHERE a.id = $2 \
-             ON CONFLICT (connection_id, remote_account_id) DO UPDATE SET \
-               account_id = excluded.account_id, \
-               authoritative = excluded.authoritative, \
-               state = excluded.state",
-        )
-        .bind(Self::id(
-            solde_core_domain::AccountSourceId::from_u128(new_id()).as_u128(),
-        ))
-        .bind(Self::id(source.account_id.as_u128()))
-        .bind(Self::id(source.connection_id.as_u128()))
-        .bind(source.remote_account_id.clone())
-        .bind(i64::from(source.authoritative))
-        .bind(source_state_to_text(source.state).to_owned())
-        .execute(&mut *tx)
-        .await?;
-        if DB::rows_affected(&result) == 0 {
-            return Err(StoreError::MissingReference);
-        }
-        if source.authoritative {
-            // One authoritative source per account.
-            sqlx::query(
-                "UPDATE account_sources SET authoritative = 0 \
-                 WHERE account_id = $1 AND connection_id <> $2 AND authoritative = 1",
-            )
-            .bind(Self::id(source.account_id.as_u128()))
-            .bind(Self::id(source.connection_id.as_u128()))
-            .execute(&mut *tx)
-            .await?;
-        }
-        let row = sqlx::query(select!(
-            account_source_columns,
-            "FROM account_sources WHERE connection_id = $1 AND remote_account_id = $2"
-        ))
-        .bind(Self::id(source.connection_id.as_u128()))
-        .bind(source.remote_account_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let stored = Self::decode_account_source(&row)?;
+        let stored = Self::put_account_source(&mut tx, source).await?;
         tx.commit().await?;
         Ok(stored)
     }
@@ -1458,22 +1579,377 @@ where
         .collect()
     }
 
+    async fn connection_source(
+        &self,
+        connection_id: ConnectionId,
+        remote_account_id: &str,
+    ) -> Result<Option<AccountSource>, StoreError> {
+        let row = sqlx::query(select!(
+            account_source_columns,
+            "FROM account_sources WHERE connection_id = $1 AND remote_account_id = $2"
+        ))
+        .bind(Self::id(connection_id.as_u128()))
+        .bind(remote_account_id.to_owned())
+        .fetch_optional(&self.reader)
+        .await?;
+        row.as_ref().map(Self::decode_account_source).transpose()
+    }
+
     async fn connection_source_account(
         &self,
         connection_id: ConnectionId,
         remote_account_id: &str,
     ) -> Result<Option<AccountId>, StoreError> {
-        let row = sqlx::query(
-            "SELECT account_id FROM account_sources \
-             WHERE connection_id = $1 AND remote_account_id = $2",
+        Ok(self
+            .connection_source(connection_id, remote_account_id)
+            .await?
+            .map(|source| source.account_id))
+    }
+
+    // --- Account claims ---------------------------------------------
+
+    async fn create_account_claim(
+        &self,
+        claim: NewAccountClaim,
+    ) -> Result<AccountClaim, StoreError> {
+        let iban = normalize_iban(&claim.iban);
+        if iban.is_empty() {
+            return Err(StoreError::InvalidIngestion("claim iban"));
+        }
+        let mut tx = self.begin_exclusive().await?;
+        if let Some(target) = claim.target_account_id {
+            let exists: i64 = sqlx::query(
+                "SELECT COUNT(*) AS n FROM accounts WHERE id = $1 AND household_id = $2",
+            )
+            .bind(Self::id(target.as_u128()))
+            .bind(Self::id(claim.household_id.as_u128()))
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get("n")?;
+            if exists == 0 {
+                return Err(StoreError::MissingReference);
+            }
+        }
+        sqlx::query(
+            "INSERT INTO account_claims \
+             (id, household_id, iban, requester_user_id, target_account_id, status, created_at) \
+             SELECT $1, u.household_id, $3, u.id, $4, $5, $6 FROM users u \
+             WHERE u.id = $2 AND u.household_id = $7 \
+             ON CONFLICT (household_id, iban, requester_user_id) DO NOTHING",
         )
-        .bind(Self::id(connection_id.as_u128()))
-        .bind(remote_account_id.to_owned())
-        .fetch_optional(&self.reader)
+        .bind(Self::id(new_id()))
+        .bind(Self::id(claim.requester_user_id.as_u128()))
+        .bind(iban.clone())
+        .bind(claim.target_account_id.map(|id| Self::id(id.as_u128())))
+        .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+        .bind(Self::ts(now()))
+        .bind(Self::id(claim.household_id.as_u128()))
+        .execute(&mut *tx)
         .await?;
-        row.as_ref()
-            .map(|row| Ok(AccountId::from_u128(Self::get_id(row, "account_id")?)))
-            .transpose()
+        let row = sqlx::query(select!(
+            account_claim_columns,
+            "FROM account_claims WHERE household_id = $1 AND iban = $2 AND requester_user_id = $3"
+        ))
+        .bind(Self::id(claim.household_id.as_u128()))
+        .bind(iban)
+        .bind(Self::id(claim.requester_user_id.as_u128()))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::MissingReference)?;
+        let stored = Self::decode_account_claim(&row)?;
+        tx.commit().await?;
+        Ok(stored)
+    }
+
+    async fn get_account_claim(
+        &self,
+        id: AccountClaimId,
+    ) -> Result<Option<AccountClaim>, StoreError> {
+        sqlx::query(select!(
+            account_claim_columns,
+            "FROM account_claims WHERE id = $1"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_account_claim)
+        .transpose()
+    }
+
+    async fn account_claim_for_iban(
+        &self,
+        household_id: HouseholdId,
+        iban: &str,
+        requester_user_id: UserId,
+    ) -> Result<Option<AccountClaim>, StoreError> {
+        sqlx::query(select!(
+            account_claim_columns,
+            "FROM account_claims WHERE household_id = $1 AND iban = $2 AND requester_user_id = $3"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .bind(normalize_iban(iban))
+        .bind(Self::id(requester_user_id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_account_claim)
+        .transpose()
+    }
+
+    async fn list_account_claims_for_requester(
+        &self,
+        household_id: HouseholdId,
+        requester_user_id: UserId,
+    ) -> Result<Vec<AccountClaim>, StoreError> {
+        sqlx::query(select!(
+            account_claim_columns,
+            "FROM account_claims WHERE household_id = $1 AND requester_user_id = $2 \
+             ORDER BY created_at, id"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .bind(Self::id(requester_user_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_account_claim)
+        .collect()
+    }
+
+    async fn list_account_claims_for_owner(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+    ) -> Result<Vec<AccountClaim>, StoreError> {
+        sqlx::query(
+            "SELECT c.id, c.household_id, c.iban, c.requester_user_id, c.target_account_id, \
+             c.status, c.created_at, c.decided_at FROM account_claims c \
+             JOIN account_access aa ON aa.account_id = c.target_account_id \
+             WHERE c.household_id = $1 AND aa.user_id = $2 AND aa.permission = $3 \
+             ORDER BY c.created_at, c.id",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .bind(Self::id(owner_user_id.as_u128()))
+        .bind(permission_to_text(Permission::Owner).to_owned())
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_account_claim)
+        .collect()
+    }
+
+    async fn accounts_with_iban(
+        &self,
+        household_id: HouseholdId,
+        iban: &str,
+    ) -> Result<Vec<AccountId>, StoreError> {
+        let iban = normalize_iban(iban);
+        if iban.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query(
+            "SELECT id FROM accounts WHERE household_id = $1 AND iban_normalized = $2 \
+             ORDER BY created_at, id",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .bind(iban)
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(|row| Ok(AccountId::from_u128(Self::get_id(row, "id")?)))
+        .collect()
+    }
+
+    async fn record_account_claim(
+        &self,
+        claim: NewAccountClaim,
+        connection_id: ConnectionId,
+        remote_account_id: &str,
+        now: Timestamp,
+    ) -> Result<ClaimDisposition, StoreError> {
+        let iban = normalize_iban(&claim.iban);
+        if iban.is_empty() {
+            return Err(StoreError::InvalidIngestion("claim iban"));
+        }
+        let Some(target) = claim.target_account_id else {
+            return Err(StoreError::MissingReference);
+        };
+        let mut tx = self.begin_exclusive().await?;
+        let target_exists: i64 =
+            sqlx::query("SELECT COUNT(*) AS n FROM accounts WHERE id = $1 AND household_id = $2")
+                .bind(Self::id(target.as_u128()))
+                .bind(Self::id(claim.household_id.as_u128()))
+                .fetch_one(&mut *tx)
+                .await?
+                .try_get("n")?;
+        if target_exists == 0 {
+            return Err(StoreError::MissingReference);
+        }
+
+        let existing = Self::select_account_claim_by_key(
+            &mut tx,
+            claim.household_id,
+            &iban,
+            claim.requester_user_id,
+        )
+        .await?;
+        let (disposition, state) = match existing {
+            Some(existing) => match existing.status {
+                ClaimStatus::Refused => {
+                    tx.commit().await?;
+                    return Ok(ClaimDisposition::Refused);
+                }
+                ClaimStatus::Accepted => (ClaimDisposition::Active, SourceState::Active),
+                ClaimStatus::Pending => {
+                    if existing.target_account_id != Some(target) {
+                        sqlx::query(
+                            "UPDATE account_claims SET target_account_id = $2 WHERE id = $1",
+                        )
+                        .bind(Self::id(existing.id.as_u128()))
+                        .bind(Self::id(target.as_u128()))
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    (ClaimDisposition::Pending, SourceState::PendingClaim)
+                }
+                ClaimStatus::Cancelled => {
+                    // The account it was about is gone: this is a new one
+                    // with the same IBAN, so ask the owner again.
+                    sqlx::query(
+                        "UPDATE account_claims SET status = $2, target_account_id = $3, \
+                         decided_at = NULL WHERE id = $1",
+                    )
+                    .bind(Self::id(existing.id.as_u128()))
+                    .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+                    .bind(Self::id(target.as_u128()))
+                    .execute(&mut *tx)
+                    .await?;
+                    (ClaimDisposition::Pending, SourceState::PendingClaim)
+                }
+            },
+            None => {
+                sqlx::query(
+                    "INSERT INTO account_claims \
+                     (id, household_id, iban, requester_user_id, target_account_id, status, \
+                      created_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                )
+                .bind(Self::id(new_id()))
+                .bind(Self::id(claim.household_id.as_u128()))
+                .bind(iban.clone())
+                .bind(Self::id(claim.requester_user_id.as_u128()))
+                .bind(Self::id(target.as_u128()))
+                .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+                .bind(Self::ts(now))
+                .execute(&mut *tx)
+                .await?;
+                (ClaimDisposition::Pending, SourceState::PendingClaim)
+            }
+        };
+        Self::put_account_source(
+            &mut tx,
+            NewAccountSource {
+                account_id: target,
+                connection_id,
+                remote_account_id: remote_account_id.to_owned(),
+                authoritative: false,
+                state,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(disposition)
+    }
+
+    async fn refuse_account_claim(
+        &self,
+        actor: UserId,
+        id: AccountClaimId,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let claim = Self::select_account_claim(&mut tx, id)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let target = claim.target_account_id.ok_or(StoreError::NotFound)?;
+        Self::ensure_actor_allows(&mut tx, actor, target, Action::Share).await?;
+        match claim.status {
+            ClaimStatus::Refused => return Ok(false),
+            ClaimStatus::Accepted => return Err(StoreError::Conflict),
+            ClaimStatus::Cancelled => return Err(StoreError::NotFound),
+            ClaimStatus::Pending => {}
+        }
+        let result = sqlx::query(
+            "UPDATE account_claims SET status = $2, decided_at = $3 \
+             WHERE id = $1 AND status = $4",
+        )
+        .bind(Self::id(id.as_u128()))
+        .bind(claim_status_to_text(ClaimStatus::Refused).to_owned())
+        .bind(Self::ts(now))
+        .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+        .execute(&mut *tx)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::Conflict);
+        }
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn accept_account_claim(
+        &self,
+        actor: UserId,
+        id: AccountClaimId,
+        permission: Permission,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let claim = Self::select_account_claim(&mut tx, id)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let target = claim.target_account_id.ok_or(StoreError::NotFound)?;
+        Self::ensure_actor_allows(&mut tx, actor, target, Action::Share).await?;
+        match claim.status {
+            ClaimStatus::Accepted => return Ok(false),
+            ClaimStatus::Refused => return Err(StoreError::Conflict),
+            ClaimStatus::Cancelled => return Err(StoreError::NotFound),
+            ClaimStatus::Pending => {}
+        }
+        // Accepting never downgrades a stronger grant the requester already
+        // holds (a plain share may, explicitly).
+        let current: Option<Permission> = sqlx::query(
+            "SELECT permission FROM account_access WHERE account_id = $1 AND user_id = $2",
+        )
+        .bind(Self::id(target.as_u128()))
+        .bind(Self::id(claim.requester_user_id.as_u128()))
+        .fetch_optional(&mut *tx)
+        .await?
+        .as_ref()
+        .map(|row| permission_from_text(&row.try_get::<String, _>("permission")?))
+        .transpose()?;
+        let effective = current
+            .map(|held| held.max(permission))
+            .unwrap_or(permission);
+        if !Self::insert_access(&mut *tx, target, claim.requester_user_id, effective).await? {
+            return Err(StoreError::MissingReference);
+        }
+        Self::ensure_owner_left(&mut tx, target).await?;
+        Self::activate_pending_sources(&mut *tx, target, claim.requester_user_id).await?;
+        let result = sqlx::query(
+            "UPDATE account_claims SET status = $2, decided_at = $3 \
+             WHERE id = $1 AND status = $4",
+        )
+        .bind(Self::id(id.as_u128()))
+        .bind(claim_status_to_text(ClaimStatus::Accepted).to_owned())
+        .bind(Self::ts(now))
+        .bind(claim_status_to_text(ClaimStatus::Pending).to_owned())
+        .execute(&mut *tx)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::Conflict);
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     // --- Sync jobs and schedules -------------------------------------

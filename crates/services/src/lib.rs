@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Use cases shared by the API, MCP and desktop: [`Viewer`], authorization
-//! and the household, account, sharing and manual-transaction workflows.
+//! and the household, account, discovery-claim, sharing and
+//! manual-transaction workflows.
 //!
 //! Must never depend (even transitively) on `solde-secrets`.
 //!
@@ -32,6 +33,7 @@
 
 mod accounts;
 mod auth;
+mod claims;
 mod email;
 mod error;
 mod household;
@@ -47,6 +49,10 @@ pub use accounts::{
 pub use auth::{
     CreatedApiToken, OpenedSession, SESSION_TTL, api_token_viewer, close_session, create_api_token,
     delete_api_token, find_credentials, list_api_tokens, open_session, session_viewer,
+};
+pub use claims::{
+    OwnedClaim, PendingClaim, accept_claim, list_claims_for_owner, list_claims_for_requester,
+    refuse_claim,
 };
 pub use email::normalize_email;
 pub use error::{MAX_AMOUNT_MINOR, ServiceError, ValidationError};
@@ -65,8 +71,9 @@ pub use viewer::{Viewer, visible_account_ids};
 // The storage types callers need (the API, MCP, the server binary and the
 // sync engine), so they reach the store only through this crate.
 pub use solde_storage::{
-    AccountChanges, ApiToken, ApiTokenId, Backend, ConnectionSecrets, IncomingTransaction,
-    Invitation, InvitationId, NewAccount, NewAccountSource, NewConnection, NewSyncJob,
-    SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
+    AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, ClaimDisposition,
+    ClaimStatus, ConnectionSecrets, IncomingTransaction, Invitation, InvitationId, NewAccount,
+    NewAccountClaim, NewAccountSource, NewConnection, NewSyncJob, SCHEMA_VERSION, Session, Store,
+    StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule,
+    Timestamp, UserCredentials, connect,
 };

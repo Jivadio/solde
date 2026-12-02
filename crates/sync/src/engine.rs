@@ -28,11 +28,15 @@ use solde_connector_sdk::{
     BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialSet,
     LoginContext, SessionBlob, Tz,
 };
-use solde_core_domain::{Connection, ConnectionId, SourceState, SyncJobStatus, SyncTriggerKind};
+use solde_core_domain::{
+    AccountId, Action, Connection, ConnectionId, Permission, SourceState, SyncJobStatus,
+    SyncTriggerKind, normalize_iban, permission_on,
+};
 use solde_secrets::{MasterKey, Sealed, Vault};
 use solde_services::{
-    AccountChanges, ConnectionSecrets, NewAccount, NewAccountSource, NewSyncJob, Store, StoreError,
-    SyncJob, SyncJobLease, SyncJobOutcome, Timestamp,
+    AccountChanges, ClaimDisposition, ConnectionSecrets, NewAccount, NewAccountClaim,
+    NewAccountSource, NewSyncJob, Store, StoreError, SyncJob, SyncJobLease, SyncJobOutcome,
+    Timestamp,
 };
 use solde_sync_facade::{
     ChallengeIntake, ChallengeView, CredentialInput, CredentialIntake, FacadeError,
@@ -211,6 +215,23 @@ fn view(job: &SyncJob) -> SyncJobView {
         connection: job.connection_id,
         status: facade_status(job.status),
     }
+}
+
+/// What the engine may do with one remote account it found.
+enum Discovered {
+    /// Transactions and balance may be written into this account.
+    Active {
+        account: AccountId,
+        /// Whether the engine just created the account, so its owner grant is
+        /// not in the access snapshot the run took before the loop.
+        created: bool,
+    },
+    /// Nothing may be written: the source waits for the account's owner, or
+    /// the claim was refused.
+    Quarantined,
+    /// The bank account cannot be mapped safely (several household accounts
+    /// share its IBAN). Nothing is written, and the job goes on.
+    Skipped(&'static str),
 }
 
 /// The sync engine of one process.
@@ -400,8 +421,49 @@ impl SyncEngine {
             built.clock.last_complete_day() - chrono::Duration::days(self.config.backfill_days);
         let covered_from = mapping::date(since).map_err(|_| SyncError::Invalid("date"))?;
 
+        // Access as it stood when the job started: a created account always
+        // belongs to the connection owner (its grant is new), every other one
+        // is checked against this snapshot.
+        let accesses = self
+            .store
+            .list_household_access(connection.household_id)
+            .await?;
         for remote in accounts {
-            let account_id = self.account_for(&connection, &remote).await?;
+            let (account_id, created) = match self.account_for(&connection, &remote).await? {
+                Discovered::Quarantined => {
+                    tracing::debug!(
+                        connection = %connection.id,
+                        remote = %remote.remote_id.as_str(),
+                        "account quarantined until its owner decides; nothing written"
+                    );
+                    continue;
+                }
+                Discovered::Skipped(reason) => {
+                    tracing::warn!(
+                        connection = %connection.id,
+                        remote = %remote.remote_id.as_str(),
+                        reason,
+                        "account skipped: its IBAN matches several household accounts"
+                    );
+                    continue;
+                }
+                Discovered::Active { account, created } => (account, created),
+            };
+            let permission = if created {
+                Some(Permission::Owner)
+            } else {
+                permission_on(&accesses, connection.owner_user_id, account_id)
+            };
+            let Some(permission) = permission else {
+                // The owner's access was revoked since the source was
+                // created: never write into an account they can no longer
+                // see.
+                tracing::warn!(
+                    connection = %connection.id,
+                    "the connection owner can no longer see this account; nothing written"
+                );
+                continue;
+            };
             if manifest.capabilities.transactions {
                 let rows = built
                     .connector
@@ -425,8 +487,13 @@ impl SyncEngine {
                     .await?;
             }
             // Positions are not stored yet (M4); the capability is ignored
-            // rather than pretending to keep them.
-            if let Some(balance) = remote.balance_minor {
+            // rather than pretending to keep them. Setting the opening
+            // balance edits the account, which a shared read-only account
+            // does not allow: transactions alone are ingested then.
+            let balance = remote
+                .balance_minor
+                .filter(|_| permission.allows(Action::Edit));
+            if let Some(balance) = balance {
                 self.align_opening_balance(&connection, account_id, balance)
                     .await?;
             }
@@ -441,21 +508,115 @@ impl SyncEngine {
     }
 
     /// The local account a remote one feeds, creating it (and its source) on
-    /// first sight. The account starts with no opening balance: the sync
-    /// sets it from the bank's balance once the fetch is ingested.
+    /// first sight, or recording a claim when its IBAN is another member's
+    /// private account.
+    ///
+    /// Order matters:
+    ///
+    /// 1. an existing source decides (active feeds the account, pending
+    ///    writes nothing);
+    /// 2. no household account carries the IBAN: a new account is created;
+    /// 3. exactly one carries it and the connection owner can see it: this
+    ///    connection feeds the same account, non-authoritative;
+    /// 4. exactly one carries it and the owner cannot see it: a claim is
+    ///    recorded atomically with a quarantined source;
+    /// 5. several carry it: ambiguous, so the account is skipped (the job
+    ///    goes on) instead of guessing or revealing a hidden one.
     async fn account_for(
         &self,
         connection: &Connection,
         remote: &solde_connector_sdk::RemoteAccount,
-    ) -> Result<solde_core_domain::AccountId, SyncError> {
+    ) -> Result<Discovered, SyncError> {
         let remote_key = remote.remote_id.as_str().to_owned();
-        if let Some(account_id) = self
+        if let Some(source) = self
             .store
-            .connection_source_account(connection.id, &remote_key)
+            .connection_source(connection.id, &remote_key)
             .await?
         {
-            return Ok(account_id);
+            return Ok(match source.state {
+                SourceState::Active => Discovered::Active {
+                    account: source.account_id,
+                    created: false,
+                },
+                SourceState::PendingClaim => Discovered::Quarantined,
+            });
         }
+        let Some(iban) = remote
+            .iban
+            .as_deref()
+            .map(normalize_iban)
+            .filter(|iban| !iban.is_empty())
+        else {
+            return self.create_account(connection, remote, &remote_key).await;
+        };
+
+        let matches = self
+            .store
+            .accounts_with_iban(connection.household_id, &iban)
+            .await?;
+        let [target] = matches.as_slice() else {
+            return match matches.len() {
+                0 => self.create_account(connection, remote, &remote_key).await,
+                _ => Ok(Discovered::Skipped("ambiguous IBAN")),
+            };
+        };
+
+        let accesses = self
+            .store
+            .list_household_access(connection.household_id)
+            .await?;
+        if permission_on(&accesses, connection.owner_user_id, *target).is_some() {
+            // Already shared (or owned): this connection feeds the same
+            // account, without taking authority from its current source.
+            let authoritative = self.store.list_account_sources(*target).await?.is_empty();
+            self.store
+                .upsert_account_source(NewAccountSource {
+                    account_id: *target,
+                    connection_id: connection.id,
+                    remote_account_id: remote_key,
+                    authoritative,
+                    state: SourceState::Active,
+                })
+                .await?;
+            return Ok(Discovered::Active {
+                account: *target,
+                created: false,
+            });
+        }
+
+        // One private account: record the claim and this connection's
+        // quarantined source in one transaction, so an acceptance that races
+        // with this sync can never be undone.
+        let disposition = self
+            .store
+            .record_account_claim(
+                NewAccountClaim {
+                    household_id: connection.household_id,
+                    iban,
+                    requester_user_id: connection.owner_user_id,
+                    target_account_id: Some(*target),
+                },
+                connection.id,
+                &remote_key,
+                Utc::now(),
+            )
+            .await?;
+        Ok(match disposition {
+            ClaimDisposition::Active => Discovered::Active {
+                account: *target,
+                created: false,
+            },
+            ClaimDisposition::Pending | ClaimDisposition::Refused => Discovered::Quarantined,
+        })
+    }
+
+    /// Creates a new account for a remote one and its authoritative source.
+    async fn create_account(
+        &self,
+        connection: &Connection,
+        remote: &solde_connector_sdk::RemoteAccount,
+        remote_key: &str,
+    ) -> Result<Discovered, SyncError> {
         let currency = mapping::currency(remote.currency)
             .map_err(|_| SyncError::Invalid("account currency"))?;
         let account = self
@@ -476,12 +637,15 @@ impl SyncEngine {
             .upsert_account_source(NewAccountSource {
                 account_id: account.id,
                 connection_id: connection.id,
-                remote_account_id: remote_key,
+                remote_account_id: remote_key.to_owned(),
                 authoritative: true,
                 state: SourceState::Active,
             })
             .await?;
-        Ok(account.id)
+        Ok(Discovered::Active {
+            account: account.id,
+            created: true,
+        })
     }
 
     /// Stores the bank's current balance as the account's opening balance.

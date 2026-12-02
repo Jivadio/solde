@@ -27,6 +27,9 @@ pub enum ServiceError {
     DuplicateIban,
     /// The change would leave the account without any owner.
     LastOwner,
+    /// The entity changed state since it was read, so the request no longer
+    /// applies (for example accepting a claim that was already refused).
+    Conflict,
     /// The invitation was already used, so it can no longer be revoked.
     InvitationAccepted,
     /// The operating system's random source failed (no token generated).
@@ -74,6 +77,7 @@ impl fmt::Display for ServiceError {
                 f.write_str("you already have an account with this IBAN")
             }
             ServiceError::LastOwner => f.write_str("an account must keep at least one owner"),
+            ServiceError::Conflict => f.write_str("conflicts with the current state"),
             ServiceError::InvitationAccepted => f.write_str("the invitation was already used"),
             ServiceError::RandomUnavailable => f.write_str("random source unavailable"),
             ServiceError::Storage(err) => write!(f, "storage error: {err}"),
@@ -123,6 +127,7 @@ impl From<StoreError> for ServiceError {
             StoreError::LastOwner => ServiceError::LastOwner,
             StoreError::DuplicateIban => ServiceError::DuplicateIban,
             StoreError::Forbidden => ServiceError::Forbidden,
+            StoreError::Conflict => ServiceError::Conflict,
             StoreError::DateOutOfRange(_) => ServiceError::Invalid(ValidationError::DateOutOfRange),
             other => ServiceError::Storage(other),
         }
