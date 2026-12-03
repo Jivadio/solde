@@ -710,6 +710,12 @@ export interface components {
             challenge?: components["schemas"]["ChallengeDto"] | null;
             /** @description The connector it uses (see `GET /api/v1/connectors`). */
             connector_id: string;
+            /**
+             * Format: date-time
+             * @description When the bank announced its consent or session will stop working, in
+             *     RFC 3339 UTC, or `null` when it announced nothing.
+             */
+            consent_valid_until?: string | null;
             /** Format: uuid */
             id: string;
             latest_job?: components["schemas"]["SyncJobDto"] | null;

@@ -47,6 +47,47 @@ describe('banks screen', () => {
     ).toBeEnabled();
   });
 
+  it('warns when the bank consent is about to expire', async () => {
+    const soon = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    installFakeApi(
+      signedIn({
+        connections: [fakeConnection({ consent_valid_until: soon })],
+      }),
+    );
+    renderApp('/connections');
+    const card = await screen.findByRole('region', { name: 'Fake Bank' });
+    expect(
+      within(card).getByText(/^Consent for Fake Bank expires on/),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByText('Renew it before then to keep syncing.'),
+    ).toBeInTheDocument();
+  });
+
+  it('keeps action required above the consent notice', async () => {
+    const soon = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
+    installFakeApi(
+      signedIn({
+        connections: [
+          fakeConnection({
+            consent_valid_until: soon,
+            needs_user_action: true,
+          }),
+        ],
+      }),
+    );
+    renderApp('/connections');
+    const card = await screen.findByRole('region', { name: 'Fake Bank' });
+    expect(
+      within(card).queryByText(/^Consent for Fake Bank expires on/),
+    ).not.toBeInTheDocument();
+    expect(
+      within(card).getByText('The bank wants to confirm it’s you.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
+  });
+
   it('offers to connect a bank when there is none', async () => {
     installFakeApi(signedIn());
     renderApp('/connections');

@@ -268,6 +268,13 @@ async fn connections_belong_to_their_owner(store: &dyn Store) {
         .await
         .expect("connection");
     let unknown = solde_core_domain::ConnectionId::from_u128(0xdead);
+    let consent_expiry = now() + chrono::Duration::days(30);
+    assert!(
+        store
+            .set_connection_consent_expiry(connection.id, Some(consent_expiry))
+            .await
+            .expect("set expiry")
+    );
 
     let listed = solde_services::list_connections(store, &alice)
         .await
@@ -276,6 +283,7 @@ async fn connections_belong_to_their_owner(store: &dyn Store) {
     assert_eq!(listed[0].connection.id, connection.id);
     assert_eq!(listed[0].schedule, None);
     assert_eq!(listed[0].active_job, None);
+    assert_eq!(listed[0].consent_valid_until, Some(consent_expiry));
     assert!(
         solde_services::list_connections(store, &admin)
             .await

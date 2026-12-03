@@ -18,11 +18,12 @@ import { Badge, Card, Notice } from '../components/Display';
 import { Menu } from '../components/Menu';
 import { EmptyState } from '../components/States';
 import { useToast } from '../components/Toast';
-import { formatDateTime } from '../lib/dates';
+import { formatDate, formatDateTime } from '../lib/dates';
 import { useFormatLocale } from '../lib/locale';
 import {
   ENABLE_BANKING,
   useConnectorName,
+  useConsentNotice,
   useSyncNow,
 } from '../sync/connections';
 import { isRunning, useSyncEvents } from '../sync/SyncEvents';
@@ -215,6 +216,10 @@ function ConnectionCard({
     ? intervalLabel(t, connection.schedule.interval_seconds)
     : t('connections.schedule.off');
 
+  // The bank's consent runs out before the session does; the session's own
+  // "action required" state stays the one that asks for a sync.
+  const consent = useConsentNotice(connection.consent_valid_until);
+
   return (
     <Card
       title={bank}
@@ -257,6 +262,20 @@ function ConnectionCard({
       <p className="caption sd-muted">
         {t('connections.schedule.caption', { schedule })}
       </p>
+
+      {!connection.needs_user_action && consent && (
+        <Notice
+          tone={consent.kind === 'd14' ? 'info' : 'warning'}
+          title={t('connections.consent.title', {
+            bank,
+            date: formatDate(consent.expiresAt.toISOString(), locale),
+          })}
+        >
+          <p>
+            {t(`connections.consent.${consent.kind}`, { days: consent.days })}
+          </p>
+        </Notice>
+      )}
 
       {connection.needs_user_action && (
         <Notice tone="warning" title={t('connections.action.title', { bank })}>

@@ -383,6 +383,10 @@ pub struct ConnectionDto {
     /// The direct connector is broken and the owner did not dismiss the
     /// proposal.
     pub proposal: Option<ProposalDto>,
+    /// When the bank announced its consent or session will stop working, in
+    /// RFC 3339 UTC, or `null` when it announced nothing.
+    #[schema(format = DateTime)]
+    pub consent_valid_until: Option<String>,
 }
 
 impl ConnectionDto {
@@ -413,6 +417,7 @@ impl ConnectionDto {
             challenge: challenge.map(ChallengeDto::from),
             needs_user_action,
             proposal,
+            consent_valid_until: summary.consent_valid_until.map(timestamp),
         }
     }
 }

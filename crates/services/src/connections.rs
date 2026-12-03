@@ -40,6 +40,10 @@ pub struct ConnectionSummary {
     pub latest_job: Option<SyncJob>,
     /// The source choice and the direct connector's health.
     pub source: ConnectionSourceState,
+    /// When the bank announced its consent or session will stop working, if
+    /// it announced it. The UI derives its renewal notices from this; a past
+    /// instant on a healthy session means "unknown", not "expired".
+    pub consent_valid_until: Option<Timestamp>,
 }
 
 /// The connection, if the viewer owns it in their household.
@@ -195,6 +199,7 @@ async fn summary(
             .connection_source_state(id)
             .await?
             .ok_or(ServiceError::NotFound)?,
+        consent_valid_until: store.connection_consent_expiry(id).await?,
         connection,
     })
 }

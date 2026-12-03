@@ -105,6 +105,7 @@ export function fakeConnection(
     challenge: null,
     needs_user_action: false,
     proposal: null,
+    consent_valid_until: null,
     ...overrides,
   };
 }
