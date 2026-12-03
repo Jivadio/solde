@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use solde_connector_sdk::ConnectorManifest;
+use solde_connector_sdk::{ConnectorManifest, CredentialKind, CredentialSet, RsaSigner};
 use zeroize::Zeroizing;
 
 /// A parsed credential blob: field name to wrapped value.
@@ -27,6 +27,8 @@ pub(crate) enum CredentialError {
     MissingField,
     /// A field the connector does not declare.
     UnknownField,
+    /// A signing key that is not an RSA PKCS#8 PEM.
+    InvalidSigningKey,
 }
 
 /// Parses the blob into owned, zeroizing values.
@@ -60,10 +62,50 @@ pub(crate) fn check(fields: &Fields, manifest: &ConnectorManifest) -> Result<(),
     Ok(())
 }
 
+/// Checks that every signing key parses now, when it is submitted: a typo
+/// would otherwise fail every later sync with an opaque job error.
+pub(crate) fn check_signing_keys(
+    fields: &Fields,
+    manifest: &ConnectorManifest,
+) -> Result<(), CredentialError> {
+    for field in manifest
+        .credential_fields
+        .iter()
+        .filter(|field| field.kind == CredentialKind::SigningKey)
+    {
+        let Some(pem) = fields.get(field.name) else {
+            return Err(CredentialError::MissingField);
+        };
+        RsaSigner::from_pkcs8_pem(pem).map_err(|_| CredentialError::InvalidSigningKey)?;
+    }
+    Ok(())
+}
+
+/// The set an interactive login gets: every declared field except the signing
+/// keys, which are never handed over as text.
+pub(crate) fn into_set(fields: Fields, manifest: &ConnectorManifest) -> CredentialSet {
+    let mut set = CredentialSet::new();
+    for (name, mut value) in fields {
+        let signing = manifest
+            .credential_fields
+            .iter()
+            .any(|field| field.kind == CredentialKind::SigningKey && field.name == name);
+        if signing {
+            // Dropped here, so the wrapper wipes it.
+            continue;
+        }
+        // Move the parsed buffer into the set instead of copying it: the set
+        // wipes what it holds, and the emptied wrapper wipes nothing.
+        let owned = std::mem::take(&mut *value);
+        set = set.with(name, owned);
+    }
+    set
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solde_connector_sdk::{CredentialField, Stability};
+    use solde_connector_sdk::{CredentialField, CredentialKind, Stability};
 
     fn manifest() -> ConnectorManifest {
         ConnectorManifest {
@@ -74,12 +116,12 @@ mod tests {
                 CredentialField {
                     name: "username",
                     label: "Username",
-                    secret: false,
+                    kind: CredentialKind::Text,
                 },
                 CredentialField {
                     name: "password",
                     label: "Password",
-                    secret: true,
+                    kind: CredentialKind::Secret,
                 },
             ],
             stability: Stability::Experimental,
@@ -144,5 +186,62 @@ mod tests {
                 .map(|fields| check(&fields, &manifest())),
             Ok(Err(CredentialError::UnknownField))
         );
+    }
+
+    fn signing_manifest() -> ConnectorManifest {
+        ConnectorManifest {
+            id: "signing-bank",
+            display_name: "Signing Bank",
+            capabilities: solde_connector_sdk::Capabilities::none(),
+            credential_fields: vec![
+                CredentialField {
+                    name: "application_id",
+                    label: "Application id",
+                    kind: CredentialKind::Text,
+                },
+                CredentialField {
+                    name: "private_key",
+                    label: "Private key",
+                    kind: CredentialKind::SigningKey,
+                },
+            ],
+            stability: Stability::Experimental,
+        }
+    }
+
+    #[test]
+    fn a_signing_key_never_reaches_the_credential_set() {
+        let blob = serde_json::json!({
+            "application_id": "app-1",
+            "private_key": "not-a-real-key",
+        })
+        .to_string();
+        let fields = parse(&blob).expect("parses");
+        // It is a declared field, so the blob is complete...
+        assert_eq!(check(&fields, &signing_manifest()), Ok(()));
+        // ...but it never travels as text, even to an interactive login.
+        let set = into_set(fields, &signing_manifest());
+        assert_eq!(set.expose("application_id"), Some("app-1"));
+        assert_eq!(
+            set.expose("private_key"),
+            None,
+            "the key stays out of the set"
+        );
+    }
+
+    #[test]
+    fn a_signing_key_that_is_not_rsa_is_refused_at_intake() {
+        let blob = serde_json::json!({
+            "application_id": "app-1",
+            "private_key": "not a PKCS#8 key",
+        })
+        .to_string();
+        let fields = parse(&blob).expect("parses");
+        assert_eq!(
+            check_signing_keys(&fields, &signing_manifest()),
+            Err(CredentialError::InvalidSigningKey)
+        );
+        // A connector without a signing key is unaffected.
+        assert_eq!(check_signing_keys(&fields, &manifest()), Ok(()));
     }
 }

@@ -25,6 +25,8 @@ use tokio::sync::oneshot;
 struct Pending {
     connection: ConnectionId,
     kind: ChallengeKind,
+    /// For a redirect challenge: the page the owner must open.
+    url: Option<String>,
     answer: oneshot::Sender<ChallengeResponse>,
 }
 
@@ -36,6 +38,14 @@ impl fmt::Debug for Pending {
             .field("kind", &self.kind)
             .finish_non_exhaustive()
     }
+}
+
+/// A challenge waiting on one connection, as the facade shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingChallenge {
+    pub id: String,
+    pub kind: ChallengeKind,
+    pub url: Option<String>,
 }
 
 /// Every 2FA challenge currently waiting, across all connections.
@@ -57,13 +67,17 @@ impl ChallengeRegistry {
         }
     }
 
-    /// The challenge waiting on `connection`, if any: its id and kind.
-    pub fn waiting(&self, connection: ConnectionId) -> Option<(String, ChallengeKind)> {
+    /// The challenge waiting on `connection`, if any.
+    pub fn waiting(&self, connection: ConnectionId) -> Option<WaitingChallenge> {
         let pending = self.pending.lock().ok()?;
         pending
             .iter()
             .find(|(_, entry)| entry.connection == connection)
-            .map(|(id, entry)| (id.clone(), entry.kind))
+            .map(|(id, entry)| WaitingChallenge {
+                id: id.clone(),
+                kind: entry.kind,
+                url: entry.url.clone(),
+            })
     }
 
     /// The connection a challenge belongs to, for the ownership check.
@@ -85,7 +99,12 @@ impl ChallengeRegistry {
         }
     }
 
-    fn register(&self, connection: ConnectionId, kind: ChallengeKind) -> Registered<'_> {
+    fn register(
+        &self,
+        connection: ConnectionId,
+        kind: ChallengeKind,
+        url: Option<String>,
+    ) -> Registered<'_> {
         let id = uuid::Uuid::now_v7().to_string();
         let (answer, receiver) = oneshot::channel();
         if let Ok(mut pending) = self.pending.lock() {
@@ -94,6 +113,7 @@ impl ChallengeRegistry {
                 Pending {
                     connection,
                     kind,
+                    url,
                     answer,
                 },
             );
@@ -157,14 +177,16 @@ impl ConnectionChallenges {
 #[async_trait::async_trait]
 impl Interaction for ConnectionChallenges {
     async fn challenge(&self, challenge: Challenge) -> Result<ChallengeResponse, InteractionError> {
-        // The facade only carries codes and approvals today: anything else
-        // cannot be answered, so it is refused rather than left hanging.
-        let kind = match &challenge {
-            Challenge::Otp { .. } => ChallengeKind::OneTimeCode,
-            Challenge::AppValidation { .. } => ChallengeKind::AppApproval,
+        // The facade carries codes, approvals and consent pages: anything
+        // else cannot be answered, so it is refused rather than left hanging.
+        let (kind, url) = match &challenge {
+            Challenge::Otp { .. } => (ChallengeKind::OneTimeCode, None),
+            Challenge::AppValidation { .. } => (ChallengeKind::AppApproval, None),
+            // The consent page is public; it is shown to the owner as is.
+            Challenge::Redirect { url, .. } => (ChallengeKind::Redirect, Some(url.clone())),
             _ => return Err(InteractionError::Cancelled),
         };
-        let registered = self.registry.register(self.connection, kind);
+        let registered = self.registry.register(self.connection, kind, url);
         tracing::info!(
             challenge = registered.id(),
             ?kind,
@@ -174,13 +196,22 @@ impl Interaction for ConnectionChallenges {
     }
 }
 
-/// The answer to send for one kind of challenge: the text for a code, and
-/// nothing for an approval.
-pub(crate) fn response(kind: ChallengeKind, text: String) -> ChallengeResponse {
-    match kind {
+/// The answer to send for one kind of challenge: the text for a code, the
+/// callback URL for a consent page, and nothing for an approval. `None` for a
+/// kind this build does not know (it never registers one).
+pub(crate) fn response(kind: ChallengeKind, text: String) -> Option<ChallengeResponse> {
+    Some(match kind {
         ChallengeKind::OneTimeCode => ChallengeResponse::Code(SecretString::new(text)),
         ChallengeKind::AppApproval => ChallengeResponse::Validated,
-    }
+        ChallengeKind::Redirect => ChallengeResponse::Redirected {
+            callback_url: SecretString::new(text),
+        },
+        _ => {
+            // A kind this build does not know: never keep the answer.
+            drop(zeroize::Zeroizing::new(text));
+            return None;
+        }
+    })
 }
 
 #[cfg(test)]
@@ -210,13 +241,50 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        let (id, kind) = registry.waiting(connection()).expect("waiting");
-        assert_eq!(kind, ChallengeKind::OneTimeCode);
-        assert_eq!(registry.connection_of(&id), Some(connection()));
-        assert!(registry.answer(&id, response(kind, "123456".to_owned())));
+        let waiting = registry.waiting(connection()).expect("waiting");
+        assert_eq!(waiting.kind, ChallengeKind::OneTimeCode);
+        assert_eq!(waiting.url, None);
+        assert_eq!(registry.connection_of(&waiting.id), Some(connection()));
+        assert!(registry.answer(
+            &waiting.id,
+            response(waiting.kind, "123456".to_owned()).expect("a known kind")
+        ));
         let answer = waiter.await.expect("task").expect("answer");
         assert!(matches!(answer, ChallengeResponse::Code(_)));
         assert!(registry.waiting(connection()).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_redirect_challenge_carries_its_page() {
+        let registry = Arc::new(ChallengeRegistry::new());
+        let interaction = registry.for_connection(connection());
+        let waiter = tokio::spawn(async move {
+            interaction
+                .challenge(Challenge::Redirect {
+                    label: "Consent".to_owned(),
+                    url: "https://bank.invalid/consent".to_owned(),
+                })
+                .await
+        });
+        for _ in 0..100 {
+            if registry.waiting(connection()).is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let waiting = registry.waiting(connection()).expect("waiting");
+        assert_eq!(waiting.kind, ChallengeKind::Redirect);
+        assert_eq!(waiting.url.as_deref(), Some("https://bank.invalid/consent"));
+        let callback = "https://app.invalid/callback?code=c&state=s";
+        assert!(registry.answer(
+            &waiting.id,
+            response(waiting.kind, callback.to_owned()).expect("a known kind")
+        ));
+        let answer = waiter.await.expect("task").expect("answer");
+        let ChallengeResponse::Redirected { callback_url } = answer else {
+            panic!("a redirect challenge is answered with the callback URL");
+        };
+        assert_eq!(callback_url.expose(), callback);
     }
 
     #[tokio::test]

@@ -147,6 +147,20 @@ The session is persisted as soon as a login succeeds, so the next unattended
 run reuses it without any credential and without any 2FA. Credentials are
 opened only for an interactive run.
 
+A connector that authenticates its requests with a **key** rather than a login
+(future Enable Banking) declares that field as `CredentialKind::SigningKey`.
+The engine opens that one field from the sealed credentials for every run,
+unattended ones included, and turns it into a `RequestSigner`: a capability
+that only signs bytes, handed over in `ConnectorEnv`. It never becomes a
+`CredentialSet`, so no connector can read it as text or start a login with it.
+Signing starts no 2FA; the request-marking rules above are unchanged.
+
+`LoginOutcome::valid_until`, when a connector sets it, is the instant the bank
+announced its session will stop working. The engine refuses an already expired
+session before any data call (`SessionExpired`, so `needs_user_action`), and
+the next step, storing it for consent-renewal notices, will use the same
+field.
+
 `CredentialIntake::submit_credential` checks the blob against the connector
 manifest before sealing it: a JSON object of strings, every declared field
 present and filled, nothing else. A malformed blob fails at submission, not

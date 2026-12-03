@@ -39,14 +39,22 @@ impl Clock {
     pub fn today(&self) -> NaiveDate {
         match self.0 {
             Source::Fixed(day) => day,
-            Source::System(zone) => {
+            Source::System(zone) => local_date(zone, self.now()),
+        }
+    }
+
+    /// The current instant the bank's clock shows, in UTC. A fixed clock
+    /// reports midnight UTC of its day (an artefact of determinism, not the
+    /// real time), so replay stays stable.
+    pub fn now(&self) -> DateTime<Utc> {
+        match self.0 {
+            Source::Fixed(day) => day.and_hms_opt(0, 0, 0).unwrap_or_default().and_utc(),
+            Source::System(_) => {
                 let secs = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or_default();
-                let utc = DateTime::from_timestamp(i64::try_from(secs).unwrap_or(0), 0)
-                    .unwrap_or_default();
-                local_date(zone, utc)
+                DateTime::from_timestamp(i64::try_from(secs).unwrap_or(0), 0).unwrap_or_default()
             }
         }
     }
@@ -123,6 +131,13 @@ mod tests {
         let clock = Clock::fixed(day(2026, 1, 15));
         assert_eq!(clock.today(), day(2026, 1, 15));
         assert_eq!(clock.last_complete_day(), day(2026, 1, 14));
+        assert_eq!(
+            clock.now(),
+            DateTime::parse_from_rfc3339("2026-01-15T00:00:00Z")
+                .unwrap()
+                .with_timezone(&Utc),
+            "a fixed clock is midnight UTC, so replays stay deterministic"
+        );
         // The system clock gives a plausible date.
         assert!(Clock::system(Tz::Europe__Paris).today() > day(2025, 1, 1));
     }

@@ -16,8 +16,8 @@
 
 use solde_connector_sdk::{
     BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField,
-    LoginContext, NaiveDate, RemoteAccount, RemoteAccountId, RemoteTransaction, SessionBlob,
-    Stability, async_trait,
+    CredentialKind, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
+    RemoteTransaction, SessionBlob, Stability, async_trait,
 };
 
 /// Connector id: lowercase, unique, same as the crate name suffix and the
@@ -38,12 +38,12 @@ pub fn manifest() -> ConnectorManifest {
             CredentialField {
                 name: "username",
                 label: "Username",
-                secret: false,
+                kind: CredentialKind::Text,
             },
             CredentialField {
                 name: "password",
                 label: "Password",
-                secret: true,
+                kind: CredentialKind::Secret,
             },
         ],
         // Every new direct connector starts Experimental: banks change their
@@ -74,11 +74,14 @@ impl BankConnector for Connector {
         &self,
         ctx: &LoginContext<'_>,
         prev: Option<SessionBlob>,
-    ) -> Result<SessionBlob, ConnectorError> {
+    ) -> Result<LoginOutcome, ConnectorError> {
         // Reuse the saved session when it is still valid: a sync must not
         // trigger an OTP when it does not need to.
         if let Some(prev) = prev {
-            return Ok(prev);
+            // Restate the expiry the bank announced when you know it
+            // (`LoginOutcome::new(prev).with_valid_until(..)`): the app never
+            // decodes your session, and the renewal notices need that date.
+            return Ok(LoginOutcome::new(prev));
         }
         // No credentials are available in Unattended mode, so this fails with
         // `ScaRequired` before anything reaches the bank. Keep that order:

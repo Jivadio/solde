@@ -29,7 +29,9 @@ use crate::browser::{
     SessionOptions,
 };
 use crate::clock::Clock;
-use crate::connector::{BankConnector, ConnectorEnv, ConnectorError, ConnectorManifest};
+use crate::connector::{
+    BankConnector, ConnectorEnv, ConnectorError, ConnectorManifest, LoginOutcome,
+};
 use crate::dto::{
     AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction,
     TransactionStatus,
@@ -102,7 +104,7 @@ pub async fn check_session_holds_no_credentials(connector: &dyn BankConnector) {
     ]);
     let ctx = LoginContext::interactive(&io, creds);
     match connector.login(&ctx, None).await {
-        Ok(session) => assert_session_has_no_credentials(&session, &connector.manifest()),
+        Ok(outcome) => assert_session_has_no_credentials(&outcome.session, &connector.manifest()),
         Err(e) => panic!("interactive login with canary credentials failed: {e}"),
     }
 }
@@ -404,7 +406,7 @@ pub async fn full_sync(
     since: NaiveDate,
 ) -> Result<SyncRun, ConnectorError> {
     let manifest = connector.manifest();
-    let session = connector.login(ctx, prev).await?;
+    let session = connector.login(ctx, prev).await?.session;
     let accounts = connector.accounts(&session).await?;
     let mut transactions = BTreeMap::new();
     let mut positions = BTreeMap::new();
@@ -435,7 +437,7 @@ pub async fn full_sync(
 
 /// What an Unattended login did.
 pub struct UnattendedReport {
-    pub result: Result<SessionBlob, ConnectorError>,
+    pub result: Result<LoginOutcome, ConnectorError>,
     /// Requests sent during the login (method and path).
     pub requests: Vec<RequestSummary>,
 }

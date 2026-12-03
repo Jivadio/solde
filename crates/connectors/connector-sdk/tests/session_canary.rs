@@ -4,7 +4,7 @@
 
 use solde_connector_sdk::testkit::{CANARY, assert_session_has_no_credentials};
 use solde_connector_sdk::{
-    Capabilities, ConnectorManifest, CredentialField, SessionBlob, Stability,
+    Capabilities, ConnectorManifest, CredentialField, CredentialKind, SessionBlob, Stability,
 };
 
 fn manifest() -> ConnectorManifest {
@@ -15,7 +15,7 @@ fn manifest() -> ConnectorManifest {
         credential_fields: vec![CredentialField {
             name: "password",
             label: "Password",
-            secret: true,
+            kind: CredentialKind::Secret,
         }],
         stability: Stability::Experimental,
     }

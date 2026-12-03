@@ -25,8 +25,8 @@ use std::time::Duration;
 use chrono::Utc;
 use solde_connector_sdk::http::{HttpClient, HttpConfig};
 use solde_connector_sdk::{
-    BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialSet,
-    LoginContext, SessionBlob, Tz,
+    BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialKind,
+    CredentialSet, LoginContext, LoginOutcome, RequestSigner, RsaSigner, SessionBlob, Tz,
 };
 use solde_core_domain::{
     AccountId, Action, Connection, ConnectionId, Permission, SourceState, SyncJobStatus,
@@ -110,12 +110,18 @@ pub struct BuiltConnector {
 /// Builds one connector instance per connection.
 pub trait ConnectorSource: Send + Sync {
     /// The connector for `connector_id`, or [`ConnectorError::Unsupported`]
-    /// when it is not registered.
-    fn build(&self, connector_id: &str) -> Result<BuiltConnector, ConnectorError>;
+    /// when it is not registered. `signer` is the connection's signing key,
+    /// when its manifest declares one.
+    fn build(
+        &self,
+        connector_id: &str,
+        signer: Option<Arc<dyn RequestSigner>>,
+    ) -> Result<BuiltConnector, ConnectorError>;
 
     /// The manifest of `connector_id`, when it is registered. Used to check
-    /// submitted credentials before they are sealed, without building a
-    /// connector or touching the network.
+    /// submitted credentials before they are sealed, and to know which field
+    /// holds a signing key, without building a connector or touching the
+    /// network.
     fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest>;
 }
 
@@ -143,12 +149,20 @@ impl Default for RegistryConnectors {
 }
 
 impl ConnectorSource for RegistryConnectors {
-    fn build(&self, connector_id: &str) -> Result<BuiltConnector, ConnectorError> {
+    fn build(
+        &self,
+        connector_id: &str,
+        signer: Option<Arc<dyn RequestSigner>>,
+    ) -> Result<BuiltConnector, ConnectorError> {
         let entry =
             solde_connector_registry::by_id(connector_id).ok_or(ConnectorError::Unsupported)?;
         let clock = Clock::system(self.zone);
         let http = HttpClient::new(HttpConfig::live())?;
-        let connector = (entry.build)(ConnectorEnv::new(http, clock))?;
+        let mut env = ConnectorEnv::new(http, clock);
+        if let Some(signer) = signer {
+            env = env.with_signer(signer);
+        }
+        let connector = (entry.build)(env)?;
         Ok(BuiltConnector { connector, clock })
     }
 
@@ -382,9 +396,16 @@ impl SyncEngine {
     async fn sync(&self, lease: &SyncJobLease) -> Result<(), SyncError> {
         let connection = self.connection(lease.job.connection_id).await?;
         let secrets = self.secrets(connection.id).await?;
+        let declared = self.connectors.manifest(&connection.connector_id);
+        // A signing key (not a credential) is opened for every sync,
+        // unattended ones included: it only signs requests.
+        let signer = match &declared {
+            Some(manifest) => self.open_signer(connection.id, &secrets, manifest)?,
+            None => None,
+        };
         let built = self
             .connectors
-            .build(&connection.connector_id)
+            .build(&connection.connector_id, signer)
             .map_err(SyncError::Connector)?;
         let manifest = built.connector.manifest();
         let previous = self.open_session(connection.id, &secrets)?;
@@ -392,17 +413,34 @@ impl SyncEngine {
         let interactive = self.may_interact(lease, &connection);
         let interaction = self.challenges.for_connection(connection.id);
         let context = if interactive {
-            let credentials = self.open_credentials(connection.id, &secrets.sealed_credentials)?;
+            // Filter with the manifest the signer was opened from, so the two
+            // checks can never disagree.
+            let credentials = self.open_credentials(
+                connection.id,
+                &secrets.sealed_credentials,
+                declared.as_ref().unwrap_or(&manifest),
+            )?;
             LoginContext::interactive(&interaction, credentials)
         } else {
             LoginContext::unattended()
         };
 
-        let session = built
+        let LoginOutcome {
+            session,
+            valid_until,
+        } = built
             .connector
             .login(&context, previous)
             .await
             .map_err(SyncError::Connector)?;
+        // The bank says the session is already over: stop before any data
+        // call, and let the owner re-authorise. The connector's clock decides,
+        // not the wall clock, so a replayed sync stays deterministic.
+        if let Some(expires) = valid_until
+            && expires <= built.clock.now()
+        {
+            return Err(SyncError::Connector(ConnectorError::SessionExpired));
+        }
         // Persist the session at once: the next unattended run reuses it
         // without any credential and without any 2FA.
         let sealed = self.seal(connection.id, SESSION_DOMAIN, session.expose())?;
@@ -747,18 +785,44 @@ impl SyncEngine {
         &self,
         connection: ConnectionId,
         sealed: &str,
+        manifest: &ConnectorManifest,
     ) -> Result<CredentialSet, SyncError> {
         let bytes = self.open(connection, CREDENTIALS_DOMAIN, sealed)?;
         let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
         let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
-        let mut set = CredentialSet::new();
-        for (name, mut value) in fields {
-            // Move the parsed buffer into the set instead of copying it: the
-            // set wipes what it holds, and the emptied wrapper wipes nothing.
-            let owned = std::mem::take(&mut *value);
-            set = set.with(name, owned);
-        }
-        Ok(set)
+        // Signing keys are not credentials: they never reach the connector as
+        // text, even in an interactive run.
+        Ok(credentials::into_set(fields, manifest))
+    }
+
+    /// The signing key of a connection whose manifest declares one, or `None`
+    /// for every other connector.
+    ///
+    /// The key is a field of the sealed credentials, but it never reaches a
+    /// [`CredentialSet`]: it becomes a [`RequestSigner`], which can only sign
+    /// bytes. Unlike a password, it is opened for unattended syncs too.
+    fn open_signer(
+        &self,
+        connection: ConnectionId,
+        secrets: &ConnectionSecrets,
+        manifest: &ConnectorManifest,
+    ) -> Result<Option<Arc<dyn RequestSigner>>, SyncError> {
+        let Some(field) = manifest
+            .credential_fields
+            .iter()
+            .find(|field| field.kind == CredentialKind::SigningKey)
+        else {
+            return Ok(None);
+        };
+        let bytes = self.open(connection, CREDENTIALS_DOMAIN, &secrets.sealed_credentials)?;
+        let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
+        let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
+        let pem = fields
+            .get(field.name)
+            .ok_or(SyncError::Invalid("signing key"))?;
+        let signer =
+            RsaSigner::from_pkcs8_pem(pem).map_err(|_| SyncError::Invalid("signing key"))?;
+        Ok(Some(Arc::new(signer)))
     }
 
     // --- Ownership ----------------------------------------------------
@@ -894,7 +958,11 @@ impl CredentialIntake for SyncEngine {
             .manifest(&connection.connector_id)
             .ok_or(FacadeError::NotFound)?;
         let fields = credentials::parse(input.credential.as_str())
-            .and_then(|fields| credentials::check(&fields, &manifest).map(|()| fields))
+            .and_then(|fields| {
+                credentials::check(&fields, &manifest)?;
+                credentials::check_signing_keys(&fields, &manifest)?;
+                Ok(fields)
+            })
             .map_err(|_| FacadeError::Conflict)?;
         // Owned values: wipe them as soon as the blob is checked, before the
         // original string is sealed.
@@ -926,10 +994,11 @@ impl ChallengeIntake for SyncEngine {
     ) -> Result<Option<ChallengeView>, FacadeError> {
         let connection = self.owned(requester, connection).await?;
         let waiting = self.challenges.waiting(connection.id);
-        Ok(waiting.map(|(challenge_id, kind)| ChallengeView {
-            challenge_id,
+        Ok(waiting.map(|waiting| ChallengeView {
+            challenge_id: waiting.id,
             connection: connection.id,
-            kind,
+            kind: waiting.kind,
+            url: waiting.url,
         }))
     }
 
@@ -944,13 +1013,13 @@ impl ChallengeIntake for SyncEngine {
             None => return Err(FacadeError::NotFound),
         };
         let connection = self.owned(requester, connection).await?;
-        let Some((_, kind)) = self.challenges.waiting(connection.id) else {
+        let Some(waiting) = self.challenges.waiting(connection.id) else {
             return Err(FacadeError::NotFound);
         };
-        if !self.challenges.answer(
-            challenge_id,
-            broker::response(kind, answer.as_str().to_owned()),
-        ) {
+        let Some(response) = broker::response(waiting.kind, answer.as_str().to_owned()) else {
+            return Err(FacadeError::NotFound);
+        };
+        if !self.challenges.answer(challenge_id, response) {
             return Err(FacadeError::NotFound);
         }
         Ok(())

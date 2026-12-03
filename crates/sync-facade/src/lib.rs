@@ -171,8 +171,8 @@ pub enum SyncJobStatus {
     Failed,
 }
 
-/// A 2FA challenge waiting for the connection owner's answer: ids and kind
-/// only, never credentials.
+/// A 2FA challenge waiting for the connection owner's answer: ids, kind and,
+/// for a consent page, the URL to open. Never credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChallengeView {
     /// Opaque challenge id for [`ChallengeIntake::answer_challenge`].
@@ -181,16 +181,25 @@ pub struct ChallengeView {
     pub connection: ConnectionId,
     /// What the owner must do.
     pub kind: ChallengeKind,
+    /// For [`ChallengeKind::Redirect`]: the page the owner must open in their
+    /// browser (a bank or aggregator consent screen). Shown to the connection
+    /// owner only, and only while the challenge waits; never logged, and a
+    /// client must show it rather than navigate to it on its own.
+    pub url: Option<String>,
 }
 
 /// The kinds of 2FA challenges the intake can surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ChallengeKind {
     /// A one-time code the owner types in.
     OneTimeCode,
     /// An approval the owner taps in the bank's own app.
     AppApproval,
+    /// A consent page the owner opens in their browser; the bank then
+    /// redirects back to the app's callback. The answer is that callback URL.
+    Redirect,
 }
 
 /// Why a facade call failed. Never carries secrets or personal data.
@@ -342,10 +351,15 @@ impl Serialize for ChallengeView {
         S: Serializer,
     {
         use serde::ser::SerializeStruct;
-        let mut out = serializer.serialize_struct("ChallengeView", 3)?;
+        let url = self.url.as_ref();
+        let mut out =
+            serializer.serialize_struct("ChallengeView", 3 + usize::from(url.is_some()))?;
         out.serialize_field("challenge_id", &self.challenge_id)?;
         out.serialize_field("connection", &self.connection.to_string())?;
         out.serialize_field("kind", &self.kind)?;
+        if let Some(url) = url {
+            out.serialize_field("url", url)?;
+        }
         out.end()
     }
 }
@@ -360,6 +374,8 @@ impl<'de> Deserialize<'de> for ChallengeView {
             challenge_id: String,
             connection: String,
             kind: ChallengeKind,
+            #[serde(default)]
+            url: Option<String>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -371,6 +387,7 @@ impl<'de> Deserialize<'de> for ChallengeView {
             challenge_id: wire.challenge_id,
             connection,
             kind: wire.kind,
+            url: wire.url,
         })
     }
 }
@@ -496,12 +513,28 @@ mod tests {
             challenge_id: "ch-1".to_owned(),
             connection: connection(),
             kind: ChallengeKind::OneTimeCode,
+            url: None,
         };
         let json = serde_json::to_value(&challenge).expect("serializes");
         assert_eq!(json["kind"], json!("one_time_code"));
+        assert!(json.get("url").is_none(), "a code challenge carries no URL");
         assert_eq!(
             serde_json::from_value::<ChallengeView>(json).expect("round-trips"),
             challenge
+        );
+
+        let consent = ChallengeView {
+            challenge_id: "ch-2".to_owned(),
+            connection: connection(),
+            kind: ChallengeKind::Redirect,
+            url: Some("https://bank.invalid/consent".to_owned()),
+        };
+        let json = serde_json::to_value(&consent).expect("serializes");
+        assert_eq!(json["kind"], json!("redirect"));
+        assert_eq!(json["url"], json!("https://bank.invalid/consent"));
+        assert_eq!(
+            serde_json::from_value::<ChallengeView>(json).expect("round-trips"),
+            consent
         );
     }
 

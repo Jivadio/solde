@@ -46,8 +46,12 @@ struct FixtureConnectors {
 }
 
 impl ConnectorSource for FixtureConnectors {
-    fn build(&self, connector_id: &str) -> Result<BuiltConnector, ConnectorError> {
-        let mut built = self.inner.build(connector_id)?;
+    fn build(
+        &self,
+        connector_id: &str,
+        signer: Option<std::sync::Arc<dyn solde_connector_sdk::RequestSigner>>,
+    ) -> Result<BuiltConnector, ConnectorError> {
+        let mut built = self.inner.build(connector_id, signer)?;
         built.clock = Clock::fixed(fixture_today());
         Ok(built)
     }
@@ -225,12 +229,12 @@ async fn unattended_syncs_wait_for_the_owner_then_an_interactive_one_runs() {
     });
     let mut otp_answers = 0;
     let status = loop {
-        if let Some((challenge_id, kind)) = challenges.waiting(connection) {
-            assert_eq!(kind, ChallengeKind::OneTimeCode);
+        if let Some(waiting) = challenges.waiting(connection) {
+            assert_eq!(waiting.kind, ChallengeKind::OneTimeCode);
             engine
                 .answer_challenge(
                     requester,
-                    &challenge_id,
+                    &waiting.id,
                     SecretString::new("123456".to_owned()),
                 )
                 .await
@@ -395,12 +399,12 @@ async fn the_lease_is_renewed_while_a_challenge_waits() {
         .expect("a lease while running");
     assert!(renewed > first, "the heartbeat must keep the lease alive");
 
-    let (challenge_id, kind) = challenges.waiting(connection).expect("challenge");
-    assert_eq!(kind, ChallengeKind::OneTimeCode);
+    let waiting = challenges.waiting(connection).expect("challenge");
+    assert_eq!(waiting.kind, ChallengeKind::OneTimeCode);
     engine
         .answer_challenge(
             requester,
-            &challenge_id,
+            &waiting.id,
             SecretString::new("123456".to_owned()),
         )
         .await
@@ -567,12 +571,12 @@ async fn run_interactive(
         async move { engine.poll_once(Utc::now()).await }
     });
     loop {
-        if let Some((challenge_id, kind)) = challenges.waiting(connection) {
-            assert_eq!(kind, ChallengeKind::OneTimeCode);
+        if let Some(waiting) = challenges.waiting(connection) {
+            assert_eq!(waiting.kind, ChallengeKind::OneTimeCode);
             engine
                 .answer_challenge(
                     requester,
-                    &challenge_id,
+                    &waiting.id,
                     SecretString::new("123456".to_owned()),
                 )
                 .await
