@@ -11,11 +11,13 @@ const MESSAGES = {
   date_out_of_range: 'errors.date_out_of_range',
   duplicate_iban: 'errors.duplicate_iban',
   email_taken: 'errors.email_taken',
+  enable_banking_required: 'errors.enable_banking_required',
   empty_label: 'errors.empty_label',
   empty_name: 'errors.empty_name',
   forbidden: 'errors.forbidden',
   internal: 'errors.internal',
   invalid_body: 'errors.invalid_request',
+  invalid_credential: 'errors.invalid_credential',
   invalid_credentials: 'errors.invalid_credentials',
   invalid_currency: 'errors.invalid_currency',
   invalid_date: 'errors.invalid_date',
@@ -23,6 +25,7 @@ const MESSAGES = {
   invalid_expiry: 'errors.invalid_expiry',
   invalid_iban: 'errors.invalid_iban',
   invalid_input: 'errors.invalid_request',
+  invalid_interval: 'errors.invalid_interval',
   invalid_limit: 'errors.invalid_request',
   invalid_query: 'errors.invalid_request',
   invalid_setup_code: 'errors.invalid_setup_code',
@@ -34,13 +37,19 @@ const MESSAGES = {
   method_not_allowed: 'errors.invalid_request',
   name_too_long: 'errors.name_too_long',
   network: 'errors.network',
+  no_proposal: 'errors.no_proposal',
+  not_a_direct_connection: 'errors.not_a_direct_connection',
   not_found: 'errors.not_found',
   password_too_long: 'errors.password_too_long',
   password_too_short: 'errors.password_too_short',
   rate_limited: 'errors.rate_limited',
   session_required: 'errors.session_required',
+  source_already_active: 'errors.source_already_active',
+  sync_conflict: 'errors.sync_conflict',
+  sync_unavailable: 'errors.sync_unavailable',
   unauthorized: 'errors.unauthorized',
   unknown: 'errors.unknown',
+  unknown_connector: 'errors.unknown_connector',
 } as const;
 
 export type ErrorKey = (typeof MESSAGES)[keyof typeof MESSAGES];
@@ -67,4 +76,5 @@ export function errorMessage(
 }
 
 /** Screen-specific messages that may replace a generic one. */
-export type OverrideKey = 'join.errors.not_found';
+export type OverrideKey =
+  'join.errors.not_found' | 'challenge.errors.not_found';

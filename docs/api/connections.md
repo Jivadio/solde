@@ -124,3 +124,11 @@ change is missed. When the server shuts down, the stream ends.
 Without the stream (it failed, or a proxy blocks it), poll
 `GET /connections/{id}/challenge` every second or two while a job is
 `running`, and `GET /sync-jobs/{job_id}` until the job is final.
+
+The web app (`apps/web/src/sync/SyncEvents.tsx`) keeps the stream open on
+every signed-in screen. When a sync the member started gets no event within
+five seconds, or a job is found running while the stream is down, it reads
+`GET /connections` (which carries each connection's challenge and active
+job) every two seconds until that job stops running. The Playwright
+scenarios in `apps/web/e2e/` check the dialog with the stream live, refused,
+buffered by a proxy and blocked by the browser.

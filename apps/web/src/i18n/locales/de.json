@@ -27,7 +27,8 @@
     "signOut": "Sign out",
     "overview": "Overview",
     "household": "Household",
-    "memberMenu": "Account menu for {name}"
+    "memberMenu": "Account menu for {name}",
+    "connections": "Banks"
   },
   "insecureCookies": {
     "title": "Your sign-in travels unencrypted",
@@ -341,7 +342,16 @@
     "session_required": "Sign in with your password to do this.",
     "unauthorized": "Your session has ended. Sign in again.",
     "unknown": "Something went wrong. Try again.",
-    "invitation_accepted": "This invitation was already used. The member who joined with it stays in the household."
+    "invitation_accepted": "This invitation was already used. The member who joined with it stays in the household.",
+    "enable_banking_required": "Connect Enable Banking first, then switch this bank to it.",
+    "invalid_credential": "These sign-in details don’t fit this bank. Fill in every field and try again.",
+    "invalid_interval": "Choose an interval between one hour and one week.",
+    "no_proposal": "There’s nothing to switch anymore: the bank’s own connection works again.",
+    "not_a_direct_connection": "An Enable Banking connection has no other source to choose.",
+    "source_already_active": "This bank already uses that source.",
+    "sync_conflict": "A sync is already running for this bank, or it now syncs through Enable Banking. Wait a moment and try again.",
+    "sync_unavailable": "This server doesn’t sync banks.",
+    "unknown_connector": "This server doesn’t offer this bank. Reload the page and choose another one."
   },
   "overview": {
     "title": "Overview",
@@ -355,5 +365,123 @@
     "noTransactions": "No transactions yet. Open an account to add one.",
     "emptyTitle": "Start with your first account",
     "emptyBody": "Solde reads your accounts and never moves money. For now, you add accounts and their transactions by hand; bank connections come later."
+  },
+  "credentials": {
+    "username": "Username",
+    "password": "Password",
+    "pin": "PIN",
+    "phone_number": "Phone number"
+  },
+  "connections": {
+    "title": "Banks",
+    "subtitle": "Your own bank connections. Solde reads your accounts and never moves money. Nobody else in the household sees these.",
+    "listLabel": "Your banks",
+    "emptyTitle": "No bank connected yet",
+    "emptyBody": "Connect a bank and Solde imports its accounts and transactions, on a schedule or when you ask.",
+    "unavailableTitle": "Bank sync is off on this server",
+    "unavailableBody": "This Solde runs without bank sync. Accounts you add by hand still work.",
+    "moreActions": "More actions for {bank}",
+    "syncNow": "Sync now",
+    "syncing": "Syncing…",
+    "syncFailed": "The sync didn’t start",
+    "switchedNote": "{bank} now syncs through Enable Banking. Change it in the bank’s settings.",
+    "disconnect": "Disconnect",
+    "disconnectTitle": "Disconnect {bank}?",
+    "disconnectBody": "Solde forgets the sign-in details and stops syncing this bank. The accounts and transactions it imported stay.",
+    "disconnectFailed": "The bank wasn’t disconnected",
+    "disconnected": "Bank disconnected.",
+    "method": {
+      "direct": "Direct",
+      "enable_banking": "Enable Banking"
+    },
+    "status": {
+      "syncing": "Syncing now.",
+      "action": "Waiting for you.",
+      "actionBadge": "Action required",
+      "failed": "The last sync failed on {at}.",
+      "synced": "Last synced on {at}.",
+      "never": "Not synced yet."
+    },
+    "schedule": {
+      "off": "Automatic sync off",
+      "everyHours": "{count, plural, one {Every hour} other {Every # hours}}",
+      "everyDays": "{count, plural, one {Every day} other {Every # days}}",
+      "caption": "Automatic sync: {schedule}"
+    },
+    "action": {
+      "title": "{bank} needs you",
+      "body": "The bank wants to confirm it’s you. Sync now and answer its security check within five minutes."
+    },
+    "waiting": {
+      "title": "{bank} is waiting for your security check",
+      "body": "Answer it before it expires, five minutes after the bank asked.",
+      "open": "Answer the check"
+    },
+    "proposal": {
+      "title": "{bank}’s direct connection is broken",
+      "switchBody": "Enable Banking can sync {bank} instead. Solde doesn’t switch on its own: you choose.",
+      "setUpBody": "Enable Banking could sync {bank} instead. Connect Enable Banking first; Solde doesn’t switch on its own.",
+      "switch": "Switch to Enable Banking",
+      "setUp": "Connect Enable Banking",
+      "dismiss": "Not now",
+      "switched": "This bank now syncs through Enable Banking."
+    },
+    "banner": {
+      "actionTitle": "{count, plural, one {{bank} needs you to sync it} other {# banks need you to sync them}}",
+      "proposalTitle": "{count, plural, one {{bank}’s direct connection is broken} other {# banks have a broken direct connection}}",
+      "open": "Open Banks"
+    },
+    "add": {
+      "title": "Connect a bank",
+      "intro": "Solde signs in to your bank to read your accounts. It never moves money.",
+      "method": "How to connect",
+      "methodHint": {
+        "direct": "Solde talks to your bank itself, with your bank sign-in details.",
+        "enable_banking": "Enable Banking, a licensed aggregator, reads your bank for Solde. You consent on your bank’s own page."
+      },
+      "bank": "Bank",
+      "experimental": "Experimental: your bank may change its site and break this connection at any time.",
+      "noDirect": "This server offers no direct bank connection.",
+      "noEnableBanking": "This server doesn’t offer Enable Banking.",
+      "fieldRequired": "Fill in this field.",
+      "sealed": "Solde encrypts these details on the server and never shows them again.",
+      "submit": "Connect",
+      "failed": "The bank wasn’t connected",
+      "done": "{bank} connected. Solde is syncing it now."
+    },
+    "settings": {
+      "open": "Settings",
+      "title": "{bank} settings",
+      "source": "Where transactions come from",
+      "sourceHint": "Only the chosen source imports. Enable Banking needs an Enable Banking connection first.",
+      "schedule": "Automatic sync",
+      "scheduleHint": "Automatic syncs never ask for a security check. If the bank wants one, Solde waits for you.",
+      "save": "Save",
+      "saved": "Settings saved.",
+      "failed": "The settings weren’t saved"
+    }
+  },
+  "challenge": {
+    "title": "{bank} asks for a security check",
+    "intro": {
+      "one_time_code": "Enter the code {bank} just sent you.",
+      "app_approval": "Open the {bank} app and approve the sign-in, then come back here.",
+      "redirect": "Open {bank}’s page, consent, then paste the address it sends you back to."
+    },
+    "code": "Code",
+    "address": "Address you were sent back to",
+    "addressHint": "Copy it from the address bar once {bank} is done.",
+    "openBank": "Open {bank}’s page",
+    "timeout": "Your bank waits five minutes. After that, sync again to get a new check.",
+    "later": "Later",
+    "send": "Send",
+    "approved": "I approved it",
+    "sent": "Sent to {bank}. The sync goes on.",
+    "failed": "Your answer wasn’t sent",
+    "errors": {
+      "codeRequired": "Enter the code.",
+      "addressRequired": "Paste the address.",
+      "not_found": "This check isn’t waiting anymore. Sync again to get a new one."
+    }
   }
 }

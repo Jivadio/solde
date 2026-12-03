@@ -576,6 +576,7 @@ A contextual message in the flow: upcoming direct debit, failed sync, goal reach
 - A short bold title + one sentence saying what to do. `action` for a link.
 - One notice per screen. No notice for a trivial confirmation (prefer a toast).
 - The one exception is the shell's own warning: when the server sends the session cookie over plain HTTP (`SOLDE_INSECURE_COOKIES=1`), a `warning` notice heads every screen, for every member, until the setting changes. It cannot be dismissed, it is not an alert, and it links to the self-hosting guide. Admins read which setting it is; members are told to ask their admin about HTTPS.
+- The second shell notice is the bank banner: while a bank waits for its owner ("action required") or offers to switch to Enable Banking, a `warning` notice on every other screen names the bank and links to Banks. The Banks screen shows the detailed banners on each bank's card instead.
 
 ```ts
 interface NoticeProps {
@@ -592,7 +593,7 @@ interface NoticeProps {
 Main mobile navigation, 5 destinations maximum.
 
 - Always icon + label. The active tab gets a `highlight` pill and `aria-current="page"`.
-- Canonical order: Home, Transactions, Budgets, Savings, Profile. Today (M2) it holds Overview, Accounts, Invitations (admins only) and API tokens, the same destinations as the sidebar.
+- Canonical order: Home, Transactions, Budgets, Savings, Profile. Today it holds Overview, Accounts, Banks, Invitations (admins only) and API tokens, the same destinations as the sidebar.
 - Labels are short in every EFIGS language. Check German, the longest, at 390 px.
 
 ```ts
@@ -694,7 +695,7 @@ Structure, top to bottom, gutter `space-4`, gap `space-4`:
 
 What Solde shows today (M2: manual accounts, no bank sync, no budgets), at `/`, inside the `AppShell`:
 
-1. Sidebar: wordmark, household name, Overview (active), Accounts, "Household": Invitations, API tokens; the member menu at the bottom.
+1. Sidebar: wordmark, household name, Overview (active), Accounts, Banks, "Household": Invitations, API tokens; the member menu at the bottom.
 2. `PageHeader`: "Overview", no action (adding an account lives in the grid).
 3. `SummaryCard`: total of the visible accounts with a known balance, per currency, never converted.
 4. "Accounts": an `AccountCard` grid ending with the dashed "Add an account" card.
@@ -703,6 +704,19 @@ What Solde shows today (M2: manual accounts, no bank sync, no budgets), at `/`, 
 On mobile the same column stacks under the top bar, with the tab bar at the bottom. With no account yet, the summary and the grid give way to one `EmptyState` that explains Solde reads accounts and never moves money.
 
 The account screen follows the same frame: `PageHeader` (back to Accounts, badges, "Add a transaction" primary, a `Menu` with "Edit account" and sharing for owners, then details), an inverse balance strip (current balance as the hero, opening balance and this month's money in and out beside it), then the transactions `DataTable`. When the balance is unknown, the strip gives way to a plain card that says so and why; owners get a secondary "Set the balance" button there, which opens the edit dialog reduced to the opening balance, and others read that an owner can set it. Editing opens a dialog with the name and the opening balance only: the type, currency and IBAN never change.
+
+---
+
+# Screen: Banks
+
+The member's own bank connections, at `/connections` (nobody else in the household sees them).
+
+- `PageHeader`: "Banks", one sentence saying Solde reads and never moves money, and "Connect a bank" (primary) once a bank exists; with none, the `EmptyState` holds that action.
+- One `Card` per bank, in a single column: the brand name, a `Badge` for the source (Direct or Enable Banking), a `warning` "Action required" badge when it waits, one line of status ("Last synced on …", "Syncing now.", "The last sync failed on …"), the automatic schedule in `caption`, then "Sync now" (`secondary`, `primary` when action is required; `loading` while a job runs) and a `Menu` with Settings and Disconnect (confirmed).
+- Banners inside the card: `warning` "<bank> needs you" when a sync waits for its owner; `warning` with "Answer the check" when a 2FA dialog was put aside; `info` "<bank>'s direct connection is broken" with "Switch to Enable Banking" (or "Connect Enable Banking" when the member has none yet) and "Not now". The source never changes without the member's click.
+- "Connect a bank" is a `Dialog`: a `SegmentedControl` for the method (Direct or Enable Banking) with one `caption` line explaining it, the bank `Select` for direct connectors (with an "Experimental" hint), then the connector's own fields (secrets masked, a key in a text area) and a `caption` saying the details are encrypted and never shown again. Connecting starts the first sync at once.
+- Settings is a `Dialog`: the same method `SegmentedControl` as the bank's source (direct connections only) and the automatic schedule `Select` (off, every hour to every week).
+- The 2FA dialog opens over any screen as soon as the bank asks: the bank's name in the title, one sentence per kind (a code, an approval in the bank's app, or a consent page opened from a link, never on the member's behalf), a caption saying the bank waits five minutes, "Later" (ghost) and "Send" or "I approved it" (primary). After five minutes it closes by itself and the card asks for action.
 
 ---
 

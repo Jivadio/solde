@@ -22,6 +22,14 @@ export type Access = Schemas['AccessDto'];
 export type User = Schemas['UserDto'];
 export type Invitation = Schemas['InvitationDto'];
 export type ApiToken = Schemas['ApiTokenDto'];
+export type Connector = Schemas['ConnectorDto'];
+export type CredentialField = Schemas['CredentialFieldDto'];
+export type Connection = Schemas['ConnectionDto'];
+export type SyncJob = Schemas['SyncJobDto'];
+export type SyncJobStatus = Schemas['SyncJobStatusDto'];
+export type Challenge = Schemas['ChallengeDto'];
+export type Source = Schemas['SourceDto'];
+export type SyncEvent = Schemas['SyncEventDto'];
 
 /** A failed API call, reduced to the server's stable error `code`. */
 export class ApiError extends Error {
@@ -54,6 +62,11 @@ export const jsonOnMutations: Middleware = {
 function defaultBaseUrl(): string {
   if (typeof window === 'undefined') return '';
   return new URL('.', window.location.href).href.replace(/\/$/, '');
+}
+
+/** The absolute URL of an API path, for clients other than `api` (SSE). */
+export function apiUrl(path: `/api/${string}`): string {
+  return `${defaultBaseUrl()}${path}`;
 }
 
 export const api = createClient<paths>({
