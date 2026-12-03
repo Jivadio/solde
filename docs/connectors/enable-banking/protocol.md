@@ -1,10 +1,11 @@
 # Enable Banking — aggregator protocol
 
 *Status: implemented. Validated offline against Mock-ASPSP-shaped fixtures,
-against the live sandbox API with Mock ASPSP, and against one restricted-
-production Trade Republic account (2026-12-03; no labels, as that bank
-documents). See "Acceptance". Nothing here is a secret: application ids, keys
-and session ids are placeholders.*
+against the live sandbox API with Mock ASPSP, and against restricted-production
+Trade Republic and La Banque Postale accounts (2026-12-03; Trade Republic
+provides no labels, as that bank documents; no joint account was available).
+See "Acceptance". Nothing here is a secret: application ids, keys and session
+ids are placeholders.*
 
 Enable Banking (Espoo, Finland) is a licensed AISP: Solde borrows its
 regulatory standing instead of holding its own. One REST API fronts many
@@ -208,12 +209,17 @@ stored, accounts and transactions imported. Labels are empty, as the vendor
 documents for Trade Republic (amount, currency and booking date only). No
 response data was recorded.
 
+**Restricted production (done, 2026-12-03, La Banque Postale):** consent
+granted for the bank's 180-day maximum and stored, one account and its
+transactions imported, no account quarantined. No response data was recorded.
+
+**Not tested:** a joint account. The maintainer has no access to one, so the
+household question in `docs/spikes/enable-banking.md` stays open; do not
+describe joint accounts as supported.
+
 Still to do, on the maintainer's own accounts:
 
-1. Register a **restricted-production** application with the callback URL
-   above.
-2. Link one real account, confirm the consent flow end to end, and check the
-   `identification_hash` survives a re-consent.
-3. Confirm which balance type the bank marks as its booked balance.
-4. Confirm two identical same-day transactions carry distinct
+1. Confirm the `identification_hash` survives a re-consent.
+2. Confirm which balance type each bank marks as its booked balance.
+3. Confirm two identical same-day transactions carry distinct
    `entry_reference` values, or fall back to synthetic ids.
