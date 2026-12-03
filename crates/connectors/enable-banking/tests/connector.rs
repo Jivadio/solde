@@ -129,8 +129,9 @@ fn day1_full_sync() {
     assert_eq!(rows[3].amount_minor, -1_250);
     assert!(run.transactions[&savings.remote_id].is_empty());
 
-    // auth, sessions, session, 2 balances, 3 checking pages, 2 savings pages.
-    assert_eq!(http.request_count(), 10);
+    // auth, sessions, session, 2 details, 2 balances, 3 checking pages,
+    // 2 savings pages.
+    assert_eq!(http.request_count(), 12);
 }
 
 #[test]

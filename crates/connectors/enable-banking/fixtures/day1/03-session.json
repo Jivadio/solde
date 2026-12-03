@@ -4,26 +4,11 @@
     "status": 200,
     "headers": { "content-type": "application/json" },
     "body": {
-      "session_id": "CANARY-7f3a9c-session",
-      "accounts": [
-        {
-          "uid": "uid-chk",
-          "identification_hash": "hash-chk",
-          "name": "Checking account",
-          "product": "Compte courant",
-          "currency": "EUR",
-          "cash_account_type": "CACC",
-          "account_id": { "iban": "FR7600000000000000000000000" }
-        },
-        {
-          "uid": "uid-sav",
-          "identification_hash": "hash-sav",
-          "name": "Savings",
-          "product": "Livret A",
-          "currency": "EUR",
-          "cash_account_type": "SVGS",
-          "account_id": {}
-        }
+      "status": "AUTHORIZED",
+      "accounts": ["uid-chk", "uid-sav"],
+      "accounts_data": [
+        { "uid": "uid-chk", "identification_hash": "hash-chk" },
+        { "uid": "uid-sav", "identification_hash": "hash-sav" }
       ],
       "access": { "valid_until": "2026-04-15T23:59:59Z" }
     }

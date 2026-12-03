@@ -1,0 +1,16 @@
+{
+  "request": { "method": "GET", "path": "/accounts/uid-sav/details" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "uid": "uid-sav",
+      "identification_hash": "hash-sav",
+      "name": "Savings",
+      "product": "Livret A",
+      "currency": "EUR",
+      "cash_account_type": "SVGS",
+      "account_id": {}
+    }
+  }
+}

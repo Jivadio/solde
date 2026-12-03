@@ -163,9 +163,21 @@ impl EnableBanking {
         }
     }
 
-    /// `GET /sessions/{id}`, signed.
-    async fn session_state(&self, session: &Session) -> Result<WireSession, ConnectorError> {
+    /// `GET /sessions/{id}`, signed. The session lists account ids and stable
+    /// hashes; names, currencies and IBANs come from `GET /accounts/{uid}/details`.
+    async fn session_state(&self, session: &Session) -> Result<WireSessionState, ConnectorError> {
         let url = self.url(&["sessions", &session.session_id])?;
+        let request = self.signed(&session.application_id, HttpRequest::get(url))?;
+        self.send(request).await?.json()
+    }
+
+    /// `GET /accounts/{uid}/details`, signed: one account's metadata.
+    async fn account_details(
+        &self,
+        session: &Session,
+        uid: &str,
+    ) -> Result<WireAccount, ConnectorError> {
+        let url = self.url(&["accounts", uid, "details"])?;
         let request = self.signed(&session.application_id, HttpRequest::get(url))?;
         self.send(request).await?.json()
     }
@@ -208,7 +220,7 @@ impl EnableBanking {
         let state = self.session_state(session).await?;
         let mut found = None;
         if let Ok(mut cache) = self.account_uids.lock() {
-            for wire in &state.accounts {
+            for wire in &state.accounts_data {
                 cache.insert(wire.identification_hash.clone(), wire.uid.clone());
                 if wire.identification_hash == account.as_str() {
                     found = Some(wire.uid.clone());
@@ -414,19 +426,20 @@ impl BankConnector for EnableBanking {
     async fn accounts(&self, blob: &SessionBlob) -> Result<Vec<RemoteAccount>, ConnectorError> {
         let session = Session::read(blob)?;
         let state = self.session_state(&session).await?;
-        let mut uids = HashMap::with_capacity(state.accounts.len());
-        let mut accounts = Vec::with_capacity(state.accounts.len());
-        for wire in &state.accounts {
+        let mut uids = HashMap::with_capacity(state.accounts_data.len());
+        let mut accounts = Vec::with_capacity(state.accounts_data.len());
+        for wire in &state.accounts_data {
             uids.insert(wire.identification_hash.clone(), wire.uid.clone());
-            let currency = currency(wire.currency.as_deref().unwrap_or_default())?;
+            let details = self.account_details(&session, &wire.uid).await?;
+            let currency = currency(details.currency.as_deref().unwrap_or_default())?;
             accounts.push(
                 RemoteAccount::new(
                     RemoteAccountId::new(wire.identification_hash.clone()),
-                    account_kind(wire.cash_account_type.as_deref()),
-                    display_name(wire),
+                    account_kind(details.cash_account_type.as_deref()),
+                    display_name(&details),
                     currency,
                 )
-                .with_iban(wire.account_id.as_ref().and_then(|id| id.iban.clone()))
+                .with_iban(details.account_id.as_ref().and_then(|id| id.iban.clone()))
                 .with_balance_minor(self.balance(&session, &wire.uid, currency).await?),
             );
         }
@@ -533,9 +546,22 @@ struct CodeRequest<'a> {
 struct WireSession {
     session_id: String,
     #[serde(default)]
-    accounts: Vec<WireAccount>,
-    #[serde(default)]
     access: Option<WireAccess>,
+}
+
+/// `GET /sessions/{id}`: account ids and stable hashes, no metadata.
+#[derive(Deserialize)]
+struct WireSessionState {
+    #[serde(default)]
+    accounts_data: Vec<WireSessionAccount>,
+}
+
+#[derive(Deserialize)]
+struct WireSessionAccount {
+    /// Session-scoped: only used for the data calls.
+    uid: String,
+    /// Stable across sessions: this is the account id the engine stores.
+    identification_hash: String,
 }
 
 #[derive(Deserialize)]
@@ -545,10 +571,6 @@ struct WireAccess {
 
 #[derive(Deserialize)]
 struct WireAccount {
-    /// Session-scoped: never use it as an identifier.
-    uid: String,
-    /// Stable across sessions: this is the account id the engine stores.
-    identification_hash: String,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]

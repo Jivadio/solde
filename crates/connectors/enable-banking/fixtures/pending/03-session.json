@@ -4,16 +4,10 @@
     "status": 200,
     "headers": { "content-type": "application/json" },
     "body": {
-      "session_id": "CANARY-7f3a9c-session",
-      "accounts": [
-        {
-          "uid": "uid-chk",
-          "identification_hash": "hash-chk",
-          "name": "Checking account",
-          "currency": "EUR",
-          "cash_account_type": "CACC",
-          "account_id": { "iban": "FR7600000000000000000000000" }
-        }
+      "status": "AUTHORIZED",
+      "accounts": ["uid-chk"],
+      "accounts_data": [
+        { "uid": "uid-chk", "identification_hash": "hash-chk" }
       ]
     }
   }
