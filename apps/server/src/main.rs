@@ -121,18 +121,27 @@ async fn run(
     );
 
     config.api.setup_code = solde_server::setup_code(&*store).await?;
-    let app = solde_server::app(store.clone(), config.api, web)?;
 
     // The sync engine owns the master key. Only this process runs the
     // scheduler: a second replica would just contend on the same jobs, which
     // the one-active-job-per-connection rule already makes safe.
     let engine = std::sync::Arc::new(solde_sync::SyncEngine::new(
-        store,
+        store.clone(),
         master_key,
         1,
         std::sync::Arc::new(solde_sync::RegistryConnectors::new()),
-        solde_sync::SyncConfig::default(),
+        solde_sync::SyncConfig {
+            public_url: config.public_url.clone(),
+            ..solde_sync::SyncConfig::default()
+        },
     ));
+    // The consent callback route answers a challenge the engine holds.
+    let consent: std::sync::Arc<dyn solde_sync::ConsentCallback> = engine.clone();
+    config.api.consent = Some(consent);
+    // The API reaches the engine through the facade only.
+    let sync: std::sync::Arc<dyn solde_api::SyncBackend> = engine.clone();
+    let app = solde_server::app(store, config.api, web, Some(sync))?;
+    let events = engine.events();
     let (stop_scheduler, stop_receiver) = tokio::sync::watch::channel(false);
     let scheduler =
         solde_sync::spawn_scheduler(engine, solde_sync::SCHEDULER_INTERVAL, stop_receiver);
@@ -146,7 +155,12 @@ async fn run(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Open event streams would hold the graceful shutdown forever: end
+        // them, so their connections close like any finished request.
+        events.close();
+    })
     .await;
 
     // Stop claiming new jobs; a running one finishes its atomic phase, and

@@ -10,7 +10,8 @@
 use chrono::{DateTime, Utc};
 use solde_core_domain::{
     AccountClaimId, AccountId, AccountKind, ClaimStatus, Currency, Date, HouseholdId, Money, Role,
-    SourceState, SyncJobId, SyncJobStatus, SyncTriggerKind, TransactionStatus, User, UserId,
+    SourceState, SyncJobId, SyncJobStatus, SyncSourceKind, SyncTriggerKind, TransactionStatus,
+    User, UserId,
 };
 
 /// A UTC instant, as stored in `TIMESTAMPTZ` (Postgres) or fixed-width text
@@ -171,6 +172,21 @@ pub struct NewConnection {
 pub struct ConnectionSecrets {
     pub sealed_credentials: String,
     pub sealed_session: Option<String>,
+}
+
+/// The source choice of one bank connection (ADR-0001), as stored.
+///
+/// The sync engine reads it into its source state machine; only an explicit
+/// user action changes `source`, and only a sync outcome changes
+/// `direct_broken_since`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ConnectionSourceState {
+    /// The source the user chose.
+    pub source: SyncSourceKind,
+    /// Since when the direct connector reports itself broken, if it does.
+    pub direct_broken_since: Option<Timestamp>,
+    /// The owner dismissed the switch proposal of the current breakage.
+    pub proposal_dismissed: bool,
 }
 
 /// One connection feeding one account. `(connection_id, remote_account_id)`

@@ -11,16 +11,17 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountSource, Connection, ConnectionId,
-    Date, Household, HouseholdId, Permission, SyncJobId, Transaction, TransactionId, User, UserId,
+    Date, Household, HouseholdId, Permission, SyncJobId, SyncSourceKind, Transaction,
+    TransactionId, User, UserId,
 };
 
 use crate::StoreError;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
-    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
-    NewUser, Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
-    UserCredentials,
+    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
+    NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember,
+    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -332,6 +333,41 @@ pub trait Store: Send + Sync {
         sealed_credentials: String,
     ) -> Result<bool, StoreError>;
 
+    /// `owner` deletes one of their connections, with its sources, jobs and
+    /// schedule. Accounts it created stay, and so do their transactions
+    /// (their source connection is cleared). Returns whether one was
+    /// deleted: a connection of another member is never touched, and the
+    /// answer is the same as for an unknown id.
+    async fn delete_connection(&self, owner: UserId, id: ConnectionId) -> Result<bool, StoreError>;
+
+    /// The connection's source choice, if the connection exists.
+    async fn connection_source_state(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<ConnectionSourceState>, StoreError>;
+
+    /// Records the source the user chose. Returns whether the connection
+    /// exists. The direct connector's health is kept.
+    async fn set_connection_source(
+        &self,
+        id: ConnectionId,
+        source: SyncSourceKind,
+    ) -> Result<bool, StoreError>;
+
+    /// Records that the direct connector broke (`Some(since)`) or works again
+    /// (`None`). Either way a new episode starts, so an earlier dismissal of
+    /// the switch proposal is cleared. Returns whether the connection exists.
+    async fn set_direct_broken_since(
+        &self,
+        id: ConnectionId,
+        since: Option<Timestamp>,
+    ) -> Result<bool, StoreError>;
+
+    /// Hides the switch proposal of the current breakage. Returns whether
+    /// there was one to hide (the connection exists and its direct connector
+    /// is broken).
+    async fn dismiss_source_proposal(&self, id: ConnectionId) -> Result<bool, StoreError>;
+
     // --- Account sources ---------------------------------------------
 
     /// Records (or updates) the source feeding one account from one
@@ -494,6 +530,12 @@ pub trait Store: Send + Sync {
         connection_id: ConnectionId,
     ) -> Result<Option<SyncJob>, StoreError>;
 
+    /// The connection's most recent job, whatever its status.
+    async fn latest_sync_job(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncJob>, StoreError>;
+
     /// Claims the oldest due job (`queued` and due, or `running` with an
     /// expired lease) for `worker`, until `lease_until`. Bumps the fencing
     /// token. `None` when nothing is due. Because the job is keyed on its
@@ -540,6 +582,12 @@ pub trait Store: Send + Sync {
 
     /// Creates or replaces a connection's schedule.
     async fn set_sync_schedule(&self, schedule: SyncSchedule) -> Result<SyncSchedule, StoreError>;
+
+    /// The connection's schedule, if it has one.
+    async fn get_sync_schedule(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncSchedule>, StoreError>;
 
     /// Enables or disables a connection's schedule. Returns whether one
     /// existed.

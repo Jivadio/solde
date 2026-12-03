@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::str::FromStr as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 
 use axum::Router;
@@ -24,6 +25,7 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use solde_api::{ApiConfig, SetupCode, TrustedProxies};
 use solde_services::Store;
+use solde_sync_facade::{ConsentCallback, FacadeError};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tower::ServiceExt as _;
 
@@ -1985,4 +1987,76 @@ async fn http_random_households_sqlite() {
 #[tokio::test]
 async fn http_random_households_postgres() {
     http_random_households(Db::Postgres).await;
+}
+
+// --- Consent callbacks -------------------------------------------------
+
+/// A fake engine: records the callbacks it receives and answers as told.
+struct FakeConsent {
+    result: Result<(), FacadeError>,
+    calls: AtomicUsize,
+}
+
+impl ConsentCallback for FakeConsent {
+    fn complete_redirect<'a>(
+        &'a self,
+        _connector_id: &'a str,
+        _query: solde_sync_facade::SecretString,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), FacadeError>> + Send + 'a>>
+    {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move { self.result })
+    }
+}
+
+/// The consent callback comes back from another origin: it needs no session,
+/// and every failure answers the same neutral 404.
+#[tokio::test]
+async fn the_consent_callback_is_public_and_neutral() {
+    let consent = Arc::new(FakeConsent {
+        result: Ok(()),
+        calls: AtomicUsize::new(0),
+    });
+    let config = ApiConfig {
+        consent: Some(Arc::clone(&consent) as Arc<dyn ConsentCallback>),
+        ..ApiConfig::default()
+    };
+    let api = TestApi::open(Db::Sqlite, config).await.expect("api");
+    let received = api
+        .send(Req::get(
+            "/api/v1/connectors/enable-banking/callback?code=fake-code&state=fake-state",
+        ))
+        .await;
+    assert_eq!(received.status, StatusCode::OK, "{:?}", received.body);
+    assert_eq!(received.body["status"], "received");
+    assert_eq!(consent.calls.load(Ordering::SeqCst), 1);
+
+    // A state the engine does not know: the same answer as an unknown path,
+    // with no detail about why.
+    let refusing = Arc::new(FakeConsent {
+        result: Err(FacadeError::NotFound),
+        calls: AtomicUsize::new(0),
+    });
+    let config = ApiConfig {
+        consent: Some(Arc::clone(&refusing) as Arc<dyn ConsentCallback>),
+        ..ApiConfig::default()
+    };
+    let api = TestApi::open(Db::Sqlite, config).await.expect("api");
+    let unknown = api
+        .send(Req::get("/api/v1/connectors/other/callback?state=nope"))
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.code(), "not_found");
+
+    // No engine wired at all: still a JSON 404, never the web app.
+    let bare = TestApi::open(Db::Sqlite, ApiConfig::default())
+        .await
+        .expect("api");
+    let unwired = bare
+        .send(Req::get(
+            "/api/v1/connectors/enable-banking/callback?state=nope",
+        ))
+        .await;
+    assert_eq!(unwired.status, StatusCode::NOT_FOUND);
+    assert_eq!(unwired.code(), "not_found");
 }

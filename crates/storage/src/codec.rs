@@ -5,7 +5,7 @@
 use chrono::NaiveDate;
 use solde_core_domain::{
     CategorySource, ClaimStatus, Date, Permission, Role, SourceState, SyncJobStatus,
-    SyncTriggerKind, TransactionStatus,
+    SyncSourceKind, SyncTriggerKind, TransactionStatus,
 };
 
 use crate::StoreError;
@@ -105,6 +105,21 @@ pub(crate) fn claim_status_from_text(text: &str) -> Result<ClaimStatus, StoreErr
         "refused" => Ok(ClaimStatus::Refused),
         "cancelled" => Ok(ClaimStatus::Cancelled),
         _ => Err(StoreError::Corrupt("account claim status")),
+    }
+}
+
+pub(crate) fn sync_source_to_text(source: SyncSourceKind) -> &'static str {
+    match source {
+        SyncSourceKind::Direct => "direct",
+        SyncSourceKind::EnableBanking => "enable_banking",
+    }
+}
+
+pub(crate) fn sync_source_from_text(text: &str) -> Result<SyncSourceKind, StoreError> {
+    match text {
+        "direct" => Ok(SyncSourceKind::Direct),
+        "enable_banking" => Ok(SyncSourceKind::EnableBanking),
+        _ => Err(StoreError::Corrupt("connection sync source")),
     }
 }
 

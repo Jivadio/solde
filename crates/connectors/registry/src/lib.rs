@@ -16,7 +16,7 @@
 // client, which bank crates themselves may not do (crates/connectors/clippy.toml).
 #![allow(clippy::disallowed_methods)]
 
-use solde_connector_sdk::{BankConnector, ConnectorEnv, ConnectorError, ConnectorManifest};
+use solde_connector_sdk::{BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest};
 
 /// Builds one connector instance for one bank connection.
 pub type ConnectorFactory = fn(ConnectorEnv) -> Result<Box<dyn BankConnector>, ConnectorError>;
@@ -55,6 +55,19 @@ pub fn fake_bank_demo() -> Result<solde_connector_fake_bank::FakeBank, Connector
         NaiveDate::from_ymd_opt(y, m, d).ok_or_else(|| ConnectorError::broken("bad demo date"))?;
     let http = HttpClient::replay(demo_fixtures()?)?;
     FakeBank::new(ConnectorEnv::new(http, Clock::fixed(today)))
+}
+
+/// The clock the app must read a connector's dates with, when it is not the
+/// system clock: the demo bank replays fixtures recorded on its demo day, so
+/// the sessions it hands out expire relative to that day, not today.
+pub fn fixed_clock(id: &str) -> Option<Clock> {
+    #[cfg(feature = "bank-fake")]
+    if id == solde_connector_fake_bank::manifest().id {
+        let (y, m, d) = solde_connector_fake_bank::DEMO_TODAY;
+        return solde_connector_sdk::NaiveDate::from_ymd_opt(y, m, d).map(Clock::fixed);
+    }
+    let _ = id;
+    None
 }
 
 /// The entry with this manifest id, if registered.
@@ -119,5 +132,15 @@ mod tests {
     #[test]
     fn fake_bank_is_off_by_default() {
         assert!(by_id("fake-bank").is_none());
+        assert!(fixed_clock("fake-bank").is_none());
+    }
+
+    #[cfg(feature = "bank-fake")]
+    #[test]
+    fn the_demo_bank_runs_on_its_demo_day() {
+        use solde_connector_sdk::NaiveDate;
+        let clock = fixed_clock("fake-bank").unwrap();
+        assert_eq!(clock.today(), NaiveDate::from_ymd_opt(2026, 1, 15).unwrap());
+        assert!(fixed_clock("banque-postale").is_none());
     }
 }

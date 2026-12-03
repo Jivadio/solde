@@ -11,6 +11,9 @@ publish = false
 argon2.workspace = true
 axum.workspace = true
 chrono.workspace = true
+# Builds the server-sent event stream of `GET /api/v1/events` (already in the
+# graph via axum and reqwest).
+futures-util.workspace = true
 # Random salts for password hashes.
 getrandom.workspace = true
 ipnet.workspace = true

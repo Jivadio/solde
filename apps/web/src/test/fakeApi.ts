@@ -6,6 +6,8 @@ import type {
   Access,
   Account,
   ApiToken,
+  Connection,
+  Connector,
   Invitation,
   Me,
   Transaction,
@@ -46,6 +48,65 @@ export interface FakeState {
   failLogout?: boolean;
   /** The server runs with `SOLDE_INSECURE_COOKIES=1`. */
   insecureCookies?: boolean;
+  /** The server runs without the sync engine (`503 sync_unavailable`). */
+  syncUnavailable?: boolean;
+  connectors: Connector[];
+  /** The signed-in member's bank connections. */
+  connections: Connection[];
+  /** Credentials received by `POST /connections`, for assertions. */
+  credentials: string[];
+  /** Answers received by `POST /challenges/{id}/answer`. */
+  answers: string[];
+}
+
+export const FAKE_BANK: Connector = {
+  id: 'fake-bank',
+  display_name: 'Fake Bank',
+  stability: 'experimental',
+  credential_fields: [
+    { name: 'username', label: 'Username', kind: 'text' },
+    { name: 'password', label: 'Password', kind: 'secret' },
+  ],
+};
+
+export const ENABLE_BANKING_CONNECTOR: Connector = {
+  id: 'enable-banking',
+  display_name: 'Enable Banking',
+  stability: 'stable',
+  credential_fields: [
+    { name: 'application_id', label: 'Application ID', kind: 'text' },
+    { name: 'private_key', label: 'Private key', kind: 'signing_key' },
+  ],
+};
+
+/** A synced Fake Bank connection with nothing pending. */
+export function fakeConnection(
+  overrides: Partial<Connection> = {},
+): Connection {
+  return {
+    id: '00000000-0000-7000-8000-0000000000c1',
+    connector_id: 'fake-bank',
+    source: 'direct',
+    schedule: {
+      interval_seconds: 21600,
+      enabled: true,
+      next_run_at: '2026-11-10T16:00:00.000000Z',
+    },
+    active_job: null,
+    latest_job: {
+      id: '00000000-0000-7000-8000-0000000000j0',
+      connection_id: '00000000-0000-7000-8000-0000000000c1',
+      status: 'succeeded',
+      trigger: 'scheduled',
+      attempts: 1,
+      created_at: '2026-11-10T10:00:00.000000Z',
+      finished_at: '2026-11-10T10:00:05.000000Z',
+    },
+    challenge: null,
+    needs_user_action: false,
+    proposal: null,
+    ...overrides,
+  };
 }
 
 export const JANE: Member = {
@@ -87,6 +148,10 @@ export function emptyState(): FakeState {
     invitations: [],
     inviteTokens: [],
     tokens: [],
+    connectors: [FAKE_BANK, ENABLE_BANKING_CONNECTOR],
+    connections: [],
+    credentials: [],
+    answers: [],
   };
 }
 
@@ -356,6 +421,8 @@ export function installFakeApi(state: FakeState) {
       state.invitations = state.invitations.filter((i) => i !== invitation);
       return json(204);
     }
+    const connections = handleConnections(state, method, path, b);
+    if (connections) return connections;
     if (method === 'GET' && path === '/tokens') return json(200, state.tokens);
     if (method === 'POST' && path === '/tokens') {
       const token: ApiToken = {
@@ -381,4 +448,143 @@ export function installFakeApi(state: FakeState) {
   );
   vi.stubGlobal('fetch', fetchMock);
   return { state, requests, fetchMock };
+}
+
+/** The connection routes, for the signed-in member. */
+function handleConnections(
+  state: FakeState,
+  method: string,
+  path: string,
+  b: Record<string, unknown>,
+): Response | null {
+  const syncRoute =
+    path === '/connectors' ||
+    path.startsWith('/connections') ||
+    path.startsWith('/challenges/') ||
+    path.startsWith('/sync-jobs/');
+  if (!syncRoute) return null;
+  if (state.syncUnavailable) return error(503, 'sync_unavailable');
+  if (method === 'GET' && path === '/connectors') {
+    return json(200, state.connectors);
+  }
+  if (method === 'GET' && path === '/connections') {
+    return json(200, state.connections);
+  }
+  if (method === 'POST' && path === '/connections') {
+    const connector = state.connectors.find((c) => c.id === b.connector_id);
+    if (!connector) return error(422, 'unknown_connector');
+    const credential = JSON.parse(String(b.credential)) as Record<
+      string,
+      string
+    >;
+    const names = connector.credential_fields.map((f) => f.name).sort();
+    if (
+      JSON.stringify(Object.keys(credential).sort()) !==
+        JSON.stringify(names) ||
+      Object.values(credential).some((v) => !v)
+    ) {
+      return error(422, 'invalid_credential');
+    }
+    state.credentials.push(String(b.credential));
+    const id = newId();
+    const connection = fakeConnection({
+      id,
+      connector_id: connector.id,
+      source: connector.id === 'enable-banking' ? 'enable_banking' : 'direct',
+      latest_job: null,
+    });
+    state.connections.push(connection);
+    return json(201, connection);
+  }
+  const challengeMatch = /^\/challenges\/([^/]+)\/answer$/.exec(path);
+  if (method === 'POST' && challengeMatch) {
+    const connection = state.connections.find(
+      (c) => c.challenge?.id === challengeMatch[1],
+    );
+    if (!connection) return error(404, 'not_found');
+    state.answers.push(String(b.answer));
+    connection.challenge = null;
+    return json(204);
+  }
+  const jobMatch = /^\/sync-jobs\/([^/]+)$/.exec(path);
+  if (method === 'GET' && jobMatch) {
+    const job = state.connections
+      .flatMap((c) => [c.active_job, c.latest_job])
+      .find((j) => j?.id === jobMatch[1]);
+    return job ? json(200, job) : error(404, 'not_found');
+  }
+  const match = /^\/connections\/([^/]+)(\/.*)?$/.exec(path);
+  const connection = state.connections.find((c) => c.id === match?.[1]);
+  if (!match || !connection) return error(404, 'not_found');
+  const rest = match[2] ?? '';
+  if (method === 'GET' && rest === '') return json(200, connection);
+  if (method === 'DELETE' && rest === '') {
+    state.connections = state.connections.filter((c) => c !== connection);
+    return json(204);
+  }
+  if (method === 'GET' && rest === '/challenge') {
+    return connection.challenge ? json(200, connection.challenge) : json(204);
+  }
+  if (method === 'PUT' && rest === '/schedule') {
+    const interval = Number(b.interval_seconds);
+    if (interval < 3600 || interval > 604800) {
+      return error(422, 'invalid_interval');
+    }
+    connection.schedule = {
+      interval_seconds: interval,
+      enabled: Boolean(b.enabled),
+      next_run_at: '2026-11-10T16:00:00.000000Z',
+    };
+    return json(200, connection);
+  }
+  const hasEnableBanking = state.connections.some(
+    (c) => c.connector_id === 'enable-banking',
+  );
+  if (method === 'PUT' && rest === '/source') {
+    if (connection.connector_id === 'enable-banking') {
+      return error(409, 'not_a_direct_connection');
+    }
+    if (b.source === connection.source) {
+      return error(409, 'source_already_active');
+    }
+    if (b.source === 'enable_banking' && !hasEnableBanking) {
+      return error(409, 'enable_banking_required');
+    }
+    connection.source = b.source as Connection['source'];
+    connection.proposal = null;
+    return json(200, connection);
+  }
+  if (method === 'POST' && rest === '/proposal/accept') {
+    if (!connection.proposal) return error(409, 'no_proposal');
+    if (!hasEnableBanking) return error(409, 'enable_banking_required');
+    connection.source = 'enable_banking';
+    connection.proposal = null;
+    return json(200, connection);
+  }
+  if (method === 'POST' && rest === '/proposal/dismiss') {
+    if (!connection.proposal) return error(409, 'no_proposal');
+    connection.proposal = null;
+    return json(204);
+  }
+  if (method === 'POST' && rest === '/sync') {
+    if (connection.active_job?.status === 'running') {
+      return error(409, 'sync_conflict');
+    }
+    const job = connection.active_job ?? {
+      id: newId(),
+      connection_id: connection.id,
+      status: 'queued' as const,
+      trigger: 'user_interactive' as const,
+      attempts: 0,
+      created_at: '2026-11-10T11:00:00.000000Z',
+      finished_at: null,
+    };
+    job.status = 'queued';
+    job.trigger = 'user_interactive';
+    connection.active_job = job;
+    connection.latest_job = job;
+    connection.needs_user_action = false;
+    return json(202, job);
+  }
+  return error(404, 'not_found');
 }

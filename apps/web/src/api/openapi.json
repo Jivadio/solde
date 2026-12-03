@@ -643,6 +643,780 @@
         }
       }
     },
+    "/api/v1/challenges/{challenge_id}/answer": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Answers a waiting 2FA challenge. The answer is handed to the bank's login\nand never stored, sent back or logged. A challenge that expired (five\nminutes) or was already answered answers `404`. Needs a browser session.",
+        "operationId": "answerChallenge",
+        "parameters": [
+          {
+            "name": "challenge_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeAnswerBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Delivered"
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not waiting, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The caller's own bank connections, oldest first. Other members'\nconnections are never listed.",
+        "operationId": "listConnections",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectionDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Connects a bank. The credential is checked against the connector's\nfields, sealed at once and never sent back. The connection gets an\nautomatic schedule (every six hours, unattended): sync it by hand first\nto complete the bank's 2FA. Needs a browser session.",
+        "operationId": "createConnection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateConnectionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`unknown_connector`, `invalid_credential` or `invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "One of the caller's connections.",
+        "operationId": "getConnection",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Disconnects a bank: its credential, session, jobs and schedule are\ndeleted. The accounts it created and their transactions stay.",
+        "operationId": "deleteConnection",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/challenge": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The 2FA challenge waiting on the connection, if any (`204` otherwise):\nthe polling fallback of the `challenge_raised` event.",
+        "operationId": "getConnectionChallenge",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A challenge waits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChallengeDto"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No challenge waits"
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/credential": {
+      "put": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Replaces the connection's credential (after a password change at the\nbank). Checked, sealed at once, never sent back. Needs a browser session.",
+        "operationId": "replaceConnectionCredential",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CredentialBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Stored"
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_credential` or `invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/proposal/accept": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Accepts the standing proposal: the bank switches to Enable Banking.",
+        "operationId": "acceptSourceProposal",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Switched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`no_proposal`, or `enable_banking_required` (set one up first)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/proposal/dismiss": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Hides the proposal until the direct connector breaks again.",
+        "operationId": "dismissSourceProposal",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Dismissed"
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`no_proposal`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/schedule": {
+      "put": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Sets when the connection syncs on its own. Automatic syncs run\nunattended: they never ask for 2FA.",
+        "operationId": "setConnectionSchedule",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetScheduleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_interval` or `invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/source": {
+      "put": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Chooses where the bank's transactions come from. Only the chosen source\nimports; a sync never changes it.",
+        "operationId": "chooseConnectionSource",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`source_already_active`, `enable_banking_required` or `not_a_direct_connection`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connections/{connection_id}/sync": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Syncs the connection now. From a browser session the sync is\ninteractive: the bank may ask for 2FA, which arrives as a\n`challenge_raised` event and on `GET .../challenge`. With an API token it\nruns unattended and never asks: a bank that wants 2FA leaves the job in\n`needs_user_action`. A connection that already has a job returns that\njob (taken over for the owner when it was queued or waiting).",
+        "operationId": "syncConnection",
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted: follow the job",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncJobDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`sync_conflict`: a sync is running, or Enable Banking is the bank's source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The connectors this instance offers, with the fields their credential\nneeds.",
+        "operationId": "listConnectors",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ConnectorDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`: this server runs without the sync engine",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/connectors/{connector_id}/callback": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Receives the bank's consent redirect.",
+        "description": "`connector_id` is the connector's manifest id (the one registered with the\nbank in the redirect URL), not a connection id. The query is forwarded as\nthe bank sent it: the connector checks the `state` (constant-time) and\nreads `code` or `error` from it.",
+        "operationId": "connectorConsentCallback",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "description": "Connector manifest id, e.g. `enable-banking`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The single-use state Solde sent with the consent URL",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code, when the owner consented",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "`access_denied` and friends, when the owner refused",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Consent received",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentReceived"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: unknown, expired or already used consent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The caller's sync events, as server-sent events (`text/event-stream`).\nEach event's name equals the `type` of its JSON `data` (see\n`SyncEventDto`); the first one is `ready`. Only the caller's own\nconnections are reported, and no event carries a secret. A comment is\nsent every 15 seconds while idle. Nothing is replayed: on reconnecting,\nwait for `ready`, then read the state again.",
+        "operationId": "streamSyncEvents",
+        "responses": {
+          "200": {
+            "description": "The stream",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncEventDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/invitations": {
       "get": {
         "tags": [
@@ -974,6 +1748,48 @@
         ]
       }
     },
+    "/api/v1/sync-jobs/{job_id}": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "One sync job of the caller's connections: the polling fallback of the\n`job` event.",
+        "operationId": "getSyncJob",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncJobDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/tokens": {
       "get": {
         "tags": [
@@ -1242,6 +2058,18 @@
           "card"
         ]
       },
+      "ActionReasonDto": {
+        "type": "string",
+        "description": "Why a job waits for its owner.",
+        "enum": [
+          "strong_auth_required",
+          "session_expired",
+          "challenge_rejected",
+          "challenge_cancelled",
+          "challenge_expired",
+          "callback_rejected"
+        ]
+      },
       "ApiTokenDto": {
         "type": "object",
         "description": "An API token, without its secret.",
@@ -1275,6 +2103,203 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "ChallengeAnswerBody": {
+        "type": "object",
+        "description": "The owner's answer to a 2FA challenge (OpenAPI description only).",
+        "required": [
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "The code for `one_time_code`, the callback URL the bank redirected to\nfor `redirect`, and an empty string for `app_approval` (once the\nbank's app shows the approval as done). Never sent back or logged."
+          }
+        }
+      },
+      "ChallengeDto": {
+        "type": "object",
+        "description": "A 2FA challenge waiting for the connection owner. It expires after five\nminutes without an answer.",
+        "required": [
+          "id",
+          "connection_id",
+          "kind"
+        ],
+        "properties": {
+          "connection_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ChallengeKindDto"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `redirect` only: the consent page. Show it as a link for the\nmember to open; never open it on their behalf."
+          }
+        }
+      },
+      "ChallengeKindDto": {
+        "type": "string",
+        "description": "What a 2FA challenge asks for.",
+        "enum": [
+          "one_time_code",
+          "app_approval",
+          "redirect"
+        ]
+      },
+      "ChooseSourceRequest": {
+        "type": "object",
+        "description": "The source the owner chooses for the bank.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "$ref": "#/components/schemas/SourceDto"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConnectionDto": {
+        "type": "object",
+        "description": "One of the caller's bank connections. Only its owner ever sees it.",
+        "required": [
+          "id",
+          "connector_id",
+          "source",
+          "needs_user_action"
+        ],
+        "properties": {
+          "active_job": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SyncJobDto",
+                "description": "The job occupying the connection, if any."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "challenge": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ChallengeDto",
+                "description": "A 2FA challenge waiting for the owner's answer."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "connector_id": {
+            "type": "string",
+            "description": "The connector it uses (see `GET /api/v1/connectors`)."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "latest_job": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SyncJobDto",
+                "description": "The most recent job, whatever its status."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "needs_user_action": {
+            "type": "boolean",
+            "description": "The connection waits for its owner: sync by hand (2FA needed)."
+          },
+          "proposal": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ProposalDto",
+                "description": "The direct connector is broken and the owner did not dismiss the\nproposal."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schedule": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/SourceDto",
+            "description": "The source the owner chose for this bank. Only that one imports."
+          }
+        }
+      },
+      "ConnectorDto": {
+        "type": "object",
+        "description": "A connector this instance offers.",
+        "required": [
+          "id",
+          "display_name",
+          "stability",
+          "credential_fields"
+        ],
+        "properties": {
+          "credential_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CredentialFieldDto"
+            },
+            "description": "What the member must type, in display order."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Brand name, not translated."
+          },
+          "id": {
+            "type": "string",
+            "description": "Pass it as `connector_id` to create a connection."
+          },
+          "stability": {
+            "$ref": "#/components/schemas/ConnectorStabilityDto"
+          }
+        }
+      },
+      "ConnectorStabilityDto": {
+        "type": "string",
+        "description": "How stable a connector is.",
+        "enum": [
+          "experimental",
+          "stable"
+        ]
+      },
+      "ConsentReceived": {
+        "type": "object",
+        "description": "What the browser gets once the consent came back.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Always `\"received\"`: the bank's answer was handed to the connector."
           }
         }
       },
@@ -1331,6 +2356,24 @@
           "name": {
             "type": "string",
             "description": "Label to recognize the token (`\"Laptop\"`)."
+          }
+        }
+      },
+      "CreateConnectionBody": {
+        "type": "object",
+        "description": "A new bank connection (OpenAPI description only).",
+        "required": [
+          "connector_id",
+          "credential"
+        ],
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "description": "A connector id from `GET /api/v1/connectors`."
+          },
+          "credential": {
+            "type": "string",
+            "description": "The credential, as one string: a JSON object of the connector's\n`credential_fields` (every field filled, nothing else), serialized.\nSealed at once and never sent back."
           }
         }
       },
@@ -1425,6 +2468,50 @@
             "type": "string"
           }
         }
+      },
+      "CredentialBody": {
+        "type": "object",
+        "description": "New credentials for an existing connection (OpenAPI description only).",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "type": "string",
+            "description": "Same form as when creating the connection. Sealed at once and never\nsent back."
+          }
+        }
+      },
+      "CredentialFieldDto": {
+        "type": "object",
+        "description": "One input of the \"add a bank\" form.",
+        "required": [
+          "name",
+          "label",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CredentialFieldKindDto"
+          },
+          "label": {
+            "type": "string",
+            "description": "English label; translate known names."
+          },
+          "name": {
+            "type": "string",
+            "description": "The key to use in the credential object."
+          }
+        }
+      },
+      "CredentialFieldKindDto": {
+        "type": "string",
+        "description": "What one credential field holds.",
+        "enum": [
+          "text",
+          "secret",
+          "signing_key"
+        ]
       },
       "ErrorBody": {
         "type": "object",
@@ -1578,6 +2665,14 @@
           }
         }
       },
+      "OfferDto": {
+        "type": "string",
+        "description": "What the \"switch to Enable Banking\" proposal offers.",
+        "enum": [
+          "switch",
+          "set_up"
+        ]
+      },
       "PermissionDto": {
         "type": "string",
         "description": "A member's permission on one account.",
@@ -1587,6 +2682,24 @@
           "owner"
         ]
       },
+      "ProposalDto": {
+        "type": "object",
+        "description": "The direct connector is broken: a standing proposal to switch the bank to\nEnable Banking. The source never changes by itself.",
+        "required": [
+          "offer",
+          "broken_since"
+        ],
+        "properties": {
+          "broken_since": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Since when the direct connector reports itself broken."
+          },
+          "offer": {
+            "$ref": "#/components/schemas/OfferDto"
+          }
+        }
+      },
       "RoleDto": {
         "type": "string",
         "description": "Instance role of a member.",
@@ -1594,6 +2707,50 @@
           "admin",
           "member"
         ]
+      },
+      "ScheduleDto": {
+        "type": "object",
+        "description": "The automatic sync schedule (unattended syncs: never 2FA).",
+        "required": [
+          "interval_seconds",
+          "enabled",
+          "next_run_at"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "next_run_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SetScheduleRequest": {
+        "type": "object",
+        "description": "When a connection syncs on its own.",
+        "required": [
+          "interval_seconds",
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "`false` stops automatic syncs; syncing by hand still works."
+          },
+          "interval_seconds": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Seconds between two automatic syncs: 3600 (one hour) to 604800 (one\nweek).",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "SetupRequest": {
         "type": "object",
@@ -1624,6 +2781,291 @@
             "description": "The one-time setup code the server prints in its log at startup\n(`XXXX-XXXX-XXXX-XXXX`; case, spaces and dashes are ignored)."
           }
         }
+      },
+      "SourceDto": {
+        "type": "string",
+        "description": "Where a bank's transactions come from.",
+        "enum": [
+          "direct",
+          "enable_banking"
+        ]
+      },
+      "SyncEventDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "First event of every stream: the subscription is live, so state read\nfrom now on misses no later change.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "ready"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A sync job changed state.",
+            "required": [
+              "connection_id",
+              "job_id",
+              "status",
+              "type"
+            ],
+            "properties": {
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "job_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "status": {
+                "$ref": "#/components/schemas/SyncJobStatusDto"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "job"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A 2FA challenge waits for the owner: show it now.",
+            "required": [
+              "connection_id",
+              "challenge",
+              "type"
+            ],
+            "properties": {
+              "challenge": {
+                "$ref": "#/components/schemas/ChallengeDto"
+              },
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge_raised"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The answer reached the bank's login (the job goes on).",
+            "required": [
+              "connection_id",
+              "challenge_id",
+              "type"
+            ],
+            "properties": {
+              "challenge_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge_answered"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The challenge stopped waiting without an answer (five minutes passed,\nor its job stopped): close it.",
+            "required": [
+              "connection_id",
+              "challenge_id",
+              "type"
+            ],
+            "properties": {
+              "challenge_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "challenge_expired"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A job now waits for its owner to sync by hand.",
+            "required": [
+              "connection_id",
+              "job_id",
+              "reason",
+              "type"
+            ],
+            "properties": {
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "job_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reason": {
+                "$ref": "#/components/schemas/ActionReasonDto"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "needs_user_action"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The direct connector broke: a proposal to switch to Enable Banking\nstands (sent once per breakage).",
+            "required": [
+              "connection_id",
+              "offer",
+              "type"
+            ],
+            "properties": {
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "offer": {
+                "$ref": "#/components/schemas/OfferDto"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "source_proposal"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The direct connector works again: the proposal is withdrawn.",
+            "required": [
+              "connection_id",
+              "type"
+            ],
+            "properties": {
+              "connection_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "source_recovered"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Some events were dropped (the client fell behind): read the state\nagain.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "lagged"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One event of `GET /api/v1/events`, sent as the `data` of a server-sent\nevent whose `event` name equals `type`. Events only concern the caller's\nown connections. They carry ids and states, never a secret: read the\nfull state through the regular routes."
+      },
+      "SyncJobDto": {
+        "type": "object",
+        "description": "One sync job.",
+        "required": [
+          "id",
+          "connection_id",
+          "status",
+          "trigger",
+          "attempts",
+          "created_at"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many times a worker started it (retries included).",
+            "minimum": 0
+          },
+          "connection_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it ended, for `succeeded` and `failed`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SyncJobStatusDto"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/SyncTriggerDto"
+          }
+        }
+      },
+      "SyncJobStatusDto": {
+        "type": "string",
+        "description": "Where a sync job stands. `queued`, `running` and `needs_user_action` are\nactive (at most one per connection); `succeeded` and `failed` are final.",
+        "enum": [
+          "queued",
+          "running",
+          "needs_user_action",
+          "succeeded",
+          "failed"
+        ]
+      },
+      "SyncTriggerDto": {
+        "type": "string",
+        "description": "How a sync job was started.",
+        "enum": [
+          "scheduled",
+          "mcp",
+          "user_interactive"
+        ]
       },
       "TransactionDto": {
         "type": "object",
@@ -1778,6 +3220,14 @@
     {
       "name": "tokens",
       "description": "API tokens for bearer authentication"
+    },
+    {
+      "name": "connections",
+      "description": "Bank connections, sync jobs, 2FA challenges and sync events"
+    },
+    {
+      "name": "connectors",
+      "description": "Bank consent callbacks"
     }
   ]
 }
