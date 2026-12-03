@@ -32,7 +32,7 @@ async fn request(web: WebAssets, method: Method, path: &str) -> (Response, Vec<u
     let store = solde_services::connect("sqlite::memory:")
         .await
         .expect("in-memory store");
-    let app = solde_server::app(store, solde_api::ApiConfig::default(), web).expect("app");
+    let app = solde_server::app(store, solde_api::ApiConfig::default(), web, None).expect("app");
     let response = app
         .oneshot(
             Request::builder()

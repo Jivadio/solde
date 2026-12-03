@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use axum::{Json, Router, routing::get};
 use serde::Serialize;
-use solde_api::{ApiConfig, SetupCode, TrustedProxies};
+use solde_api::{ApiConfig, SetupCode, SyncBackend, TrustedProxies};
 use solde_services::Store;
 use solde_sync::MasterKey;
 
@@ -47,15 +47,22 @@ async fn healthz() -> Json<Health> {
 
 /// Builds the HTTP router: `/healthz`, the API, and the web app for every
 /// other path. Unknown `/api` paths answer the API's JSON 404, never the
-/// web app. Fails if the API cannot start (its password hasher).
+/// web app. `sync` is the sync engine the bank connection routes reach
+/// through its facade (`None`: they answer `503 sync_unavailable`). Fails if
+/// the API cannot start (its password hasher).
 pub fn app(
     store: Arc<dyn Store>,
     api: ApiConfig,
     web: WebAssets,
+    sync: Option<Arc<dyn SyncBackend>>,
 ) -> Result<Router, solde_api::InitError> {
+    let api = match sync {
+        Some(sync) => solde_api::router_with_sync(store, api, sync)?,
+        None => solde_api::router(store, api)?,
+    };
     Ok(Router::new()
         .route("/healthz", get(healthz))
-        .merge(solde_api::router(store, api)?)
+        .merge(api)
         .fallback(web.into_fallback()))
 }
 

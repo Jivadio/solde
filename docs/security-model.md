@@ -1,6 +1,6 @@
 # Security model
 
-**Status: partly built.** The crate dependency rules, sign-in (sessions, API tokens, rate limit, CSRF rule) and master-key loading work today. Encrypting bank credentials and the rest of the secrets design are still planned.
+**Status: partly built.** The crate dependency rules, sign-in (sessions, API tokens, rate limit, CSRF rule), master-key loading, the sealing of bank credentials and sessions, and the bank connection API work today. The key rotation command and desktop key storage are still planned.
 
 ## Signing in
 
@@ -19,16 +19,17 @@
 ## Secrets boundary
 
 - Only `crates/sync` depends on `crates/secrets` (`MasterKey`, `Vault`). `api` and `mcp` reach sync through `sync-facade`, which does not depend on `secrets`; `mcp` only gets the trigger capability, never credential or challenge intake. CI verifies this on the transitive dependency closure (`cargo xtask check-deps`); the rules shown in the README are a simplified view.
+- **Bank connections** belong to the member who created them: another member, the admin included, gets the same `404` as for an unknown id on every connection, job and challenge route, and the sync event stream only carries the caller's own connections. Creating a connection, replacing its credential and answering a 2FA challenge need a browser session, so a leaked API token can neither plant credentials nor drive a 2FA prompt; a sync started with an API token runs unattended and never asks for 2FA. Responses and events carry ids, kinds and statuses, never a credential, an answer or a bank session. See [api/connections.md](api/connections.md).
 - Credentials are sealed immediately on intake; they are only opened for an interactive sync of the connection owner, into a non-clonable, zeroized value consumed by the connector and never cached. An unattended sync never holds them at all. Session blobs (cookies, tokens) are secrets too: stored sealed, opened per job, never logged.
 
 ## Encryption
 
 - AES-256-GCM with a 256-bit master key (KEK), random 96-bit nonce per encryption, AAD binding the credential, connection and schema version.
-- Server (built): an init container generates the key (32 random bytes, base64) into a volume separate from the data volume (never printed to logs); the admin may instead supply their own key. The server reads it from `SOLDE_MASTER_KEY_FILE` and refuses to start without a valid key, before touching the database. The key is held in a zeroized type without `Debug`, `Display`, `Clone` or `Serialize`, and is never logged; `solde-server admin export-key` prints it to stdout only when you ask for it. It is loaded but not used to encrypt anything yet.
+- Server (built): an init container generates the key (32 random bytes, base64) into a volume separate from the data volume (never printed to logs); the admin may instead supply their own key. The server reads it from `SOLDE_MASTER_KEY_FILE` and refuses to start without a valid key, before touching the database. The key is held in a zeroized type without `Debug`, `Display`, `Clone` or `Serialize`, and is never logged; `solde-server admin export-key` prints it to stdout only when you ask for it. The sync engine seals bank credentials and sessions with it.
 - Desktop (planned): OS keychain, passphrase fallback.
 - Key rotation (vault built; the `rotate-master-key` admin command and the credentials rows ship with M3b): the vault takes the new key and keeps the old one as "previous", so every row stays readable; each row sealed under the old key is re-sealed under the new one (opened and checked first, so a tampered row is refused, never re-sealed); then the previous key is dropped, and a row that was missed fails closed instead of staying readable under the old key. See `docs/adr/0002-crypto-rotation.md`.
 - Tampering fails closed: a single flipped bit in the ciphertext, the tag, the nonce, the key id or any identifier bound in the AAD is refused with one generic error (tested bit by bit in `crates/secrets/tests/tamper.rs`).
-- Canary: tests seal a credential holding the fake marker `CANARY-7f3a9c` and check that it never appears in the stored envelope (raw, hex, base64, JSON or `Debug`), in vault errors, or in the error text of a malformed credential or 2FA answer, which the API would send back (serde's own messages can quote the rejected value, so the facade replaces them with a fixed text). The same canary check on logs, API responses and a full SQL dump (every column except the encrypted one) comes with the M3b credential intake route and table.
+- Canary: tests seal a credential holding the fake marker `CANARY-7f3a9c` and check that it never appears in the stored envelope (raw, hex, base64, JSON or `Debug`), in vault errors, or in the error text of a malformed credential or 2FA answer, which the API would send back (serde's own messages can quote the rejected value, so the facade replaces them with a fixed text). The connection API tests (`apps/server/tests/connections.rs`) send it end to end, in the credential of a new connection and in a 2FA answer, then check that it appears in no API response, no server-sent event, no log line (every level) and no database row (the raw SQLite file and its write-ahead log; every table of the PostgreSQL schema as JSON).
 
 ## Key loss
 

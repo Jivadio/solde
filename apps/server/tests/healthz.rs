@@ -14,6 +14,7 @@ async fn app() -> axum::Router {
         store,
         solde_api::ApiConfig::default(),
         solde_server::WebAssets::placeholder(),
+        None,
     )
     .expect("app")
 }

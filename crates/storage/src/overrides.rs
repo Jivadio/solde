@@ -101,6 +101,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "claims",
         sql: include_str!("../migrations/postgres/0003_claims.sql"),
     },
+    Migration {
+        version: 4,
+        name: "connection_source",
+        sql: include_str!("../migrations/postgres/0004_connection_source.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -118,6 +123,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "claims",
         sql: include_str!("../migrations/sqlite/0003_claims.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "connection_source",
+        sql: include_str!("../migrations/sqlite/0004_connection_source.sql"),
     },
 ];
 

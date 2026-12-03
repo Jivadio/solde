@@ -9,21 +9,30 @@
 //! Only an interactive job of the connection owner ever gets here: scheduled
 //! and MCP-triggered jobs run with [`LoginContext::unattended`], which refuses
 //! every challenge before it reaches this broker.
+//!
+//! Every change is published on the [`EventBus`] for the connection owner:
+//! raised, answered, and expired (a challenge that stops waiting without an
+//! answer: timed out, or its job stopped).
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use solde_connector_sdk::{
     Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext, SecretString,
 };
 use solde_core_domain::ConnectionId;
-use solde_sync_facade::ChallengeKind;
+use solde_sync_facade::{ChallengeKind, ChallengeView, Requester, SyncEvent};
 use tokio::sync::oneshot;
+
+use crate::events::EventBus;
 
 /// A challenge waiting for its owner.
 struct Pending {
     connection: ConnectionId,
+    /// The connection owner: the only member told about it.
+    owner: Requester,
     kind: ChallengeKind,
     /// For a redirect challenge: the page the owner must open.
     url: Option<String>,
@@ -49,21 +58,45 @@ pub struct WaitingChallenge {
 }
 
 /// Every 2FA challenge currently waiting, across all connections.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ChallengeRegistry {
     pending: Mutex<BTreeMap<String, Pending>>,
+    events: Arc<EventBus>,
+    /// How long a challenge waits for its answer.
+    timeout: Duration,
+}
+
+impl Default for ChallengeRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ChallengeRegistry {
+    /// A registry with its own event bus and the SDK's five-minute timeout.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_events(Arc::new(EventBus::new()), LoginContext::DEFAULT_TIMEOUT)
     }
 
-    /// A [`Interaction`] bound to one connection.
-    pub fn for_connection(self: &Arc<Self>, connection: ConnectionId) -> ConnectionChallenges {
+    /// A registry publishing on `events`, whose challenges wait `timeout`.
+    pub fn with_events(events: Arc<EventBus>, timeout: Duration) -> Self {
+        Self {
+            pending: Mutex::new(BTreeMap::new()),
+            events,
+            timeout,
+        }
+    }
+
+    /// A [`Interaction`] bound to one connection and its owner.
+    pub fn for_connection(
+        self: &Arc<Self>,
+        connection: ConnectionId,
+        owner: Requester,
+    ) -> ConnectionChallenges {
         ConnectionChallenges {
             registry: Arc::clone(self),
             connection,
+            owner,
         }
     }
 
@@ -94,7 +127,19 @@ impl ChallengeRegistry {
             .ok()
             .and_then(|mut pending| pending.remove(challenge_id));
         match removed {
-            Some(entry) => entry.answer.send(response).is_ok(),
+            Some(entry) => {
+                let delivered = entry.answer.send(response).is_ok();
+                if delivered {
+                    self.events.publish(
+                        entry.owner,
+                        SyncEvent::ChallengeAnswered {
+                            connection: entry.connection,
+                            challenge_id: challenge_id.to_owned(),
+                        },
+                    );
+                }
+                delivered
+            }
             None => false,
         }
     }
@@ -102,22 +147,33 @@ impl ChallengeRegistry {
     fn register(
         &self,
         connection: ConnectionId,
+        owner: Requester,
         kind: ChallengeKind,
         url: Option<String>,
     ) -> Registered<'_> {
         let id = uuid::Uuid::now_v7().to_string();
         let (answer, receiver) = oneshot::channel();
+        let view = ChallengeView {
+            challenge_id: id.clone(),
+            connection,
+            kind,
+            url: url.clone(),
+        };
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(
                 id.clone(),
                 Pending {
                     connection,
+                    owner,
                     kind,
                     url,
                     answer,
                 },
             );
         }
+        // Published once the challenge can be answered, so a client reacting
+        // to the event at once finds it.
+        self.events.publish(owner, SyncEvent::ChallengeRaised(view));
         Registered {
             registry: self,
             id,
@@ -139,9 +195,9 @@ impl Registered<'_> {
         &self.id
     }
 
-    /// Waits for the answer, up to the SDK's challenge timeout.
+    /// Waits for the answer, up to the registry's timeout.
     async fn wait(mut self) -> Result<ChallengeResponse, InteractionError> {
-        let outcome = tokio::time::timeout(LoginContext::DEFAULT_TIMEOUT, &mut self.receiver).await;
+        let outcome = tokio::time::timeout(self.registry.timeout, &mut self.receiver).await;
         match outcome {
             Ok(Ok(answer)) => Ok(answer),
             // The sender was dropped: the owner never answers.
@@ -154,9 +210,21 @@ impl Registered<'_> {
 impl Drop for Registered<'_> {
     fn drop(&mut self) {
         // Answered, timed out or abandoned (its job was aborted): the entry
-        // never outlives the wait.
-        if let Ok(mut pending) = self.registry.pending.lock() {
-            pending.remove(&self.id);
+        // never outlives the wait. Still there means nobody answered it.
+        let expired = self
+            .registry
+            .pending
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.remove(&self.id));
+        if let Some(entry) = expired {
+            self.registry.events.publish(
+                entry.owner,
+                SyncEvent::ChallengeExpired {
+                    connection: entry.connection,
+                    challenge_id: self.id.clone(),
+                },
+            );
         }
     }
 }
@@ -166,6 +234,7 @@ impl Drop for Registered<'_> {
 pub struct ConnectionChallenges {
     registry: Arc<ChallengeRegistry>,
     connection: ConnectionId,
+    owner: Requester,
 }
 
 impl ConnectionChallenges {
@@ -186,7 +255,9 @@ impl Interaction for ConnectionChallenges {
             Challenge::Redirect { url, .. } => (ChallengeKind::Redirect, Some(url.clone())),
             _ => return Err(InteractionError::Cancelled),
         };
-        let registered = self.registry.register(self.connection, kind, url);
+        let registered = self
+            .registry
+            .register(self.connection, self.owner, kind, url);
         tracing::info!(
             challenge = registered.id(),
             ?kind,
@@ -223,10 +294,17 @@ mod tests {
         ConnectionId::from_u128(0x1234)
     }
 
+    fn owner() -> Requester {
+        Requester {
+            user: solde_core_domain::UserId::from_u128(1),
+            household: solde_core_domain::HouseholdId::from_u128(2),
+        }
+    }
+
     #[tokio::test]
     async fn a_challenge_is_waiting_until_answered() {
         let registry = Arc::new(ChallengeRegistry::new());
-        let interaction = registry.for_connection(connection());
+        let interaction = registry.for_connection(connection(), owner());
         let waiter = tokio::spawn(async move {
             interaction
                 .challenge(Challenge::Otp {
@@ -255,9 +333,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn events_follow_the_challenge_and_an_unanswered_one_expires() {
+        let events = Arc::new(EventBus::new());
+        let mut stream = events.subscribe(owner());
+        let registry = Arc::new(ChallengeRegistry::with_events(
+            Arc::clone(&events),
+            Duration::from_millis(50),
+        ));
+        let interaction = registry.for_connection(connection(), owner());
+        let result = interaction
+            .challenge(Challenge::Otp {
+                label: "Code".to_owned(),
+            })
+            .await;
+        assert_eq!(result.err(), Some(InteractionError::Timeout));
+        let Some(SyncEvent::ChallengeRaised(raised)) = stream.recv().await else {
+            panic!("the challenge is announced first");
+        };
+        assert_eq!(raised.kind, ChallengeKind::OneTimeCode);
+        assert_eq!(
+            stream.recv().await,
+            Some(SyncEvent::ChallengeExpired {
+                connection: connection(),
+                challenge_id: raised.challenge_id,
+            })
+        );
+        assert!(registry.waiting(connection()).is_none());
+    }
+
+    #[tokio::test]
     async fn a_redirect_challenge_carries_its_page() {
         let registry = Arc::new(ChallengeRegistry::new());
-        let interaction = registry.for_connection(connection());
+        let interaction = registry.for_connection(connection(), owner());
         let waiter = tokio::spawn(async move {
             interaction
                 .challenge(Challenge::Redirect {
@@ -290,7 +397,7 @@ mod tests {
     #[tokio::test]
     async fn an_unanswerable_challenge_is_refused() {
         let registry = Arc::new(ChallengeRegistry::new());
-        let interaction = registry.for_connection(connection());
+        let interaction = registry.for_connection(connection(), owner());
         let result = interaction
             .challenge(Challenge::Choice {
                 label: "Pick".to_owned(),

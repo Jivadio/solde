@@ -11,6 +11,7 @@ use crate::ApiConfig;
 use crate::error::ApiError;
 use crate::password::{InitError, Passwords};
 use crate::rate_limit::RateLimiter;
+use crate::sync::SyncBackend;
 
 /// Login attempts allowed per client (IPv4 address or IPv6 /64) and minute.
 pub(crate) const LOGIN_ATTEMPTS_PER_MINUTE: usize = 5;
@@ -24,13 +25,20 @@ pub(crate) struct AppState {
     pub(crate) config: Arc<ApiConfig>,
     pub(crate) login_limiter: Arc<RateLimiter>,
     pub(crate) passwords: Arc<Passwords>,
+    /// The sync engine, behind the facade. `None`: the connection routes
+    /// answer `503 sync_unavailable`.
+    pub(crate) sync: Option<Arc<dyn SyncBackend>>,
     /// Bounds concurrent Argon2 work (about 19 MiB and tens of
     /// milliseconds of CPU each) to twice the CPU count.
     hashing: Arc<Semaphore>,
 }
 
 impl AppState {
-    pub(crate) fn new(store: Arc<dyn Store>, config: ApiConfig) -> Result<Self, InitError> {
+    pub(crate) fn new(
+        store: Arc<dyn Store>,
+        config: ApiConfig,
+        sync: Option<Arc<dyn SyncBackend>>,
+    ) -> Result<Self, InitError> {
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         Ok(Self {
             store,
@@ -41,6 +49,7 @@ impl AppState {
                 Duration::from_secs(60),
             )),
             passwords: Arc::new(Passwords::new()?),
+            sync,
             hashing: Arc::new(Semaphore::new(2 * cpus)),
         })
     }

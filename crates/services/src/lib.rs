@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Use cases shared by the API, MCP and desktop: [`Viewer`], authorization
-//! and the household, account, discovery-claim, sharing and
+//! and the household, account, bank-connection, discovery-claim, sharing and
 //! manual-transaction workflows.
 //!
 //! Must never depend (even transitively) on `solde-secrets`.
@@ -34,6 +34,7 @@
 mod accounts;
 mod auth;
 mod claims;
+mod connections;
 mod email;
 mod error;
 mod household;
@@ -54,6 +55,11 @@ pub use claims::{
     OwnedClaim, PendingClaim, accept_claim, list_claims_for_owner, list_claims_for_requester,
     refuse_claim,
 };
+pub use connections::{
+    ConnectionSummary, DEFAULT_SYNC_INTERVAL_SECONDS, MAX_SYNC_INTERVAL_SECONDS,
+    MIN_SYNC_INTERVAL_SECONDS, default_schedule, delete_connection, dismiss_source_proposal,
+    get_connection, get_sync_job, list_connections, owned_connection, set_connection_schedule,
+};
 pub use email::normalize_email;
 pub use error::{MAX_AMOUNT_MINOR, ServiceError, ValidationError};
 pub use household::{
@@ -72,8 +78,8 @@ pub use viewer::{Viewer, visible_account_ids};
 // sync engine), so they reach the store only through this crate.
 pub use solde_storage::{
     AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, ClaimDisposition,
-    ClaimStatus, ConnectionSecrets, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewConnection, NewSyncJob, SCHEMA_VERSION, Session, Store,
-    StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule,
-    Timestamp, UserCredentials, connect,
+    ClaimStatus, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewConnection, NewSyncJob,
+    SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
 };

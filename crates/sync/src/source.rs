@@ -22,6 +22,10 @@
 
 use solde_connector_sdk::{BankConnector, ConnectorError, NaiveDate};
 
+/// The manifest id of the Enable Banking connector. A connection to it is
+/// what "an Enable Banking connection" means for the source choice.
+pub const ENABLE_BANKING_CONNECTOR_ID: &str = "enable-banking";
+
 /// Where the transactions of a bank come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SyncSource {
@@ -125,6 +129,20 @@ impl BankSource {
             active: SyncSource::EnableBanking,
             direct: DirectHealth::Healthy,
             enable_banking_connected: true,
+        }
+    }
+
+    /// The state as it was saved: the active source, the direct connector's
+    /// health, and whether an Enable Banking connection exists.
+    pub fn restore(
+        active: SyncSource,
+        direct: DirectHealth,
+        enable_banking_connected: bool,
+    ) -> Self {
+        Self {
+            active,
+            direct,
+            enable_banking_connected,
         }
     }
 

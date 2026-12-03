@@ -3,7 +3,9 @@
 How Solde runs a bank sync: which job runs, on which connection, what it may
 ask the user, how failures are retried, and how fetched transactions land in
 the ledger without duplicates. Code: `crates/sync` (engine) and
-`crates/storage` (the tables the engine drives). Issue: M3 step 3.
+`crates/storage` (the tables the engine drives). Issue: M3 step 3. The REST
+routes that drive it (connections, syncs, 2FA, events) are described in
+[../api/connections.md](../api/connections.md).
 
 ## Jobs
 
@@ -58,9 +60,11 @@ A job killed mid-run (process restart) is reclaimed once its lease expires:
 A schedule is one row per connection (`sync_schedules`): a fixed interval
 (v1: no cron; the suggested default is one sync every six hours, so at most
 four a day), `next_run_at` and an `enabled` flag. A disabled schedule never
-runs. Nothing creates schedule rows yet: `Store::set_sync_schedule` is what
-the connection API (M3b) will call when a connection is added, and the
-scheduler is ready for it.
+runs. Creating a connection gives it that default schedule
+(`services::default_schedule`, first run six hours later), and its owner
+changes it with `services::set_connection_schedule` (one hour to one week,
+the next run one interval from the change). A direct connection whose bank
+the owner switched to Enable Banking gets no scheduled job.
 
 Each due job runs in its own task (at most four at a time), so one connection
 waiting on a 2FA challenge never delays the others. On shutdown the loop stops
@@ -90,8 +94,12 @@ A connector gets a `LoginContext`:
 - **Interactive** only for a `user_interactive` job requested by the
   connection owner. The context has the credentials and a `Challenge` sink;
   the engine's `ChallengeRegistry` parks each challenge under an id and waits
-  for `ChallengeIntake::answer_challenge` (up to the SDK's five-minute
-  timeout). Only codes and app approvals can be answered today.
+  for `ChallengeIntake::answer_challenge`, up to `SyncConfig::challenge_timeout`
+  (the SDK's five minutes by default; the login context gets the same
+  timeout). An unanswered challenge then fails the login with
+  `ChallengeTimeout`, so the job goes to `needs_user_action`. Only codes and
+  app approvals can be completed today (redirect challenges are parked and
+  shown, but the engine sets no callback target yet).
 - **Unattended** for everything else. No credentials, no interaction: a
   connector that would need strong authentication returns
   `ConnectorError::ScaRequired` before sending anything, and the job goes to
@@ -108,6 +116,53 @@ The same call takes over a job that is still `queued`, so an interactive
 request never runs unattended because a scheduled one got there first. A
 running job cannot change context mid-flight: the owner's request answers
 `conflict` until it ends.
+
+## Events
+
+Every change a connection owner may want to see at once is published on the
+engine's `EventBus`, for that owner only, and reaches the API through
+`SyncEvents::subscribe`:
+
+- a job queued (trigger, resume, schedule), claimed, retried or finished;
+- `needs_user_action`, with the reason (strong authentication, expired
+  session, refused code, cancelled or expired challenge, refused callback);
+- a challenge raised (once it can be answered), answered, or expired: a
+  challenge that stops waiting without an answer, because it timed out or its
+  job was cut short, always says so;
+- a source proposal when the direct connector breaks, and its withdrawal when
+  it works again.
+
+Events hold ids, kinds and statuses only. The bus is a bounded in-memory
+broadcast (256 events): a subscriber that falls behind gets `lagged` and
+reads the state again; nothing is stored or replayed. The server closes the
+bus on shutdown, which ends every open stream.
+
+## Source choice
+
+The source rules of ADR-0001 (`sync::source::BankSource`) are persisted per
+connection (`bank_connections.sync_source`, `direct_broken_since`,
+`proposal_dismissed`, schema v4) and applied by the engine:
+
+- After every run of a direct connection, its outcome goes through
+  `BankSource::record_outcome`: `ConnectorError::Broken` marks the direct
+  connector broken (one `source_proposal` event per breakage), a success marks
+  it healthy again. Other failures (2FA, network, rate limits, store errors)
+  say nothing about the connector. The source never changes here.
+- The proposal stands while the direct connector is the active source, is
+  broken, and the owner did not dismiss it. It offers `switch` when the owner
+  has an Enable Banking connection (a connection to the `enable-banking`
+  connector), `set_up` otherwise; nothing is created for them.
+- `ConnectionDirectory::choose_source` is the only way the source changes: an
+  explicit owner request (choosing a source, or accepting the proposal),
+  checked by `BankSource::switch_on_user_request` (already active, no Enable
+  Banking connection).
+- While Enable Banking is the bank's source, its direct connection imports
+  nothing: no scheduled job, triggers answer `conflict`, and a job queued
+  before the switch ends without calling the connector.
+
+Reconciling the two sources' transactions at the switch
+(`dedup::plan_switch`) needs the Enable Banking connector's first fetch, so it
+runs with that connector (issue #45); this step only records the choice.
 
 ## Failures and retries
 
@@ -161,7 +216,11 @@ session before any data call (`SessionExpired`, so `needs_user_action`), and
 the next step, storing it for consent-renewal notices, will use the same
 field.
 
-`CredentialIntake::submit_credential` checks the blob against the connector
+A connection is created through `ConnectionDirectory::create_connection`,
+which checks the credential like below, inserts the row, seals the credential
+under the new connection's id and stores it, then sets the default schedule;
+if any step fails, the row is removed again. `CredentialIntake::submit_credential`
+replaces it later. Both check the blob against the connector
 manifest before sealing it: a JSON object of strings, every declared field
 present and filled, nothing else. A malformed blob fails at submission, not
 as a failed job later, and no value reaches a log or an error. The blob is
@@ -297,3 +356,17 @@ issue's scenario:
 - the owner resumes it: exactly one OTP, then a successful sync;
 - a second sync stores nothing twice;
 - another member gets `not found` and creates nothing.
+
+`crates/sync/tests/connections.rs` checks the connection facade: creating a
+connection seals its credential and schedules it, a broken direct connector
+gives one proposal and never switches, and once the owner switched to Enable
+Banking the direct connection imports nothing.
+
+`apps/server/tests/connections.rs` runs the whole API against the engine and
+the demo Fake Bank, on SQLite and PostgreSQL: every route's ownership and
+errors, an interactive sync whose 2FA challenge reaches the SSE stream in
+under two seconds, and an unanswered challenge ending in `needs_user_action`.
+The credential and the 2FA answer carry the test canary, which must appear in
+no response, event, log line or database row. The demo bank replays fixtures
+recorded on 2026-01-15, so `RegistryConnectors` reads its dates with that
+day's clock (`solde_connector_registry::fixed_clock`), not today's.

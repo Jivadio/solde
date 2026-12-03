@@ -59,6 +59,20 @@ impl SyncTriggerKind {
     }
 }
 
+/// Where a bank connection's transactions come from: the bank's own
+/// connector, or the Enable Banking aggregator (ADR-0001).
+///
+/// The user picks it; a sync never changes it. Only the active source of a
+/// bank imports anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SyncSourceKind {
+    /// The bank's own connector (the default).
+    #[default]
+    Direct,
+    /// The Enable Banking aggregator (PSD2).
+    EnableBanking,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
