@@ -20,13 +20,13 @@ use chrono::{TimeZone, Utc};
 use solde_core_domain::{
     AccountAccess, AccountClaimId, AccountId, AccountKind, CategorySource, ClaimStatus,
     ConnectionId, Currency, Date, HouseholdId, Money, Permission, Role, SourceState, SyncJobStatus,
-    SyncTriggerKind, TransactionId, TransactionStatus, UserId, permission_on,
+    SyncSourceKind, SyncTriggerKind, TransactionId, TransactionStatus, UserId, permission_on,
 };
 use solde_storage::{
-    AccountChanges, Backend, ClaimDisposition, IncomingTransaction, NewAccount, NewAccountClaim,
-    NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob,
-    NewTransaction, NewUser, SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp,
+    AccountChanges, Backend, ClaimDisposition, ConnectionSourceState, IncomingTransaction,
+    NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
+    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, SCHEMA_VERSION, SqlStore, Store,
+    StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -210,6 +210,7 @@ contracts!(
     account_claims,
     sync_jobs,
     sync_schedules,
+    connection_lifecycle,
     ingestion,
     concurrent_bootstrap,
     last_owner,
@@ -2577,6 +2578,196 @@ async fn sync_schedules(store: Arc<dyn Store>) {
             .advance_sync_schedule(ConnectionId::from_u128(995), at_micros(1))
             .await
             .expect("unknown")
+    );
+}
+
+/// Reading a connection's schedule, latest job and source choice, and
+/// deleting it (owner only).
+async fn connection_lifecycle(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    let unknown = ConnectionId::from_u128(997);
+
+    // Schedule: none, then the one set.
+    assert_eq!(
+        store.get_sync_schedule(connection.id).await.expect("none"),
+        None
+    );
+    let schedule = SyncSchedule {
+        connection_id: connection.id,
+        interval_seconds: 21_600,
+        next_run_at: at_micros(100),
+        enabled: true,
+    };
+    store.set_sync_schedule(schedule).await.expect("set");
+    assert_eq!(
+        store.get_sync_schedule(connection.id).await.expect("read"),
+        Some(schedule)
+    );
+
+    // Latest job: none, then the newest whatever its status.
+    assert_eq!(
+        store.latest_sync_job(connection.id).await.expect("none"),
+        None
+    );
+    let first = store
+        .ensure_sync_job(job(home, connection.id))
+        .await
+        .expect("job");
+    let lease = store
+        .claim_due_sync_job("w", at_micros(0), at_micros(30))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert!(
+        store
+            .finish_sync_job(&lease, SyncJobOutcome::Succeeded, at_micros(1))
+            .await
+            .expect("finish")
+    );
+    let latest = store
+        .latest_sync_job(connection.id)
+        .await
+        .expect("latest")
+        .expect("one");
+    assert_eq!(latest.id, first.id);
+    assert_eq!(latest.status, SyncJobStatus::Succeeded);
+    let second = store
+        .ensure_sync_job(job(home, connection.id))
+        .await
+        .expect("second");
+    assert_eq!(
+        store
+            .latest_sync_job(connection.id)
+            .await
+            .expect("latest")
+            .map(|job| job.id),
+        Some(second.id)
+    );
+
+    // Source choice: direct and healthy by default.
+    assert_eq!(
+        store
+            .connection_source_state(connection.id)
+            .await
+            .expect("state"),
+        Some(ConnectionSourceState::default())
+    );
+    assert_eq!(
+        store.connection_source_state(unknown).await.expect("none"),
+        None
+    );
+    assert!(
+        !store
+            .dismiss_source_proposal(connection.id)
+            .await
+            .expect("nothing to dismiss"),
+        "no proposal while the direct connector works"
+    );
+    assert!(
+        store
+            .set_direct_broken_since(connection.id, Some(at_micros(5)))
+            .await
+            .expect("broken")
+    );
+    assert!(
+        store
+            .dismiss_source_proposal(connection.id)
+            .await
+            .expect("dismiss")
+    );
+    assert_eq!(
+        store
+            .connection_source_state(connection.id)
+            .await
+            .expect("state"),
+        Some(ConnectionSourceState {
+            source: SyncSourceKind::Direct,
+            direct_broken_since: Some(at_micros(5)),
+            proposal_dismissed: true,
+        })
+    );
+    assert!(
+        store
+            .set_connection_source(connection.id, SyncSourceKind::EnableBanking)
+            .await
+            .expect("switch")
+    );
+    // A new episode clears the dismissal; the choice is kept.
+    assert!(
+        store
+            .set_direct_broken_since(connection.id, None)
+            .await
+            .expect("recovered")
+    );
+    assert_eq!(
+        store
+            .connection_source_state(connection.id)
+            .await
+            .expect("state"),
+        Some(ConnectionSourceState {
+            source: SyncSourceKind::EnableBanking,
+            direct_broken_since: None,
+            proposal_dismissed: false,
+        })
+    );
+    assert!(
+        !store
+            .set_connection_source(unknown, SyncSourceKind::Direct)
+            .await
+            .expect("unknown")
+    );
+    assert!(
+        !store
+            .set_direct_broken_since(unknown, None)
+            .await
+            .expect("unknown")
+    );
+
+    // Deleting: only the owner, and it takes its jobs and schedule along.
+    assert!(
+        !store
+            .delete_connection(bob, connection.id)
+            .await
+            .expect("not bob's")
+    );
+    assert!(
+        store
+            .get_connection(connection.id)
+            .await
+            .expect("read")
+            .is_some()
+    );
+    assert!(
+        store
+            .delete_connection(alice, connection.id)
+            .await
+            .expect("delete")
+    );
+    assert!(
+        !store
+            .delete_connection(alice, connection.id)
+            .await
+            .expect("already gone")
+    );
+    assert!(
+        store
+            .get_connection(connection.id)
+            .await
+            .expect("read")
+            .is_none()
+    );
+    assert_eq!(
+        store.get_sync_job(second.id).await.expect("job"),
+        None,
+        "jobs go with their connection"
+    );
+    assert_eq!(
+        store.get_sync_schedule(connection.id).await.expect("read"),
+        None
     );
 }
 

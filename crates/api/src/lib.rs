@@ -39,6 +39,8 @@ mod rate_limit;
 mod routes;
 mod setup_code;
 mod state;
+mod sync;
+mod sync_dto;
 
 use std::sync::Arc;
 
@@ -54,6 +56,7 @@ pub use auth::{DesktopSession, INSECURE_SESSION_COOKIE, SESSION_COOKIE};
 pub use client_ip::{InvalidProxy, TrustedProxies};
 pub use password::{InitError, MAX_PASSWORD_BYTES, MIN_PASSWORD_CHARS};
 pub use setup_code::{RandomUnavailable, SetupCode};
+pub use sync::{BoxFuture, SyncBackend};
 
 use state::AppState;
 
@@ -79,13 +82,32 @@ pub struct ApiConfig {
     pub setup_code: Option<SetupCode>,
 }
 
-/// The `/api/v1` routes, ready to merge into the server's router. Fails
-/// only if the password hasher cannot run: the server must not start then.
+/// The `/api/v1` routes without the sync engine: the bank connection routes
+/// answer `503 sync_unavailable`. See [`router_with_sync`].
+pub fn router(store: Arc<dyn Store>, config: ApiConfig) -> Result<Router, InitError> {
+    build(store, config, None)
+}
+
+/// The `/api/v1` routes, ready to merge into the server's router, with the
+/// sync engine behind its facade for the bank connection routes. Fails only
+/// if the password hasher cannot run: the server must not start then.
 ///
 /// To read client addresses the server must be run with
 /// `into_make_service_with_connect_info::<SocketAddr>()`.
-pub fn router(store: Arc<dyn Store>, config: ApiConfig) -> Result<Router, InitError> {
-    use routes::{accounts, household, session, tokens};
+pub fn router_with_sync(
+    store: Arc<dyn Store>,
+    config: ApiConfig,
+    sync: Arc<dyn SyncBackend>,
+) -> Result<Router, InitError> {
+    build(store, config, Some(sync))
+}
+
+fn build(
+    store: Arc<dyn Store>,
+    config: ApiConfig,
+    sync: Option<Arc<dyn SyncBackend>>,
+) -> Result<Router, InitError> {
+    use routes::{accounts, connections, household, session, tokens};
 
     let api = Router::new()
         .route("/meta", get(session::meta))
@@ -121,10 +143,53 @@ pub fn router(store: Arc<dyn Store>, config: ApiConfig) -> Result<Router, InitEr
         )
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{token_id}", axum::routing::delete(tokens::delete))
+        .route("/connectors", get(connections::connectors))
+        .route(
+            "/connections",
+            get(connections::list).post(connections::create),
+        )
+        .route(
+            "/connections/{connection_id}",
+            get(connections::get).delete(connections::delete),
+        )
+        .route(
+            "/connections/{connection_id}/credential",
+            put(connections::replace_credential),
+        )
+        .route(
+            "/connections/{connection_id}/schedule",
+            put(connections::set_schedule),
+        )
+        .route(
+            "/connections/{connection_id}/source",
+            put(connections::choose_source),
+        )
+        .route(
+            "/connections/{connection_id}/proposal/accept",
+            post(connections::accept_proposal),
+        )
+        .route(
+            "/connections/{connection_id}/proposal/dismiss",
+            post(connections::dismiss_proposal),
+        )
+        .route(
+            "/connections/{connection_id}/sync",
+            post(connections::sync_now),
+        )
+        .route(
+            "/connections/{connection_id}/challenge",
+            get(connections::challenge),
+        )
+        .route(
+            "/challenges/{challenge_id}/answer",
+            post(connections::answer_challenge),
+        )
+        .route("/sync-jobs/{job_id}", get(connections::job))
+        .route("/events", get(connections::events))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(axum::middleware::map_response(api_headers))
-        .with_state(AppState::new(store, config)?);
+        .with_state(AppState::new(store, config, sync)?);
     // Every other `/api` path is a JSON 404 too, so the server's web app
     // fallback never answers API clients with HTML.
     let other = Router::new()
@@ -192,7 +257,23 @@ async fn api_headers(mut response: Response) -> Response {
         routes::tokens::list,
         routes::tokens::create,
         routes::tokens::delete,
+        routes::connections::connectors,
+        routes::connections::list,
+        routes::connections::create,
+        routes::connections::get,
+        routes::connections::delete,
+        routes::connections::replace_credential,
+        routes::connections::set_schedule,
+        routes::connections::choose_source,
+        routes::connections::accept_proposal,
+        routes::connections::dismiss_proposal,
+        routes::connections::sync_now,
+        routes::connections::challenge,
+        routes::connections::answer_challenge,
+        routes::connections::job,
+        routes::connections::events,
     ),
+    components(schemas(sync_dto::SyncEventDto)),
     modifiers(&Security),
     security(("session" = []), ("bearer" = [])),
     tags(
@@ -203,6 +284,7 @@ async fn api_headers(mut response: Response) -> Response {
         (name = "sharing", description = "Who may see and change an account"),
         (name = "transactions", description = "Manual transactions"),
         (name = "tokens", description = "API tokens for bearer authentication"),
+        (name = "connections", description = "Bank connections, sync jobs, 2FA challenges and sync events"),
     )
 )]
 struct ApiDoc;

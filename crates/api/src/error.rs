@@ -12,6 +12,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 use solde_services::{ServiceError, ValidationError};
+use solde_sync_facade::FacadeError;
 use utoipa::ToSchema;
 
 /// Error body of every non-2xx answer.
@@ -55,6 +56,22 @@ pub(crate) enum ApiError {
     SessionRequired,
     /// The path exists but not with this HTTP method.
     MethodNotAllowed,
+    /// The sync engine refused or failed.
+    Facade(solde_sync_facade::FacadeError),
+    /// No such connector on this instance.
+    UnknownConnector,
+    /// The credential does not match the connector's fields.
+    InvalidCredential,
+    /// The requested source is already the bank's active source.
+    SourceAlreadyActive,
+    /// Switching to Enable Banking needs an Enable Banking connection first.
+    EnableBankingRequired,
+    /// An Enable Banking connection has no source to choose.
+    NotADirectConnection,
+    /// No switch proposal stands for this connection.
+    NoProposal,
+    /// This server runs without the sync engine.
+    SyncUnavailable,
     /// Something broke on our side; details are logged, not returned.
     Internal,
 }
@@ -174,6 +191,55 @@ impl ApiError {
                 "method_not_allowed",
                 "this method is not allowed on this path",
             ),
+            ApiError::Facade(err) => match err {
+                FacadeError::NotFound => (S::NOT_FOUND, "not_found", "not found"),
+                FacadeError::Forbidden => (S::FORBIDDEN, "forbidden", "not allowed"),
+                FacadeError::Invalid => (
+                    S::UNPROCESSABLE_ENTITY,
+                    "invalid_input",
+                    "the input does not match what the connector expects",
+                ),
+                _ => (
+                    S::CONFLICT,
+                    "sync_conflict",
+                    "a sync is running, or this connection is not its bank's active source",
+                ),
+            },
+            ApiError::UnknownConnector => (
+                S::UNPROCESSABLE_ENTITY,
+                "unknown_connector",
+                "no such connector on this server",
+            ),
+            ApiError::InvalidCredential => (
+                S::UNPROCESSABLE_ENTITY,
+                "invalid_credential",
+                "the credential does not match the connector's fields",
+            ),
+            ApiError::SourceAlreadyActive => (
+                S::CONFLICT,
+                "source_already_active",
+                "this source is already the active one",
+            ),
+            ApiError::EnableBankingRequired => (
+                S::CONFLICT,
+                "enable_banking_required",
+                "connect Enable Banking first",
+            ),
+            ApiError::NotADirectConnection => (
+                S::CONFLICT,
+                "not_a_direct_connection",
+                "an Enable Banking connection has no source to choose",
+            ),
+            ApiError::NoProposal => (
+                S::CONFLICT,
+                "no_proposal",
+                "no switch proposal for this connection",
+            ),
+            ApiError::SyncUnavailable => (
+                S::SERVICE_UNAVAILABLE,
+                "sync_unavailable",
+                "bank syncing is not available on this server",
+            ),
             ApiError::Internal => (S::INTERNAL_SERVER_ERROR, "internal", "internal error"),
         }
     }
@@ -196,6 +262,10 @@ fn validation(err: ValidationError) -> (&'static str, &'static str) {
         ValidationError::AmountOutOfRange => (
             "amount_out_of_range",
             "amounts must be within +/-(2^53 - 1) minor units",
+        ),
+        ValidationError::InvalidInterval => (
+            "invalid_interval",
+            "the interval must be between 3600 and 604800 seconds",
         ),
         _ => ("invalid_input", "invalid input"),
     }

@@ -97,28 +97,29 @@ address, not loopback.
 
 ## Future (not implemented): SSE and Enable Banking callback
 
-Everything above works with the current server, which answers plain
-request/response. Two planned features will need more from a proxy. **Neither
-exists yet**: the banking connections API is not exposed, the sync engine
-refuses `Redirect` challenges, and the server sends no Server-Sent Events. The
-notes below are here to prepare a deployment, not to describe a working setup;
-recheck them against the documentation of the release that ships the feature.
+Everything above works with the current server. Bank connections add one
+long-lived response, the sync event stream, and a planned feature (the Enable
+Banking consent callback) will need more. The callback **does not exist yet**:
+the sync engine does not complete `Redirect` challenges, so the notes on it
+prepare a deployment rather than describe a working setup.
 
 ### Server-Sent Events
 
-If a future release streams events over SSE, a buffering proxy would hold them
-back. The usual settings are:
+`GET /api/v1/events` streams sync events (2FA challenges, job states; see
+[api/connections.md](api/connections.md)) and stays open. A buffering proxy
+would hold the events back, so the 2FA prompt would arrive late or never. The
+server already sends `X-Accel-Buffering: no` on that response and a comment
+every 15 seconds while idle.
 
-- **nginx**: `proxy_buffering off;` for the streamed location (or let the app
-  send `X-Accel-Buffering: no`), and a read timeout longer than the stream's
-  idle time.
-- **Caddy**: disable response flushing delays for that route
-  (`flush_interval -1`).
-- **Traefik**: reads and forwards streaming responses, but check its timeouts
-  for the route.
+- **nginx**: honours `X-Accel-Buffering: no` by default; if your setup
+  ignores it, add `proxy_buffering off;` for `/api/v1/events`. Keep
+  `proxy_read_timeout` above 15 seconds (the default 60 is fine).
+- **Caddy**: streams `text/event-stream` responses without buffering.
+- **Traefik**: forwards streaming responses; check that no timeout on the
+  route is shorter than 15 seconds.
 
-Do not turn these on today: nothing streams, so they only weaken caching and
-timeout behaviour for no benefit.
+When the stream is cut anyway, clients are expected to fall back to polling
+the job and challenge routes, so syncing still works, only more slowly.
 
 ### Enable Banking callback
 

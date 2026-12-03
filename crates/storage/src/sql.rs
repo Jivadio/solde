@@ -14,8 +14,8 @@ use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountKind, AccountSource, Action,
     CategoryId, CategorySource, ClaimStatus, Connection, ConnectionId, Currency, Date, Household,
-    HouseholdId, Money, Permission, Role, SourceState, SyncJobId, SyncJobStatus, SyncTriggerKind,
-    Transaction, TransactionId, TransactionStatus, User, UserId, normalize_iban,
+    HouseholdId, Money, Permission, Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
+    SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId, normalize_iban,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
@@ -24,16 +24,16 @@ use crate::codec::{
     category_source_from_text, category_source_to_text, claim_status_from_text,
     claim_status_to_text, date_from_db, date_to_db, job_status_from_text, job_status_to_text,
     permission_from_text, permission_to_text, role_from_text, role_to_text, source_state_from_text,
-    source_state_to_text, status_from_text, status_to_text, trigger_kind_from_text,
-    trigger_kind_to_text,
+    source_state_to_text, status_from_text, status_to_text, sync_source_from_text,
+    sync_source_to_text, trigger_kind_from_text, trigger_kind_to_text,
 };
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
-    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
-    NewUser, Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
-    UserCredentials,
+    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
+    NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember,
+    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
@@ -1535,6 +1535,77 @@ where
         Ok(DB::rows_affected(&result) > 0)
     }
 
+    async fn delete_connection(&self, owner: UserId, id: ConnectionId) -> Result<bool, StoreError> {
+        let result =
+            sqlx::query("DELETE FROM bank_connections WHERE id = $1 AND owner_user_id = $2")
+                .bind(Self::id(id.as_u128()))
+                .bind(Self::id(owner.as_u128()))
+                .execute(&self.writer)
+                .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn connection_source_state(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<ConnectionSourceState>, StoreError> {
+        let row = sqlx::query(
+            "SELECT sync_source, direct_broken_since, proposal_dismissed \
+             FROM bank_connections WHERE id = $1",
+        )
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| {
+            Ok(ConnectionSourceState {
+                source: sync_source_from_text(&row.try_get::<String, _>("sync_source")?)?,
+                direct_broken_since: Self::get_opt_ts(&row, "direct_broken_since")?,
+                proposal_dismissed: row.try_get::<i64, _>("proposal_dismissed")? != 0,
+            })
+        })
+        .transpose()
+    }
+
+    async fn set_connection_source(
+        &self,
+        id: ConnectionId,
+        source: SyncSourceKind,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE bank_connections SET sync_source = $1 WHERE id = $2")
+            .bind(sync_source_to_text(source).to_owned())
+            .bind(Self::id(id.as_u128()))
+            .execute(&self.writer)
+            .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn set_direct_broken_since(
+        &self,
+        id: ConnectionId,
+        since: Option<Timestamp>,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE bank_connections SET direct_broken_since = $1, proposal_dismissed = 0 \
+             WHERE id = $2",
+        )
+        .bind(since.map(Self::ts))
+        .bind(Self::id(id.as_u128()))
+        .execute(&self.writer)
+        .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn dismiss_source_proposal(&self, id: ConnectionId) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE bank_connections SET proposal_dismissed = 1 \
+             WHERE id = $1 AND direct_broken_since IS NOT NULL",
+        )
+        .bind(Self::id(id.as_u128()))
+        .execute(&self.writer)
+        .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
     // --- Account sources ---------------------------------------------
 
     async fn upsert_account_source(
@@ -1998,6 +2069,22 @@ where
         row.as_ref().map(Self::decode_sync_job).transpose()
     }
 
+    async fn latest_sync_job(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncJob>, StoreError> {
+        sqlx::query(select!(
+            sync_job_columns,
+            "FROM sync_jobs WHERE connection_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1"
+        ))
+        .bind(Self::id(connection_id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_sync_job)
+        .transpose()
+    }
+
     async fn claim_due_sync_job(
         &self,
         worker: &str,
@@ -2153,6 +2240,22 @@ where
             next_run_at: truncate(schedule.next_run_at),
             ..schedule
         })
+    }
+
+    async fn get_sync_schedule(
+        &self,
+        connection_id: ConnectionId,
+    ) -> Result<Option<SyncSchedule>, StoreError> {
+        sqlx::query(select!(
+            sync_schedule_columns,
+            "FROM sync_schedules WHERE connection_id = $1"
+        ))
+        .bind(Self::id(connection_id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_sync_schedule)
+        .transpose()
     }
 
     async fn set_sync_schedule_enabled(

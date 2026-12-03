@@ -63,6 +63,8 @@ pub enum ValidationError {
     /// An amount or balance beyond ±(2^53 − 1) minor units, which clients
     /// cannot represent exactly.
     AmountOutOfRange,
+    /// A sync schedule interval outside the allowed range.
+    InvalidInterval,
 }
 
 impl fmt::Display for ServiceError {
@@ -98,6 +100,7 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidLimit => "page size out of range",
             ValidationError::InvalidIban => "not a valid IBAN",
             ValidationError::AmountOutOfRange => "amount out of range",
+            ValidationError::InvalidInterval => "sync interval out of range",
         })
     }
 }

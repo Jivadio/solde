@@ -137,6 +137,256 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/challenges/{challenge_id}/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Answers a waiting 2FA challenge. The answer is handed to the bank's login
+         *     and never stored, sent back or logged. A challenge that expired (five
+         *     minutes) or was already answered answers `404`. Needs a browser session.
+         */
+        post: operations["answerChallenge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's own bank connections, oldest first. Other members'
+         *     connections are never listed.
+         */
+        get: operations["listConnections"];
+        put?: never;
+        /**
+         * Connects a bank. The credential is checked against the connector's
+         *     fields, sealed at once and never sent back. The connection gets an
+         *     automatic schedule (every six hours, unattended): sync it by hand first
+         *     to complete the bank's 2FA. Needs a browser session.
+         */
+        post: operations["createConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One of the caller's connections. */
+        get: operations["getConnection"];
+        put?: never;
+        post?: never;
+        /**
+         * Disconnects a bank: its credential, session, jobs and schedule are
+         *     deleted. The accounts it created and their transactions stay.
+         */
+        delete: operations["deleteConnection"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/challenge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The 2FA challenge waiting on the connection, if any (`204` otherwise):
+         *     the polling fallback of the `challenge_raised` event.
+         */
+        get: operations["getConnectionChallenge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/credential": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replaces the connection's credential (after a password change at the
+         *     bank). Checked, sealed at once, never sent back. Needs a browser session.
+         */
+        put: operations["replaceConnectionCredential"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/proposal/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accepts the standing proposal: the bank switches to Enable Banking. */
+        post: operations["acceptSourceProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/proposal/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hides the proposal until the direct connector breaks again. */
+        post: operations["dismissSourceProposal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Sets when the connection syncs on its own. Automatic syncs run
+         *     unattended: they never ask for 2FA.
+         */
+        put: operations["setConnectionSchedule"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Chooses where the bank's transactions come from. Only the chosen source
+         *     imports; a sync never changes it.
+         */
+        put: operations["chooseConnectionSource"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/{connection_id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Syncs the connection now. From a browser session the sync is
+         *     interactive: the bank may ask for 2FA, which arrives as a
+         *     `challenge_raised` event and on `GET .../challenge`. With an API token it
+         *     runs unattended and never asks: a bank that wants 2FA leaves the job in
+         *     `needs_user_action`. A connection that already has a job returns that
+         *     job (taken over for the owner when it was queued or waiting).
+         */
+        post: operations["syncConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The connectors this instance offers, with the fields their credential
+         *     needs.
+         */
+        get: operations["listConnectors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's sync events, as server-sent events (`text/event-stream`).
+         *     Each event's name equals the `type` of its JSON `data` (see
+         *     `SyncEventDto`); the first one is `ready`. Only the caller's own
+         *     connections are reported, and no event carries a secret. A comment is
+         *     sent every 15 seconds while idle. Nothing is replayed: on reconnecting,
+         *     wait for `ready`, then read the state again.
+         */
+        get: operations["streamSyncEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/invitations": {
         parameters: {
             query?: never;
@@ -244,6 +494,26 @@ export interface paths {
          *     in its log at startup. Shares the login rate limit.
          */
         post: operations["setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync-jobs/{job_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One sync job of the caller's connections: the polling fallback of the
+         *     `job` event.
+         */
+        get: operations["getSyncJob"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -360,6 +630,11 @@ export interface components {
          * @enum {string}
          */
         AccountKindDto: "checking" | "savings" | "investment" | "life_insurance" | "loan" | "card";
+        /**
+         * @description Why a job waits for its owner.
+         * @enum {string}
+         */
+        ActionReasonDto: "strong_auth_required" | "session_expired" | "challenge_rejected" | "challenge_cancelled" | "challenge_expired" | "callback_rejected";
         /** @description An API token, without its secret. */
         ApiTokenDto: {
             /** Format: date-time */
@@ -372,6 +647,71 @@ export interface components {
             last_used_at?: string | null;
             name: string;
         };
+        /** @description The owner's answer to a 2FA challenge (OpenAPI description only). */
+        ChallengeAnswerBody: {
+            /**
+             * @description The code for `one_time_code`, the callback URL the bank redirected to
+             *     for `redirect`, and an empty string for `app_approval` (once the
+             *     bank's app shows the approval as done). Never sent back or logged.
+             */
+            answer: string;
+        };
+        /**
+         * @description A 2FA challenge waiting for the connection owner. It expires after five
+         *     minutes without an answer.
+         */
+        ChallengeDto: {
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: uuid */
+            id: string;
+            kind: components["schemas"]["ChallengeKindDto"];
+            /**
+             * @description For `redirect` only: the consent page. Show it as a link for the
+             *     member to open; never open it on their behalf.
+             */
+            url?: string | null;
+        };
+        /**
+         * @description What a 2FA challenge asks for.
+         * @enum {string}
+         */
+        ChallengeKindDto: "one_time_code" | "app_approval" | "redirect";
+        /** @description The source the owner chooses for the bank. */
+        ChooseSourceRequest: {
+            source: components["schemas"]["SourceDto"];
+        };
+        /** @description One of the caller's bank connections. Only its owner ever sees it. */
+        ConnectionDto: {
+            active_job?: components["schemas"]["SyncJobDto"] | null;
+            challenge?: components["schemas"]["ChallengeDto"] | null;
+            /** @description The connector it uses (see `GET /api/v1/connectors`). */
+            connector_id: string;
+            /** Format: uuid */
+            id: string;
+            latest_job?: components["schemas"]["SyncJobDto"] | null;
+            /** @description The connection waits for its owner: sync by hand (2FA needed). */
+            needs_user_action: boolean;
+            proposal?: components["schemas"]["ProposalDto"] | null;
+            schedule?: components["schemas"]["ScheduleDto"] | null;
+            /** @description The source the owner chose for this bank. Only that one imports. */
+            source: components["schemas"]["SourceDto"];
+        };
+        /** @description A connector this instance offers. */
+        ConnectorDto: {
+            /** @description What the member must type, in display order. */
+            credential_fields: components["schemas"]["CredentialFieldDto"][];
+            /** @description Brand name, not translated. */
+            display_name: string;
+            /** @description Pass it as `connector_id` to create a connection. */
+            id: string;
+            stability: components["schemas"]["ConnectorStabilityDto"];
+        };
+        /**
+         * @description How stable a connector is.
+         * @enum {string}
+         */
+        ConnectorStabilityDto: "experimental" | "stable";
         /** @description A manual account to create; the caller becomes its owner. */
         CreateAccountRequest: {
             /**
@@ -394,6 +734,17 @@ export interface components {
             expires_in_days?: number | null;
             /** @description Label to recognize the token (`"Laptop"`). */
             name: string;
+        };
+        /** @description A new bank connection (OpenAPI description only). */
+        CreateConnectionBody: {
+            /** @description A connector id from `GET /api/v1/connectors`. */
+            connector_id: string;
+            /**
+             * @description The credential, as one string: a JSON object of the connector's
+             *     `credential_fields` (every field filled, nothing else), serialized.
+             *     Sealed at once and never sent back.
+             */
+            credential: string;
         };
         CreateInvitationRequest: {
             /** @description Role the new member gets. */
@@ -438,6 +789,27 @@ export interface components {
             invitation: components["schemas"]["InvitationDto"];
             token: string;
         };
+        /** @description New credentials for an existing connection (OpenAPI description only). */
+        CredentialBody: {
+            /**
+             * @description Same form as when creating the connection. Sealed at once and never
+             *     sent back.
+             */
+            credential: string;
+        };
+        /** @description One input of the "add a bank" form. */
+        CredentialFieldDto: {
+            kind: components["schemas"]["CredentialFieldKindDto"];
+            /** @description English label; translate known names. */
+            label: string;
+            /** @description The key to use in the credential object. */
+            name: string;
+        };
+        /**
+         * @description What one credential field holds.
+         * @enum {string}
+         */
+        CredentialFieldKindDto: "text" | "secret" | "signing_key";
         /** @description Error body of every non-2xx answer. */
         ErrorBody: {
             /** @description Stable machine-readable code (`not_found`, `invalid_email`, ...). */
@@ -500,15 +872,51 @@ export interface components {
             min_client_version: string;
         };
         /**
+         * @description What the "switch to Enable Banking" proposal offers.
+         * @enum {string}
+         */
+        OfferDto: "switch" | "set_up";
+        /**
          * @description A member's permission on one account.
          * @enum {string}
          */
         PermissionDto: "read" | "write" | "owner";
         /**
+         * @description The direct connector is broken: a standing proposal to switch the bank to
+         *     Enable Banking. The source never changes by itself.
+         */
+        ProposalDto: {
+            /**
+             * Format: date-time
+             * @description Since when the direct connector reports itself broken.
+             */
+            broken_since: string;
+            offer: components["schemas"]["OfferDto"];
+        };
+        /**
          * @description Instance role of a member.
          * @enum {string}
          */
         RoleDto: "admin" | "member";
+        /** @description The automatic sync schedule (unattended syncs: never 2FA). */
+        ScheduleDto: {
+            enabled: boolean;
+            /** Format: int32 */
+            interval_seconds: number;
+            /** Format: date-time */
+            next_run_at: string;
+        };
+        /** @description When a connection syncs on its own. */
+        SetScheduleRequest: {
+            /** @description `false` stops automatic syncs; syncing by hand still works. */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @description Seconds between two automatic syncs: 3600 (one hour) to 604800 (one
+             *     week).
+             */
+            interval_seconds: number;
+        };
         /** @description First start: create the household and its first admin. */
         SetupRequest: {
             email: string;
@@ -522,6 +930,103 @@ export interface components {
              */
             setup_code: string;
         };
+        /**
+         * @description Where a bank's transactions come from.
+         * @enum {string}
+         */
+        SourceDto: "direct" | "enable_banking";
+        /**
+         * @description One event of `GET /api/v1/events`, sent as the `data` of a server-sent
+         *     event whose `event` name equals `type`. Events only concern the caller's
+         *     own connections. They carry ids and states, never a secret: read the
+         *     full state through the regular routes.
+         */
+        SyncEventDto: {
+            /** @enum {string} */
+            type: "ready";
+        } | {
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: uuid */
+            job_id: string;
+            status: components["schemas"]["SyncJobStatusDto"];
+            /** @enum {string} */
+            type: "job";
+        } | {
+            challenge: components["schemas"]["ChallengeDto"];
+            /** Format: uuid */
+            connection_id: string;
+            /** @enum {string} */
+            type: "challenge_raised";
+        } | {
+            /** Format: uuid */
+            challenge_id: string;
+            /** Format: uuid */
+            connection_id: string;
+            /** @enum {string} */
+            type: "challenge_answered";
+        } | {
+            /** Format: uuid */
+            challenge_id: string;
+            /** Format: uuid */
+            connection_id: string;
+            /** @enum {string} */
+            type: "challenge_expired";
+        } | {
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: uuid */
+            job_id: string;
+            reason: components["schemas"]["ActionReasonDto"];
+            /** @enum {string} */
+            type: "needs_user_action";
+        } | {
+            /** Format: uuid */
+            connection_id: string;
+            offer: components["schemas"]["OfferDto"];
+            /** @enum {string} */
+            type: "source_proposal";
+        } | {
+            /** Format: uuid */
+            connection_id: string;
+            /** @enum {string} */
+            type: "source_recovered";
+        } | {
+            /** @enum {string} */
+            type: "lagged";
+        };
+        /** @description One sync job. */
+        SyncJobDto: {
+            /**
+             * Format: int32
+             * @description How many times a worker started it (retries included).
+             */
+            attempts: number;
+            /** Format: uuid */
+            connection_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When it ended, for `succeeded` and `failed`.
+             */
+            finished_at?: string | null;
+            /** Format: uuid */
+            id: string;
+            status: components["schemas"]["SyncJobStatusDto"];
+            trigger: components["schemas"]["SyncTriggerDto"];
+        };
+        /**
+         * @description Where a sync job stands. `queued`, `running` and `needs_user_action` are
+         *     active (at most one per connection); `succeeded` and `failed` are final.
+         * @enum {string}
+         */
+        SyncJobStatusDto: "queued" | "running" | "needs_user_action" | "succeeded" | "failed";
+        /**
+         * @description How a sync job was started.
+         * @enum {string}
+         */
+        SyncTriggerDto: "scheduled" | "mcp" | "user_interactive";
         TransactionDto: {
             /** Format: uuid */
             account_id: string;
@@ -1070,6 +1575,568 @@ export interface operations {
             };
         };
     };
+    answerChallenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                challenge_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChallengeAnswerBody"];
+            };
+        };
+        responses: {
+            /** @description Delivered */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not waiting, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDto"][];
+                };
+            };
+            /** @description `unauthorized` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateConnectionBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDto"];
+                };
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `unknown_connector`, `invalid_credential` or `invalid_body` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getConnectionChallenge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A challenge waits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChallengeDto"];
+                };
+            };
+            /** @description No challenge waits */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    replaceConnectionCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialBody"];
+            };
+        };
+        responses: {
+            /** @description Stored */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid_credential` or `invalid_body` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    acceptSourceProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switched */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `no_proposal`, or `enable_banking_required` (set one up first) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    dismissSourceProposal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dismissed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `no_proposal` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    setConnectionSchedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetScheduleRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid_interval` or `invalid_body` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    chooseConnectionSource: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChooseSourceRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `source_already_active`, `enable_banking_required` or `not_a_direct_connection` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    syncConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                connection_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted: follow the job */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncJobDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_conflict`: a sync is running, or Enable Banking is the bank's source */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listConnectors: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorDto"][];
+                };
+            };
+            /** @description `unauthorized` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable`: this server runs without the sync engine */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    streamSyncEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["SyncEventDto"];
+                };
+            };
+            /** @description `unauthorized` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listInvitations: {
         parameters: {
             query?: never;
@@ -1339,6 +2406,37 @@ export interface operations {
             };
             /** @description `rate_limited`; see `Retry-After` */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSyncJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncJobDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

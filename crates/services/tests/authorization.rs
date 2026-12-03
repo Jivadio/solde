@@ -152,6 +152,7 @@ on_every_backend!(
     current_balances,
     account_edits,
     revoking_invitations,
+    connections_belong_to_their_owner,
 );
 
 // --- Helpers ----------------------------------------------------------
@@ -248,6 +249,133 @@ fn expect_error<T>(
 }
 
 // --- Scenarios --------------------------------------------------------
+
+/// A bank connection is its owner's only: another member, the admin
+/// included, cannot list, read, schedule, dismiss or delete it, and gets the
+/// same `NotFound` as for an unknown id.
+async fn connections_belong_to_their_owner(store: &dyn Store) {
+    let (admin, members) =
+        household(store, &[("Alice Test", "alice@example.test", Role::Member)]).await;
+    let alice = members[0];
+    let connection = store
+        .create_connection(NewConnection {
+            household_id: alice.household_id(),
+            owner_user_id: alice.user_id(),
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    let unknown = solde_core_domain::ConnectionId::from_u128(0xdead);
+
+    let listed = solde_services::list_connections(store, &alice)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].connection.id, connection.id);
+    assert_eq!(listed[0].schedule, None);
+    assert_eq!(listed[0].active_job, None);
+    assert!(
+        solde_services::list_connections(store, &admin)
+            .await
+            .expect("admin list")
+            .is_empty(),
+        "the admin role grants no access to a member's connection"
+    );
+
+    for (id, what) in [(connection.id, "another member's"), (unknown, "unknown")] {
+        assert_not_found(
+            solde_services::get_connection(store, &admin, id).await,
+            what,
+        );
+        assert_not_found(
+            solde_services::set_connection_schedule(store, &admin, id, 21_600, true).await,
+            what,
+        );
+        assert_not_found(
+            solde_services::dismiss_source_proposal(store, &admin, id).await,
+            what,
+        );
+        assert_not_found(
+            solde_services::delete_connection(store, &admin, id).await,
+            what,
+        );
+    }
+
+    // The schedule: bounded, then stored and read back.
+    for bad in [0, 59 * 60, 8 * 24 * 60 * 60] {
+        expect_error(
+            solde_services::set_connection_schedule(store, &alice, connection.id, bad, true).await,
+            |err| matches!(err, ServiceError::Invalid(ValidationError::InvalidInterval)),
+            "interval out of range",
+        );
+    }
+    let schedule =
+        solde_services::set_connection_schedule(store, &alice, connection.id, 7_200, false)
+            .await
+            .expect("schedule");
+    assert_eq!(schedule.interval_seconds, 7_200);
+    assert!(!schedule.enabled);
+    assert_eq!(
+        solde_services::get_connection(store, &alice, connection.id)
+            .await
+            .expect("read")
+            .schedule,
+        Some(schedule)
+    );
+
+    // No proposal stands while the direct connector works.
+    expect_error(
+        solde_services::dismiss_source_proposal(store, &alice, connection.id).await,
+        |err| matches!(err, ServiceError::Conflict),
+        "nothing to dismiss",
+    );
+    store
+        .set_direct_broken_since(connection.id, Some(now()))
+        .await
+        .expect("broken");
+    solde_services::dismiss_source_proposal(store, &alice, connection.id)
+        .await
+        .expect("dismiss");
+    assert!(
+        solde_services::get_connection(store, &alice, connection.id)
+            .await
+            .expect("read")
+            .source
+            .proposal_dismissed
+    );
+
+    // A job is read by its connection's owner only.
+    let job = store
+        .ensure_sync_job(solde_storage::NewSyncJob {
+            connection_id: connection.id,
+            household_id: alice.household_id(),
+            requested_by: None,
+            trigger: solde_core_domain::SyncTriggerKind::Scheduled,
+        })
+        .await
+        .expect("job");
+    assert_eq!(
+        solde_services::get_sync_job(store, &alice, job.id)
+            .await
+            .expect("owner reads")
+            .id,
+        job.id
+    );
+    assert_not_found(
+        solde_services::get_sync_job(store, &admin, job.id).await,
+        "another member's job",
+    );
+
+    solde_services::delete_connection(store, &alice, connection.id)
+        .await
+        .expect("delete");
+    assert_not_found(
+        solde_services::get_connection(store, &alice, connection.id).await,
+        "deleted",
+    );
+}
 
 /// AC2: Alice and Bob each have a private account and share a joint one.
 async fn ac2_private_and_joint_accounts(store: &dyn Store) {
