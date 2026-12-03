@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/aspsps",
+    "query": "country=FR&psu_type=personal"
+  },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "aspsps": [
+        {
+          "name": "Mock ASPSP",
+          "country": "FR",
+          "maximum_consent_validity": 7776000
+        }
+      ]
+    }
+  }
+}

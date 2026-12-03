@@ -85,6 +85,23 @@ fn sync(scenarios: &[&str]) -> solde_connector_sdk::testkit::SyncRun {
     block_on(full_sync(&bank, &consent(&io), None, since())).expect("sync")
 }
 
+/// The error of a login that must fail (`LoginOutcome` is not `Debug`).
+fn login_error(
+    result: Result<solde_connector_sdk::LoginOutcome, ConnectorError>,
+) -> ConnectorError {
+    match result {
+        Ok(_) => panic!("the login should have failed"),
+        Err(err) => err,
+    }
+}
+
+fn broken_detail(err: ConnectorError) -> String {
+    match err {
+        ConnectorError::Broken { detail } => detail,
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
 #[test]
 fn day1_full_sync() {
     let (bank, http) = bank(&["day1"]);
@@ -129,9 +146,9 @@ fn day1_full_sync() {
     assert_eq!(rows[3].amount_minor, -1_250);
     assert!(run.transactions[&savings.remote_id].is_empty());
 
-    // auth, sessions, session, 2 details, 2 balances, 3 checking pages,
-    // 2 savings pages.
-    assert_eq!(http.request_count(), 12);
+    // aspsps, auth, sessions, session, 2 details, 2 balances, 3 checking
+    // pages, 2 savings pages.
+    assert_eq!(http.request_count(), 13);
 }
 
 #[test]
@@ -246,7 +263,11 @@ fn the_session_holds_no_credentials() {
     // Canary values everywhere, except the application id: it is the JWT
     // `kid`, a public identifier the session must remember for unattended
     // syncs.
-    let credentials = canary_credentials(&bank.manifest()).with("application_id", "app-0001");
+    let credentials = canary_credentials(&bank.manifest())
+        .with("application_id", "app-0001")
+        // The ASPSP lookup is a real request: use the fixture's bank.
+        .with("aspsp_name", "Mock ASPSP")
+        .with("aspsp_country", "FR");
     let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
     let ctx = interactive_redirect(&io, credentials, target());
     let outcome = block_on(bank.login(&ctx, None)).expect("login");
@@ -336,6 +357,50 @@ fn a_session_without_an_expiry_is_broken() {
         matches!(result, Err(ConnectorError::Broken { .. })),
         "a session we cannot date would break the renewal notices"
     );
+}
+
+/// The exact body hash in `consent-cap/01-auth.json` only matches when the
+/// connector asks for 90 days minus the clock-skew margin, not the old 180.
+#[test]
+fn the_consent_asks_for_the_banks_maximum() {
+    let (bank, _) = bank(&["consent-cap"]);
+    let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
+    let outcome = block_on(bank.login(&consent(&io), None)).expect("login");
+    assert!(outcome.valid_until.is_some());
+}
+
+#[test]
+fn a_bank_absent_from_aspsps_is_broken() {
+    let (bank, _) = bank(&["missing-bank"]);
+    let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
+    let detail = broken_detail(login_error(block_on(bank.login(&consent(&io), None))));
+    assert!(detail.contains("not in GET /aspsps"), "{detail}");
+}
+
+#[test]
+fn a_bank_without_a_consent_validity_is_broken() {
+    let (bank, _) = bank(&["zero-validity"]);
+    let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
+    let detail = broken_detail(login_error(block_on(bank.login(&consent(&io), None))));
+    assert!(detail.contains("no maximum consent validity"), "{detail}");
+}
+
+#[test]
+fn a_vendor_error_code_is_kept_but_its_message_is_not() {
+    let (bank, _) = bank(&["refused-code"]);
+    let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
+    let detail = broken_detail(login_error(block_on(bank.login(&consent(&io), None))));
+    assert!(detail.contains("422: REDIRECT_URI_NOT_ALLOWED"), "{detail}");
+    assert!(!detail.contains("FR76"), "no request value: {detail}");
+    assert!(!detail.contains("free text"), "no vendor text: {detail}");
+}
+
+#[test]
+fn free_text_is_not_taken_for_an_error_code() {
+    let (bank, _) = bank(&["refused-text"]);
+    let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
+    let detail = broken_detail(login_error(block_on(bank.login(&consent(&io), None))));
+    assert_eq!(detail, "bank refused the request (422)");
 }
 
 #[test]

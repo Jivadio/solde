@@ -157,9 +157,7 @@ impl EnableBanking {
                 "bank server error {}",
                 response.status()
             ))),
-            status => Err(ConnectorError::broken(format!(
-                "unexpected status {status}"
-            ))),
+            _ => Err(refusal(&response)),
         }
     }
 
@@ -180,6 +178,39 @@ impl EnableBanking {
         let url = self.url(&["accounts", uid, "details"])?;
         let request = self.signed(&session.application_id, HttpRequest::get(url))?;
         self.send(request).await?.json()
+    }
+
+    /// The longest consent this ASPSP accepts, from `GET /aspsps`. The bank
+    /// refuses a longer `valid_until` instead of shortening it.
+    async fn aspsp_max_consent_seconds(
+        &self,
+        application_id: &str,
+        name: &str,
+        country: &str,
+    ) -> Result<u64, ConnectorError> {
+        let mut url = self.url(&["aspsps"])?;
+        url.query_pairs_mut()
+            .append_pair("country", country)
+            .append_pair("psu_type", "personal");
+        let request = self.signed(application_id, HttpRequest::get(url))?;
+        let page: WireAspsps = self.send(request).await?.json()?;
+        let found = page
+            .aspsps
+            .iter()
+            .find(|aspsp| aspsp.name == name && aspsp.country.eq_ignore_ascii_case(country))
+            .or_else(|| {
+                page.aspsps.iter().find(|aspsp| {
+                    aspsp.name.eq_ignore_ascii_case(name)
+                        && aspsp.country.eq_ignore_ascii_case(country)
+                })
+            })
+            .ok_or_else(|| ConnectorError::broken("the bank is not in GET /aspsps"))?;
+        if found.maximum_consent_validity <= 0 {
+            return Err(ConnectorError::broken(
+                "the bank announced no maximum consent validity",
+            ));
+        }
+        Ok(found.maximum_consent_validity as u64)
     }
 
     /// `GET /accounts/{uid}/balances`: the balance closest to the booked one,
@@ -294,9 +325,21 @@ impl EnableBanking {
         let target = ctx
             .redirect_target()
             .ok_or_else(|| ConnectorError::broken("no consent callback is configured"))?;
-        // Ask for the maximum; the session response says what was granted.
+        // Ask for the longest consent the bank accepts, capped by our own
+        // 180-day target. Sixty seconds of margin absorbs clock skew: the bank
+        // rejects anything later than its announced maximum.
+        let max_seconds = self
+            .aspsp_max_consent_seconds(application_id, aspsp_name, &aspsp_country)
+            .await?;
+        let cap = (CONSENT_DAYS * 86_400).max(0) as u64;
+        let consent_seconds = max_seconds.saturating_sub(60).min(cap);
+        if consent_seconds == 0 {
+            return Err(ConnectorError::broken(
+                "the bank accepts no consent validity",
+            ));
+        }
         let valid_until = DateTime::<Utc>::from_timestamp(
-            self.clock.now().timestamp() + CONSENT_DAYS * 86_400,
+            self.clock.now().timestamp() + consent_seconds as i64,
             0,
         )
         .ok_or_else(|| ConnectorError::broken("invalid consent expiry"))?
@@ -324,7 +367,7 @@ impl EnableBanking {
         )?;
         let response = ctx.send(&self.http, request).await?;
         if !response.is_success() {
-            return Err(consent_error(response.status()));
+            return Err(consent_error(&response));
         }
         let auth: AuthResponse = response.json()?;
 
@@ -370,7 +413,7 @@ impl EnableBanking {
         )?;
         let response = ctx.send(&self.http, request).await?;
         if !response.is_success() {
-            return Err(consent_error(response.status()));
+            return Err(consent_error(&response));
         }
         let wire: WireSession = response.json()?;
         let valid_until = wire
@@ -567,6 +610,23 @@ struct WireSessionAccount {
 #[derive(Deserialize)]
 struct WireAccess {
     valid_until: Option<String>,
+}
+
+/// `GET /aspsps?country=…&psu_type=…`.
+#[derive(Deserialize)]
+struct WireAspsps {
+    #[serde(default)]
+    aspsps: Vec<WireAspsp>,
+}
+
+#[derive(Deserialize)]
+struct WireAspsp {
+    name: String,
+    #[serde(default)]
+    country: String,
+    /// Seconds; required by the API, `0` when a bank is not consentable.
+    #[serde(default)]
+    maximum_consent_validity: i64,
 }
 
 #[derive(Deserialize)]
@@ -778,11 +838,40 @@ fn clear_duplicate_ids(rows: &mut [RemoteTransaction]) {
 
 /// `POST /auth` and `POST /sessions` failures: the user's input, a transient
 /// outage, or something to investigate.
-fn consent_error(status: u16) -> ConnectorError {
+fn consent_error(response: &HttpResponse) -> ConnectorError {
+    let status = response.status();
     match status {
         400 | 401 | 403 => ConnectorError::AuthFailed,
         // A transient bank or vendor outage: let the engine retry.
         500..=599 => ConnectorError::Network(format!("bank server error {status}")),
-        status => ConnectorError::broken(format!("unexpected status {status}")),
+        _ => refusal(response),
     }
+}
+
+/// A non-2xx answer from the vendor. Only an identifier-shaped `error` code
+/// is quoted: never the free-text `message`, which may repeat request values.
+fn refusal(response: &HttpResponse) -> ConnectorError {
+    let status = response.status();
+    let code = response.json::<serde_json::Value>().ok().and_then(|body| {
+        body.get("error")
+            .and_then(|error| error.as_str())
+            .filter(|code| is_error_code(code))
+            .map(str::to_owned)
+    });
+    match code {
+        Some(code) => {
+            ConnectorError::broken(format!("bank refused the request ({status}: {code})"))
+        }
+        None => ConnectorError::broken(format!("bank refused the request ({status})")),
+    }
+}
+
+/// `[A-Z0-9_]{1,64}`: the shape vendor error codes have. Anything else may be
+/// free text that echoes request values, so it never reaches a log.
+fn is_error_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
 }

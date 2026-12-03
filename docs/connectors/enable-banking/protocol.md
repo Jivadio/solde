@@ -1,10 +1,10 @@
 # Enable Banking — aggregator protocol
 
-*Status: implemented. Validated offline against Mock-ASPSP-shaped fixtures and
-against the live sandbox API with Mock ASPSP (2026-12-03). No real bank account
-yet: the maintainer's restricted-production application and a real bank account
-are still to come (see "Acceptance"). Nothing here is a secret: application
-ids, keys and session ids are placeholders.*
+*Status: implemented. Validated offline against Mock-ASPSP-shaped fixtures,
+against the live sandbox API with Mock ASPSP, and against one restricted-
+production Trade Republic account (2026-12-03; no labels, as that bank
+documents). See "Acceptance". Nothing here is a secret: application ids, keys
+and session ids are placeholders.*
 
 Enable Banking (Espoo, Finland) is a licensed AISP: Solde borrows its
 regulatory standing instead of holding its own. One REST API fronts many
@@ -67,9 +67,12 @@ identifies the application, never the end user, and is minted per request
    `LoginOutcome::valid_until` reports and what the engine stores for the
    renewal notices.
 
-**Consent lifetime.** The connector asks for 180 days; the bank caps it and the
-`/sessions` response is authoritative (Trade Republic is known to cap at 90
-days). Nothing else is negotiated.
+**Consent lifetime.** The connector reads the bank's
+`maximum_consent_validity` from `GET /aspsps` (country and `psu_type` filters)
+and asks for that value, capped at 180 days and with a minute of clock-skew
+margin. The bank refuses a longer `valid_until` (`422
+WRONG_REQUEST_PARAMETERS`) instead of shortening it; the `/sessions` response
+remains authoritative for what was granted. Trade Republic caps it at 90 days.
 
 **ASPSP choice.** The bank is identified by its exact `GET /aspsps` name and
 country, typed by the user: the connector has no `Challenge::Choice` (the
@@ -199,7 +202,13 @@ balances, and transactions ran against the live sandbox API with Mock ASPSP.
 The announced consent expiry was stored, so the renewal notices derive from a
 real value. No response data was recorded.
 
-Still to do, on the maintainer's own account:
+**Restricted production (done, 2026-12-03, Trade Republic):** one real account
+linked through the vendor, consent granted for the bank's 90-day maximum and
+stored, accounts and transactions imported. Labels are empty, as the vendor
+documents for Trade Republic (amount, currency and booking date only). No
+response data was recorded.
+
+Still to do, on the maintainer's own accounts:
 
 1. Register a **restricted-production** application with the callback URL
    above.

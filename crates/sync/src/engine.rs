@@ -419,6 +419,13 @@ impl SyncEngine {
             SyncJobOutcome::NeedsUserAction => SyncJobStatus::NeedsUserAction,
             SyncJobOutcome::Retry { .. } => SyncJobStatus::Queued,
         };
+        // A permanent failure is otherwise silent: record why, without any
+        // credential, account data or bank label.
+        if status == SyncJobStatus::Failed
+            && let Err(err) = &result
+        {
+            tracing::warn!(job = %lease.job.id, error = %err, "sync failed");
+        }
         if let Some(connection) = &connection {
             let finished = SyncJob {
                 status,

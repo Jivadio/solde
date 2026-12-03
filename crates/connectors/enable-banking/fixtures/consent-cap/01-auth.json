@@ -1,0 +1,15 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/auth",
+    "body_sha256": "190d67fcdec6ee4ebff3f4e2f9d7f5849007b05daad04ec4fc329144dbedc0f3"
+  },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "url": "https://auth.enablebanking.invalid/ais/start?sessionid=SCRUBBED",
+      "authorization_id": "SCRUBBED"
+    }
+  }
+}
