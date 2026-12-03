@@ -46,7 +46,7 @@ use solde_services::{
     SyncJobLease, SyncJobOutcome, Timestamp,
 };
 use solde_sync_facade::{
-    ActionReason, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo,
+    ActionReason, AspspInfo, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo,
     ConnectorStability, CredentialFieldInfo, CredentialFieldKind, CredentialInput,
     CredentialIntake, EnableBankingOffer as FacadeOffer, EventStream, FacadeError, InteractiveSync,
     NewConnectionInput, Requester, SourceChoiceError, SourceKind, SourceStatus, SyncEvent,
@@ -1347,6 +1347,53 @@ impl ConnectionDirectory for SyncEngine {
             .iter()
             .filter_map(connector_info)
             .collect()
+    }
+
+    async fn aspsps(
+        &self,
+        connector_id: &str,
+        credential: solde_sync_facade::SecretString,
+        country: Option<String>,
+    ) -> Result<Vec<AspspInfo>, FacadeError> {
+        let manifest = self
+            .connectors
+            .manifest(connector_id)
+            .filter(|manifest| manifest.stability != Stability::Planned)
+            .ok_or(FacadeError::Invalid)?;
+        let fields = credentials::parse(credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        credentials::check_known(&fields, &manifest).map_err(|_| FacadeError::Invalid)?;
+        let key_field = manifest
+            .credential_fields
+            .iter()
+            .find(|field| field.kind == CredentialKind::SigningKey)
+            .ok_or(FacadeError::Invalid)?;
+        // The key signs the lookup only: it is never stored, and the
+        // connector never receives it as text.
+        let signer = {
+            let pem = fields.get(key_field.name).ok_or(FacadeError::Invalid)?;
+            RsaSigner::from_pkcs8_pem(pem).map_err(|_| FacadeError::Invalid)?
+        };
+        let built = self
+            .connectors
+            .build(connector_id, Some(Arc::new(signer)))
+            .map_err(|_| FacadeError::Invalid)?;
+        let set = credentials::into_set(fields, &manifest);
+        let banks = built
+            .connector
+            .aspsps(&set, country.as_deref())
+            .await
+            .map_err(|error| match error {
+                // Bad application id/key, or a connector that cannot list.
+                ConnectorError::AuthFailed | ConnectorError::Unsupported => FacadeError::Invalid,
+                _ => FacadeError::Unavailable,
+            })?;
+        Ok(banks
+            .into_iter()
+            .map(|bank| AspspInfo {
+                name: bank.name,
+                country: bank.country,
+            })
+            .collect())
     }
 
     async fn create_connection(

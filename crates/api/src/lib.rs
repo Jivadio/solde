@@ -194,6 +194,10 @@ fn build(
             "/connectors/{connector_id}/callback",
             get(connectors::callback),
         )
+        .route(
+            "/connectors/{connector_id}/aspsps",
+            post(connectors::aspsps),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(axum::middleware::map_response(api_headers))
@@ -281,6 +285,7 @@ async fn api_headers(mut response: Response) -> Response {
         routes::connections::job,
         routes::connections::events,
         routes::connectors::callback,
+        routes::connectors::aspsps,
     ),
     components(schemas(sync_dto::SyncEventDto)),
     modifiers(&Security),
@@ -294,7 +299,7 @@ async fn api_headers(mut response: Response) -> Response {
         (name = "transactions", description = "Manual transactions"),
         (name = "tokens", description = "API tokens for bearer authentication"),
         (name = "connections", description = "Bank connections, sync jobs, 2FA challenges and sync events"),
-        (name = "connectors", description = "Bank consent callbacks"),
+        (name = "connectors", description = "Bank consent callbacks and bank lists"),
     )
 )]
 struct ApiDoc;

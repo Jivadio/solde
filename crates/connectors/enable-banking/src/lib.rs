@@ -23,11 +23,11 @@ use serde::{Deserialize, Serialize};
 use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
 use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::{
-    AccountKind, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv,
-    ConnectorError, ConnectorManifest, CredentialField, CredentialKind, Currency, DateTime,
-    JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
-    RemoteTransaction, RequestSigner, SecretString, SessionBlob, Stability, TransactionStatus, Utc,
-    async_trait, rs256_jwt,
+    AccountKind, Aspsp, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock,
+    ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField, CredentialKind,
+    CredentialSet, Currency, DateTime, JwtClaims, LoginContext, LoginOutcome, NaiveDate,
+    RemoteAccount, RemoteAccountId, RemoteTransaction, RequestSigner, SecretString, SessionBlob,
+    Stability, TransactionStatus, Utc, async_trait, rs256_jwt,
 };
 
 /// Connector id.
@@ -46,8 +46,10 @@ const CONSENT_DAYS: i64 = 180;
 const JWT_TTL_SECONDS: i64 = 3_600;
 
 /// What the user types to connect. The ASPSP is identified by its exact
-/// `GET /aspsps` name (regional brands such as `Banque Populaire Rives de
-/// Paris` are separate ASPSPs), so there is no list to pick from here.
+/// `GET /aspsps` name and country (regional brands such as `Banque Populaire
+/// Rives de Paris` are separate ASPSPs). The connector can list them for the
+/// application ([`EnableBanking::aspsps`]), so the form offers a picker; the
+/// fields stay in the manifest for manual entry.
 pub fn manifest() -> ConnectorManifest {
     ConnectorManifest {
         id: ID,
@@ -508,6 +510,46 @@ impl BankConnector for EnableBanking {
         rows.extend(self.fetch(&session, &uid, since, "PDNG").await?);
         clear_duplicate_ids(&mut rows);
         Ok(synthesize_remote_ids(rows, last_complete_day))
+    }
+
+    async fn aspsps(
+        &self,
+        credentials: &CredentialSet,
+        country: Option<&str>,
+    ) -> Result<Vec<Aspsp>, ConnectorError> {
+        let application_id = credentials.expose_required("application_id")?;
+        let mut url = self.url(&["aspsps"])?;
+        {
+            let mut query = url.query_pairs_mut();
+            if let Some(country) = country.map(str::trim).filter(|code| !code.is_empty()) {
+                // Same order as the consent lookup: fixtures and logs stay
+                // stable.
+                query.append_pair("country", &country.to_ascii_uppercase());
+            }
+            query.append_pair("psu_type", "personal");
+        }
+        let request = self.signed(application_id, HttpRequest::get(url))?;
+        let response = self.http.send(request).await?;
+        if !response.is_success() {
+            return Err(consent_error(&response));
+        }
+        let page: WireAspsps = response.json()?;
+        // A bank with no consent validity cannot be connected: leave it out
+        // rather than let the member pick a dead end. A BTreeSet also drops
+        // duplicates and gives a stable, sorted list.
+        let mut banks = BTreeSet::new();
+        for wire in page.aspsps {
+            let name = wire.name.trim();
+            let country = wire.country.trim().to_ascii_uppercase();
+            if name.is_empty() || country.len() != 2 || wire.maximum_consent_validity <= 0 {
+                continue;
+            }
+            banks.insert((name.to_owned(), country));
+        }
+        Ok(banks
+            .into_iter()
+            .map(|(name, country)| Aspsp { name, country })
+            .collect())
     }
 }
 

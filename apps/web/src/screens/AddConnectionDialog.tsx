@@ -14,16 +14,12 @@ import { connectionsQuery, connectorsQuery } from '../api/queries';
 import { Button } from '../components/Button';
 import { Dialog, DialogFooter } from '../components/Dialog';
 import { Notice } from '../components/Display';
-import {
-  SegmentedControl,
-  SelectField,
-  TextAreaField,
-  TextField,
-} from '../components/Fields';
+import { SegmentedControl, SelectField } from '../components/Fields';
 import { useToast } from '../components/Toast';
 import { ENABLE_BANKING } from '../sync/connections';
+import { AspspPicker } from './AspspPicker';
 import { ErrorState, LoadingState } from './common';
-import { CredentialLabel } from './credentials';
+import { CredentialField } from './credentials';
 
 export type Method = 'direct' | 'enable_banking';
 
@@ -166,6 +162,7 @@ function CredentialForm({
   const toast = useToast();
   const [values, setValues] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [loadingBanks, setLoadingBanks] = useState(false);
 
   const create = useMutation({
     mutationFn: () =>
@@ -218,6 +215,36 @@ function CredentialForm({
   const change = (name: string, value: string) =>
     setValues((current) => ({ ...current, [name]: value }));
 
+  // An aggregator names the bank it asks consent for. Load its list once the
+  // application and its key are known, instead of making the member type the
+  // exact ASPSP name from memory.
+  const nameField = connector.credential_fields.find(
+    (field) => field.name === 'aspsp_name',
+  );
+  const countryField = connector.credential_fields.find(
+    (field) => field.name === 'aspsp_country',
+  );
+  const aspsp = nameField && countryField ? { nameField, countryField } : null;
+  const fields = aspsp
+    ? connector.credential_fields.filter(
+        (field) => field !== aspsp.nameField && field !== aspsp.countryField,
+      )
+    : connector.credential_fields;
+  const lookupCredential = JSON.stringify(
+    Object.fromEntries(
+      fields.map((field) => [field.name, values[field.name] ?? '']),
+    ),
+  );
+  const lookupReady = fields.every(
+    (field) => (values[field.name] ?? '').trim() !== '',
+  );
+  // The bank fields are hidden until the list loads (or the member chooses
+  // to type them): never let a submit race the lookup with empty fields.
+  const aspspReady =
+    !aspsp ||
+    ((values[aspsp.nameField.name] ?? '').trim() !== '' &&
+      (values[aspsp.countryField.name] ?? '').trim() !== '');
+
   return (
     <form className="sd-form" noValidate onSubmit={submit}>
       {create.isError && (
@@ -225,36 +252,41 @@ function CredentialForm({
           {errorMessage(t, create.error)}
         </Notice>
       )}
-      {connector.credential_fields.map((field) => {
-        const common = {
-          label: <CredentialLabel field={field} />,
-          value: values[field.name] ?? '',
-          error: errors[field.name],
-          autoComplete: 'off',
-          spellCheck: false,
-        };
-        return field.kind === 'signing_key' ? (
-          <TextAreaField
-            key={field.name}
-            {...common}
-            rows={4}
-            onChange={(event) => change(field.name, event.target.value)}
-          />
-        ) : (
-          <TextField
-            key={field.name}
-            {...common}
-            type={field.kind === 'secret' ? 'password' : 'text'}
-            onChange={(event) => change(field.name, event.target.value)}
-          />
-        );
-      })}
+      {fields.map((field) => (
+        <CredentialField
+          key={field.name}
+          field={field}
+          value={values[field.name] ?? ''}
+          error={errors[field.name]}
+          onChange={(value) => change(field.name, value)}
+        />
+      ))}
+      {aspsp && (
+        <AspspPicker
+          connectorId={connector.id}
+          credential={lookupCredential}
+          ready={lookupReady}
+          nameField={aspsp.nameField}
+          countryField={aspsp.countryField}
+          name={values[aspsp.nameField.name] ?? ''}
+          country={values[aspsp.countryField.name] ?? ''}
+          nameError={errors[aspsp.nameField.name]}
+          countryError={errors[aspsp.countryField.name]}
+          onChange={change}
+          onBusy={setLoadingBanks}
+        />
+      )}
       <p className="caption sd-muted">{t('connections.add.sealed')}</p>
       <DialogFooter>
         <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
           {t('common.cancel')}
         </Button>
-        <Button type="submit" icon="link" loading={create.isPending}>
+        <Button
+          type="submit"
+          icon="link"
+          loading={create.isPending}
+          disabled={loadingBanks || !aspspReady}
+        >
           {t('connections.add.submit')}
         </Button>
       </DialogFooter>

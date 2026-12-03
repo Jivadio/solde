@@ -115,6 +115,10 @@ interface TextAreaFieldProps extends Omit<
   label: ReactNode;
   hint?: ReactNode;
   error?: ReactNode;
+  /** Keep the hint under the error (when it says where to find the value). */
+  keepHint?: boolean;
+  /** An auxiliary control shown under the label, above the text area. */
+  before?: ReactNode;
 }
 
 /** Multi-line text (a key in PEM form): same frame as a text field. */
@@ -122,16 +126,25 @@ export function TextAreaField({
   label,
   hint,
   error,
+  keepHint = false,
+  before,
   ...textarea
 }: TextAreaFieldProps) {
   const id = useId();
   return (
-    <FieldFrame id={id} label={label} hint={hint} error={error}>
+    <FieldFrame
+      id={id}
+      label={label}
+      hint={hint}
+      error={error}
+      keepHint={keepHint}
+    >
+      {before}
       <textarea
         id={id}
         className="sd-input sd-textarea"
         aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy(id, hint, error)}
+        aria-describedby={describedBy(id, hint, error, keepHint)}
         {...textarea}
       />
     </FieldFrame>

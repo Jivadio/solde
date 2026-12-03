@@ -1303,6 +1303,91 @@
         }
       }
     },
+    "/api/v1/connectors/{connector_id}/aspsps": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "The banks an aggregator application can request consent from, for the\n\"add a bank\" form. Needs a browser session: the body carries the\napplication's signing key, which is used to sign this one request and is\nnever stored, logged or sent back.",
+        "operationId": "listAspsps",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "description": "Connector manifest id, e.g. `enable-banking`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListAspspsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AspspDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_credential`: the application id or key was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`bank_unavailable`: the bank could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/connectors/{connector_id}/callback": {
       "get": {
         "tags": [
@@ -2106,6 +2191,24 @@
           }
         }
       },
+      "AspspDto": {
+        "type": "object",
+        "description": "A bank an aggregator can request consent from.",
+        "required": [
+          "name",
+          "country"
+        ],
+        "properties": {
+          "country": {
+            "type": "string",
+            "description": "ISO 3166-1 alpha-2 country code, to send as `aspsp_country`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The exact bank name to send as `aspsp_name`."
+          }
+        }
+      },
       "ChallengeAnswerBody": {
         "type": "object",
         "description": "The owner's answer to a 2FA challenge (OpenAPI description only).",
@@ -2609,6 +2712,26 @@
           },
           "role": {
             "$ref": "#/components/schemas/RoleDto"
+          }
+        }
+      },
+      "ListAspspsBody": {
+        "type": "object",
+        "description": "The banks an aggregator application can request consent from (OpenAPI\ndescription only).",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional ISO 3166-1 alpha-2 country code, to narrow the list."
+          },
+          "credential": {
+            "type": "string",
+            "description": "The credential, as one string: a JSON object with the fields the\nlookup needs (the application id and its signing key). Used for this\ncall only: never stored, never sent back."
           }
         }
       },
@@ -3235,7 +3358,7 @@
     },
     {
       "name": "connectors",
-      "description": "Bank consent callbacks"
+      "description": "Bank consent callbacks and bank lists"
     }
   ]
 }

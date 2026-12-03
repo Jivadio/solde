@@ -173,13 +173,302 @@ describe('banks screen', () => {
       within(dialog).getByLabelText('Application ID'),
       'fake-application',
     );
+
+    // The bank fields stay hidden until the list loads or the member asks
+    // to type them.
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Enter the bank by hand' }),
+    );
+
+    // The bank fields name the ASPSP, not the Enable Banking application.
+    expect(
+      within(dialog).getByText(/not the Enable Banking application/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('link', {
+        name: 'See the banks Enable Banking supports',
+      }),
+    ).toHaveAttribute(
+      'href',
+      'https://enablebanking.com/docs/api/reference/#get-list-of-aspsps',
+    );
+    await user.type(
+      within(dialog).getByLabelText('Bank name'),
+      'Fake Regional Bank',
+    );
+    await user.type(within(dialog).getByLabelText('Bank country'), 'FR');
+    expect(
+      within(dialog).getByText('Two-letter country code, such as FR or DE.'),
+    ).toBeInTheDocument();
+
     const key = within(dialog).getByLabelText('Private key');
     expect(key.tagName).toBe('TEXTAREA');
+    expect(key).not.toBeVisible();
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Paste the key instead' }),
+    );
+    expect(key).toBeVisible();
     await user.type(key, 'not a real key');
     await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
     await waitFor(() =>
       expect(state.connections[0]?.connector_id).toBe('enable-banking'),
     );
+  });
+
+  it('loads the banks of the Enable Banking application and picks them', async () => {
+    const user = userEvent.setup();
+    const { state, requests } = installFakeApi(signedIn());
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Application ID'),
+      'fake-application',
+    );
+    // The bank fields stay hidden, and Connect cannot submit without them.
+    expect(
+      within(dialog).queryByLabelText('Bank name'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Connect' }),
+    ).toBeDisabled();
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Paste the key instead' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Private key'),
+      'not a real key',
+    );
+
+    // No click: the list loads once the application and its key are known.
+    const country = await within(dialog).findByLabelText('Bank country');
+    expect(country.tagName).toBe('SELECT');
+    await user.selectOptions(country, 'FR');
+    const bank = within(dialog).getByLabelText('Bank name');
+    expect(bank.tagName).toBe('SELECT');
+    await user.selectOptions(bank, 'Fake Regional Bank');
+    expect(
+      within(dialog).getByRole('button', { name: 'Enter the bank by hand' }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Connect' }),
+    ).toBeEnabled();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() =>
+      expect(state.connections[0]?.connector_id).toBe('enable-banking'),
+    );
+    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
+      application_id: 'fake-application',
+      aspsp_name: 'Fake Regional Bank',
+      aspsp_country: 'FR',
+      private_key: 'not a real key',
+    });
+    const lookup = requests.find(
+      (request) => request.path === '/connectors/enable-banking/aspsps',
+    );
+    expect(lookup?.body).toEqual({
+      credential: JSON.stringify({
+        application_id: 'fake-application',
+        private_key: 'not a real key',
+      }),
+    });
+  });
+
+  it('retries the bank list when the application changes after a failure', async () => {
+    const user = userEvent.setup();
+    installFakeApi(signedIn());
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    const application = within(dialog).getByLabelText('Application ID');
+    await user.type(application, 'broken-application');
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Paste the key instead' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Private key'),
+      'not a real key',
+    );
+    expect(
+      await within(dialog).findByText('The bank list couldn’t be loaded'),
+    ).toBeInTheDocument();
+    // The fields are shown for manual entry.
+    expect(within(dialog).getByLabelText('Bank name').tagName).toBe('INPUT');
+
+    await user.clear(application);
+    await user.type(application, 'fake-application');
+    // A new application starts over: the list loads without a click.
+    const country = await within(dialog).findByRole('combobox', {
+      name: 'Bank country',
+    });
+    expect(country).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        within(dialog).queryByText('The bank list couldn’t be loaded'),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it('falls back to typing when the application has no bank', async () => {
+    const user = userEvent.setup();
+    installFakeApi(signedIn());
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Application ID'),
+      'empty-application',
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Paste the key instead' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Private key'),
+      'not a real key',
+    );
+    const bank = await within(dialog).findByLabelText('Bank name');
+    expect(bank.tagName).toBe('INPUT');
+    // No empty dropdown to get lost in.
+    expect(
+      within(dialog).queryByRole('button', { name: 'Choose from the list' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Load the bank list' }),
+    ).toBeInTheDocument();
+  });
+
+  it('reads a chosen PEM file and forgets it when the dialog closes', async () => {
+    const user = userEvent.setup();
+    const { state } = installFakeApi(signedIn());
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    let dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Application ID'),
+      'fake-application',
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Enter the bank by hand' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Bank name'),
+      'Fake Regional Bank',
+    );
+    await user.type(within(dialog).getByLabelText('Bank country'), 'FR');
+
+    const pem =
+      '-----BEGIN PRIVATE KEY-----\nfake-key-material\n-----END PRIVATE KEY-----\n';
+    const file = new File([pem], 'fake-application.pem', {
+      type: 'application/x-pem-file',
+    });
+    const picker = dialog.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(picker).not.toBeNull();
+    await user.upload(picker!, file);
+    const key = within(dialog).getByLabelText('Private key');
+    await waitFor(() => expect(key).toHaveValue(pem));
+    expect(key).not.toBeVisible();
+    expect(
+      within(dialog).getByText('fake-application.pem'),
+    ).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() =>
+      expect(state.connections[0]?.connector_id).toBe('enable-banking'),
+    );
+    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
+      application_id: 'fake-application',
+      aspsp_name: 'Fake Regional Bank',
+      aspsp_country: 'FR',
+      private_key: pem,
+    });
+
+    // A new dialog starts from an empty key and an empty picker.
+    await user.click(screen.getByRole('button', { name: 'Connect a bank' }));
+    dialog = await screen.findByRole('dialog', { name: 'Connect a bank' });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    expect(within(dialog).getByLabelText('Private key')).toHaveValue('');
+    const reopened =
+      dialog.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(reopened?.files?.length ?? -1).toBe(0);
+  });
+
+  it('reports an empty or unreadable PEM file', async () => {
+    const user = userEvent.setup();
+    installFakeApi(signedIn());
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    const picker = dialog.querySelector<HTMLInputElement>('input[type="file"]');
+    expect(picker).not.toBeNull();
+    const key = within(dialog).getByLabelText('Private key');
+
+    await user.upload(
+      picker!,
+      new File(['  \n'], 'empty.pem', { type: 'text/plain' }),
+    );
+    expect(
+      await within(dialog).findByText(
+        'This file is empty. Choose another one or paste the key.',
+      ),
+    ).toBeInTheDocument();
+    expect(key).toHaveValue('');
+    // A failed read opens the paste field so the member can recover.
+    expect(key).toBeVisible();
+    expect(
+      within(dialog).getByRole('button', { name: 'Hide the key text field' }),
+    ).toBeInTheDocument();
+
+    const unreadable = new File(['not a key'], 'broken.pem', {
+      type: 'text/plain',
+    });
+    Object.defineProperty(unreadable, 'text', {
+      value: () => Promise.reject(new Error('unreadable')),
+    });
+    await user.upload(picker!, unreadable);
+    expect(
+      await within(dialog).findByText(
+        'This file couldn’t be read. Choose another one or paste the key.',
+      ),
+    ).toBeInTheDocument();
+    expect(key).toHaveValue('');
   });
 
   it('says when the server offers no Enable Banking', async () => {

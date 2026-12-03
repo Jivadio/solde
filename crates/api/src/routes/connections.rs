@@ -43,18 +43,18 @@ use crate::sync_dto::{
 /// How often an idle event stream sends a comment, so proxies keep it open.
 const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
-fn backend(state: &AppState) -> Result<&Arc<dyn SyncBackend>, ApiError> {
+pub(crate) fn backend(state: &AppState) -> Result<&Arc<dyn SyncBackend>, ApiError> {
     state.sync.as_ref().ok_or(ApiError::SyncUnavailable)
 }
 
-fn requester(auth: &Auth) -> Requester {
+pub(crate) fn requester(auth: &Auth) -> Requester {
     Requester {
         user: auth.viewer.user_id(),
         household: auth.viewer.household_id(),
     }
 }
 
-fn require_session(auth: &Auth) -> Result<(), ApiError> {
+pub(crate) fn require_session(auth: &Auth) -> Result<(), ApiError> {
     match auth.via {
         AuthVia::Session(_) => Ok(()),
         AuthVia::Bearer => Err(ApiError::SessionRequired),

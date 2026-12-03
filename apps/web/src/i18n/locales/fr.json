@@ -314,6 +314,7 @@
   },
   "errors": {
     "already_bootstrapped": "This Solde is already set up. Sign in instead.",
+    "bank_unavailable": "The bank couldn’t be reached. Try again in a moment.",
     "amount_out_of_range": "This amount is too large.",
     "currency_mismatch": "The amount’s currency must match the account’s.",
     "date_out_of_range": "Choose a date between the years 0000 and 9999.",
@@ -370,7 +371,9 @@
     "username": "Username",
     "password": "Password",
     "pin": "PIN",
-    "phone_number": "Phone number"
+    "phone_number": "Phone number",
+    "aspsp_name": "Bank name",
+    "aspsp_country": "Bank country"
   },
   "connections": {
     "title": "Banks",
@@ -451,6 +454,23 @@
       "noEnableBanking": "This server doesn’t offer Enable Banking.",
       "fieldRequired": "Fill in this field.",
       "sealed": "Solde encrypts these details on the server and never shows them again.",
+      "chooseKey": "Choose a PEM file",
+      "pasteInstead": "Paste the key instead",
+      "hidePaste": "Hide the key text field",
+      "pemHint": "Choose the PEM file Enable Banking downloaded for your application, or paste it below.",
+      "pemEmpty": "This file is empty. Choose another one or paste the key.",
+      "pemUnreadable": "This file couldn’t be read. Choose another one or paste the key.",
+      "aspspNameHint": "The bank whose consent you grant, not the Enable Banking application: one application can connect several banks. Type its name exactly as Enable Banking lists it; regional brands are separate banks.",
+      "aspspNameLink": "See the banks Enable Banking supports",
+      "aspspCountryHint": "Two-letter country code, such as FR or DE.",
+      "banksHint": "Enter the Application ID and the key above, then load the banks Enable Banking can connect.",
+      "loadBanks": "Load the bank list",
+      "banksFailed": "The bank list couldn’t be loaded",
+      "chooseCountry": "Choose a country",
+      "chooseCountryFirst": "Choose a country first",
+      "chooseBank": "Choose a bank",
+      "typeManually": "Enter the bank by hand",
+      "chooseFromList": "Choose from the list",
       "submit": "Connect",
       "failed": "The bank wasn’t connected",
       "done": "{bank} connected. Solde is syncing it now."

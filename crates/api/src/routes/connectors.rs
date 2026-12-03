@@ -14,11 +14,14 @@
 use axum::Json;
 use axum::extract::{Path, RawQuery, State};
 use serde::Serialize;
-use solde_sync_facade::SecretString;
+use solde_sync_facade::{FacadeError, SecretString};
 use utoipa::ToSchema;
 
+use crate::auth::{ApiJson, Auth};
 use crate::error::{ApiError, ErrorBody};
+use crate::routes::connections::{backend, require_session};
 use crate::state::AppState;
+use crate::sync_dto::{AspspDto, ListAspspsBody, ListAspspsRequest};
 
 /// What the browser gets once the consent came back.
 #[derive(Debug, Serialize, ToSchema)]
@@ -66,4 +69,43 @@ pub(crate) async fn callback(
         .await
         .map_err(|_| ApiError::Service(solde_services::ServiceError::NotFound))?;
     Ok(Json(ConsentReceived { status: "received" }))
+}
+
+/// The banks an aggregator application can request consent from, for the
+/// "add a bank" form. Needs a browser session: the body carries the
+/// application's signing key, which is used to sign this one request and is
+/// never stored, logged or sent back.
+#[utoipa::path(
+    post,
+    path = "/api/v1/connectors/{connector_id}/aspsps",
+    operation_id = "listAspsps",
+    tag = "connectors",
+    request_body = ListAspspsBody,
+    params(
+        ("connector_id" = String, Path, description = "Connector manifest id, e.g. `enable-banking`"),
+    ),
+    responses(
+        (status = 200, body = Vec<AspspDto>, description = "OK"),
+        (status = 403, body = ErrorBody, description = "`session_required`"),
+        (status = 422, body = ErrorBody, description = "`invalid_credential`: the application id or key was refused"),
+        (status = 502, body = ErrorBody, description = "`bank_unavailable`: the bank could not be reached"),
+        (status = 503, body = ErrorBody, description = "`sync_unavailable`"),
+    )
+)]
+pub(crate) async fn aspsps(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(connector_id): Path<String>,
+    ApiJson(body): ApiJson<ListAspspsRequest>,
+) -> Result<Json<Vec<AspspDto>>, ApiError> {
+    require_session(&auth)?;
+    let sync = backend(&state)?;
+    let banks = sync
+        .aspsps(&connector_id, body.credential, body.country)
+        .await
+        .map_err(|error| match error {
+            FacadeError::Invalid => ApiError::InvalidCredential,
+            other => ApiError::Facade(other),
+        })?;
+    Ok(Json(banks.into_iter().map(AspspDto::from).collect()))
 }

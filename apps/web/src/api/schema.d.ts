@@ -363,6 +363,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connectors/{connector_id}/aspsps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The banks an aggregator application can request consent from, for the
+         *     "add a bank" form. Needs a browser session: the body carries the
+         *     application's signing key, which is used to sign this one request and is
+         *     never stored, logged or sent back.
+         */
+        post: operations["listAspsps"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connectors/{connector_id}/callback": {
         parameters: {
             query?: never;
@@ -670,6 +692,13 @@ export interface components {
             last_used_at?: string | null;
             name: string;
         };
+        /** @description A bank an aggregator can request consent from. */
+        AspspDto: {
+            /** @description ISO 3166-1 alpha-2 country code, to send as `aspsp_country`. */
+            country: string;
+            /** @description The exact bank name to send as `aspsp_name`. */
+            name: string;
+        };
         /** @description The owner's answer to a 2FA challenge (OpenAPI description only). */
         ChallengeAnswerBody: {
             /**
@@ -877,6 +906,20 @@ export interface components {
             /** Format: uuid */
             id: string;
             role: components["schemas"]["RoleDto"];
+        };
+        /**
+         * @description The banks an aggregator application can request consent from (OpenAPI
+         *     description only).
+         */
+        ListAspspsBody: {
+            /** @description Optional ISO 3166-1 alpha-2 country code, to narrow the list. */
+            country?: string | null;
+            /**
+             * @description The credential, as one string: a JSON object with the fields the
+             *     lookup needs (the application id and its signing key). Used for this
+             *     call only: never stored, never sent back.
+             */
+            credential: string;
         };
         LoginRequest: {
             email: string;
@@ -2123,6 +2166,69 @@ export interface operations {
                 };
             };
             /** @description `sync_unavailable`: this server runs without the sync engine */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAspsps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Connector manifest id, e.g. `enable-banking` */
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListAspspsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AspspDto"][];
+                };
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid_credential`: the application id or key was refused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `bank_unavailable`: the bank could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;

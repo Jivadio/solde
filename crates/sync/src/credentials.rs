@@ -74,6 +74,16 @@ pub(crate) fn check(fields: &Fields, manifest: &ConnectorManifest) -> Result<(),
             _ => return Err(CredentialError::MissingField),
         }
     }
+    check_known(fields, manifest)
+}
+
+/// Rejects a field the connector does not declare. A subset is allowed: a
+/// lookup that runs before every field is known (the bank list) sends only
+/// what it needs.
+pub(crate) fn check_known(
+    fields: &Fields,
+    manifest: &ConnectorManifest,
+) -> Result<(), CredentialError> {
     let unknown = fields
         .keys()
         .any(|name| !manifest.credential_fields.iter().any(|f| f.name == name));
@@ -187,6 +197,17 @@ mod tests {
         // Surrounding whitespace is fine.
         let fields = parse(" {\"username\":\"jane.doe\",\"password\":\"x\"}\n").expect("parses");
         assert_eq!(fields.len(), 2);
+    }
+
+    #[test]
+    fn a_subset_is_known_but_undeclared_fields_are_refused() {
+        let fields = parse(r#"{"username":"jane.doe"}"#).expect("parses");
+        assert_eq!(check_known(&fields, &manifest()), Ok(()));
+        let fields = parse(r#"{"username":"jane.doe","extra":"x"}"#).expect("parses");
+        assert_eq!(
+            check_known(&fields, &manifest()),
+            Err(CredentialError::UnknownField)
+        );
     }
 
     #[test]
