@@ -654,12 +654,20 @@ impl SyncEngine {
             session,
             valid_until,
         } = login.map_err(SyncError::Connector)?;
-        // The bank says the session is already over: stop before any data
-        // call, and let the owner re-authorise. The connector's clock decides,
-        // not the wall clock, so a replayed sync stays deterministic.
+        // Record the announced consent expiry (best-effort). In the nominal
+        // path the session is saved first, so a storage failure never loses a
+        // login the owner just completed. When the bank says the consent is
+        // already over, the date is recorded before the early return, so the
+        // "re-authorise" state still knows when it ended.
         if let Some(expires) = valid_until
             && expires <= built.clock.now()
         {
+            tracing::info!(
+                connection = %connection.id,
+                expires = %expires,
+                "the bank says the consent is over; stopping before any data call"
+            );
+            self.record_consent_expiry(connection.id, valid_until).await;
             return Err(SyncError::Connector(ConnectorError::SessionExpired));
         }
         // Persist the session at once: the next unattended run reuses it
@@ -668,6 +676,8 @@ impl SyncEngine {
         self.store
             .set_connection_session(connection.id, Some(sealed))
             .await?;
+        // Only now that the session is safe: a date, not a secret.
+        self.record_consent_expiry(connection.id, valid_until).await;
 
         let accounts = built
             .connector
@@ -758,6 +768,39 @@ impl SyncEngine {
             }
         }
         Ok(())
+    }
+
+    /// Records the expiry a connector announced, best-effort.
+    ///
+    /// The column only feeds the renewal notices. Losing a write must never
+    /// undo a sync whose session was just saved: a consent obtained through a
+    /// redirect cannot be replayed (its single-use state is gone). A connector
+    /// that announces nothing leaves the last known date alone; the next
+    /// successful login re-announces it.
+    async fn record_consent_expiry(
+        &self,
+        connection: ConnectionId,
+        valid_until: Option<Timestamp>,
+    ) {
+        let Some(expires) = valid_until else {
+            return;
+        };
+        match self
+            .store
+            .set_connection_consent_expiry(connection, Some(expires))
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => tracing::debug!(
+                connection = %connection,
+                "the connection is gone; its consent expiry was not recorded"
+            ),
+            Err(error) => tracing::warn!(
+                connection = %connection,
+                error = %error,
+                "cannot record the consent expiry"
+            ),
+        }
     }
 
     /// Whether this job may surface a 2FA challenge: only an interactive

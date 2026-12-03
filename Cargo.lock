@@ -1928,6 +1928,7 @@ dependencies = [
  "solde-secrets",
  "solde-services",
  "solde-sync-facade",
+ "sqlx",
  "tokio",
  "tracing",
  "uuid",
