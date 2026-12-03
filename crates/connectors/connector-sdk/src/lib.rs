@@ -68,8 +68,8 @@ pub use async_trait::async_trait;
 pub use chrono::{DateTime, NaiveDate, Utc};
 pub use clock::{Clock, Tz};
 pub use connector::{
-    BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, LoginOutcome, Stability,
+    Aspsp, BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest,
+    CredentialField, CredentialKind, LoginOutcome, Stability,
 };
 pub use dto::{
     AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction,

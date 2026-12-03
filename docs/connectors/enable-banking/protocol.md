@@ -75,10 +75,14 @@ WRONG_REQUEST_PARAMETERS`) instead of shortening it; the `/sessions` response
 remains authoritative for what was granted. Trade Republic caps it at 90 days.
 
 **ASPSP choice.** The bank is identified by its exact `GET /aspsps` name and
-country, typed by the user: the connector has no `Challenge::Choice` (the
-facade does not carry one), and the list changes too often to embed. Regional
-brands (`Banque Populaire Rives de Paris`, …) are distinct ASPSPs. A wrong name
-is answered `400` by `/auth` and surfaces as `AuthFailed`.
+country. Regional brands (`Banque Populaire Rives de Paris`, …) are distinct
+ASPSPs. The connector lists the ASPSPs an application can use
+(`BankConnector::aspsps`): the API exposes that as
+`POST /api/v1/connectors/{connector_id}/aspsps`, and the "add a bank" form
+offers the countries and banks from it, with manual entry as a fallback. There
+is still no embedded list: it changes too often, and the application's key is
+needed to sign the lookup. A wrong name is answered `400` by `/auth` and
+surfaces as `AuthFailed`.
 
 ## 3. Session
 

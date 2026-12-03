@@ -75,9 +75,22 @@ export const ENABLE_BANKING_CONNECTOR: Connector = {
   stability: 'stable',
   credential_fields: [
     { name: 'application_id', label: 'Application ID', kind: 'text' },
+    { name: 'aspsp_name', label: 'Bank name', kind: 'text' },
+    {
+      name: 'aspsp_country',
+      label: 'Bank country (ISO 3166-1 alpha-2)',
+      kind: 'text',
+    },
     { name: 'private_key', label: 'Private key', kind: 'signing_key' },
   ],
 };
+
+/** What the fake Enable Banking application can connect. */
+export const ASPSPS = [
+  { name: 'Fake National Bank', country: 'FR' },
+  { name: 'Fake Regional Bank', country: 'FR' },
+  { name: 'Fake German Bank', country: 'DE' },
+];
 
 /** A synced Fake Bank connection with nothing pending. */
 export function fakeConnection(
@@ -460,6 +473,7 @@ function handleConnections(
 ): Response | null {
   const syncRoute =
     path === '/connectors' ||
+    path.startsWith('/connectors/') ||
     path.startsWith('/connections') ||
     path.startsWith('/challenges/') ||
     path.startsWith('/sync-jobs/');
@@ -467,6 +481,33 @@ function handleConnections(
   if (state.syncUnavailable) return error(503, 'sync_unavailable');
   if (method === 'GET' && path === '/connectors') {
     return json(200, state.connectors);
+  }
+  const aspspsMatch = /^\/connectors\/([^/]+)\/aspsps$/.exec(path);
+  if (method === 'POST' && aspspsMatch) {
+    const connector = state.connectors.find((c) => c.id === aspspsMatch[1]);
+    // The server answers `invalid_credential` for an unknown connector too.
+    if (!connector) return error(422, 'invalid_credential');
+    let credential: Record<string, string>;
+    try {
+      credential = JSON.parse(String(b.credential)) as Record<string, string>;
+    } catch {
+      return error(422, 'invalid_credential');
+    }
+    if (!credential.application_id || !credential.private_key) {
+      return error(422, 'invalid_credential');
+    }
+    // Test-only stand-ins for a refused application and an empty bank list.
+    if (credential.application_id === 'broken-application') {
+      return error(422, 'invalid_credential');
+    }
+    if (credential.application_id === 'empty-application') {
+      return json(200, []);
+    }
+    const country = typeof b.country === 'string' ? b.country : undefined;
+    return json(
+      200,
+      ASPSPS.filter((bank) => !country || bank.country === country),
+    );
   }
   if (method === 'GET' && path === '/connections') {
     return json(200, state.connections);

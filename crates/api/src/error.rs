@@ -199,6 +199,11 @@ impl ApiError {
                     "invalid_input",
                     "the input does not match what the connector expects",
                 ),
+                FacadeError::Unavailable => (
+                    S::BAD_GATEWAY,
+                    "bank_unavailable",
+                    "the bank could not be reached",
+                ),
                 _ => (
                     S::CONFLICT,
                     "sync_conflict",

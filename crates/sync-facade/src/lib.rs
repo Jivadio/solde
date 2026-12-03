@@ -226,6 +226,9 @@ pub enum FacadeError {
     /// The input does not match what the connector expects (an unknown
     /// connector, a malformed credential blob). Never says which value.
     Invalid,
+    /// The bank or aggregator could not be reached, or answered something we
+    /// cannot use right now: safe to retry.
+    Unavailable,
 }
 
 impl fmt::Display for FacadeError {
@@ -235,6 +238,7 @@ impl fmt::Display for FacadeError {
             FacadeError::Forbidden => f.write_str("forbidden"),
             FacadeError::Conflict => f.write_str("conflict"),
             FacadeError::Invalid => f.write_str("invalid input"),
+            FacadeError::Unavailable => f.write_str("unavailable"),
         }
     }
 }
@@ -466,6 +470,15 @@ pub struct ConnectorInfo {
     pub credential_fields: Vec<CredentialFieldInfo>,
 }
 
+/// A bank an aggregator can request consent from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AspspInfo {
+    /// The name the bank must be given exactly: regional brands are distinct.
+    pub name: String,
+    /// ISO 3166-1 alpha-2 country code, uppercase.
+    pub country: String,
+}
+
 /// Creates connections and applies the source choice (feature `intake`).
 ///
 /// Reading, scheduling and deleting a connection need no secret and no sync
@@ -474,6 +487,22 @@ pub struct ConnectorInfo {
 pub trait ConnectionDirectory: Send + Sync {
     /// The connectors this instance offers.
     fn connectors(&self) -> Vec<ConnectorInfo>;
+
+    /// The banks `connector_id` can request consent from, when the connector
+    /// can list them. `credential` holds the form fields the lookup needs
+    /// (the application id and its signing key): it is used for this call
+    /// only and never stored or logged. `country` narrows the list to one
+    /// ISO 3166-1 alpha-2 code.
+    ///
+    /// An unknown or planned connector, a malformed credential or a bank
+    /// that refuses it is [`FacadeError::Invalid`]; an unreachable bank is
+    /// [`FacadeError::Unavailable`].
+    fn aspsps(
+        &self,
+        connector_id: &str,
+        credential: SecretString,
+        country: Option<String>,
+    ) -> impl Future<Output = Result<Vec<AspspInfo>, FacadeError>> + Send;
 
     /// Creates a connection owned by `requester`, sealing its credential at
     /// once, and gives it the default schedule (unattended syncs only). A

@@ -13,7 +13,7 @@ use crate::clock::Clock;
 use crate::dto::{RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction};
 use crate::http::HttpClient;
 use crate::interaction::{InteractionError, LoginContext};
-use crate::secret::SessionBlob;
+use crate::secret::{CredentialSet, SessionBlob};
 use crate::signing::RequestSigner;
 use crate::ws::WsClient;
 
@@ -260,6 +260,15 @@ impl LoginOutcome {
     }
 }
 
+/// A bank an aggregator can request consent from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Aspsp {
+    /// The name the bank must be given exactly: regional brands are distinct.
+    pub name: String,
+    /// ISO 3166-1 alpha-2 country code, uppercase.
+    pub country: String,
+}
+
 #[async_trait]
 pub trait BankConnector: Send + Sync {
     /// id, capabilities {accounts, transactions, positions}, credential fields, stability.
@@ -300,6 +309,18 @@ pub trait BankConnector: Send + Sync {
         _s: &SessionBlob,
         _account: &RemoteAccountId,
     ) -> Result<Vec<RemotePosition>, ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+
+    /// The banks this connector can request consent from, when it can list
+    /// them without a saved session. `credentials` holds the submitted form
+    /// fields except signing keys (those travel in [`ConnectorEnv::signer`]).
+    /// Default: Err(Unsupported).
+    async fn aspsps(
+        &self,
+        _credentials: &CredentialSet,
+        _country: Option<&str>,
+    ) -> Result<Vec<Aspsp>, ConnectorError> {
         Err(ConnectorError::Unsupported)
     }
 }

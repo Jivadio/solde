@@ -39,6 +39,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
 | Route | What it does |
 |---|---|
 | `GET /connectors` | The connectors this server offers, with the fields of their credential (`text`, `secret`, `signing_key`). |
+| `POST /connectors/{connector_id}/aspsps` | The banks an aggregator application can request consent from (session only). Body `{"credential", "country"?}`; `credential` is a JSON object **serialized into one string** holding the fields the lookup needs (the application id and its signing key). Used for this call only: never stored, never sent back. `country` narrows the list to one ISO 3166-1 alpha-2 code. `422 invalid_credential`, `502 bank_unavailable`. |
 | `GET /connections` | The caller's connections, oldest first. |
 | `POST /connections` | Connects a bank (session only). Body `{"connector_id", "credential"}`; `credential` is the connector's fields as a JSON object **serialized into one string** (`"{\"username\":\"...\",\"password\":\"...\"}"`): one flat object of strings, at most 64 KiB, every field filled, nothing else. `422 unknown_connector`, `422 invalid_credential`. The connection starts with an automatic schedule (every six hours). |
 | `GET /connections/{id}` | One connection (see "Connection view"). |

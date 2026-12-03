@@ -7,6 +7,7 @@ import { ApiError } from './client';
 const MESSAGES = {
   already_bootstrapped: 'errors.already_bootstrapped',
   amount_out_of_range: 'errors.amount_out_of_range',
+  bank_unavailable: 'errors.bank_unavailable',
   currency_mismatch: 'errors.currency_mismatch',
   date_out_of_range: 'errors.date_out_of_range',
   duplicate_iban: 'errors.duplicate_iban',

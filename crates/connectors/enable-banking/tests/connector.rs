@@ -12,7 +12,7 @@ use solde_connector_sdk::testkit::{
     capture_logs, full_sync, interactive_redirect, login_unattended, replay_env,
 };
 use solde_connector_sdk::{
-    AccountKind, BankConnector, ConnectorError, CredentialSet, NaiveDate, RedirectTarget,
+    AccountKind, Aspsp, BankConnector, ConnectorError, CredentialSet, NaiveDate, RedirectTarget,
     RemoteAccountId, RequestSigner, SecretString, SessionBlob, SigningError, TransactionStatus,
 };
 
@@ -383,6 +383,27 @@ fn a_bank_without_a_consent_validity_is_broken() {
     let io = ScriptedInteraction::new(vec![Scripted::Redirected(callback("auth-code-1"))]);
     let detail = broken_detail(login_error(block_on(bank.login(&consent(&io), None))));
     assert!(detail.contains("no maximum consent validity"), "{detail}");
+}
+
+#[test]
+fn the_bank_list_names_the_aspsps_the_application_can_use() {
+    let (bank, _) = bank(&["day1"]);
+    // A lower-case country is normalized; the fixture expects `country=FR`.
+    let banks = block_on(bank.aspsps(&credentials(), Some("fr"))).expect("aspsps");
+    assert_eq!(
+        banks,
+        vec![Aspsp {
+            name: "Mock ASPSP".to_owned(),
+            country: "FR".to_owned(),
+        }]
+    );
+}
+
+#[test]
+fn the_bank_list_leaves_out_banks_that_cannot_be_consented_to() {
+    let (bank, _) = bank(&["zero-validity"]);
+    let banks = block_on(bank.aspsps(&credentials(), Some("FR"))).expect("aspsps");
+    assert!(banks.is_empty(), "no consent validity, no entry: {banks:?}");
 }
 
 #[test]

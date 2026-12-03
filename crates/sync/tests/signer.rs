@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{TimeZone, Utc};
 use solde_connector_sdk::{
-    BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
+    Aspsp, BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
+    CredentialKind, CredentialSet, JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
     RemoteAccountId, RemoteTransaction, RequestSigner, SessionBlob, Stability, Tz, async_trait,
     rs256_jwt,
 };
@@ -21,7 +21,7 @@ use solde_core_domain::{ConnectionId, SyncJobStatus};
 use solde_secrets::Vault;
 use solde_services::{NewConnection, NewMemberInput, Store, SyncSchedule};
 use solde_sync::{BuiltConnector, ConnectorSource, MasterKey, SyncConfig, SyncEngine};
-use solde_sync_facade::{InteractiveSync, Requester};
+use solde_sync_facade::{ConnectionDirectory, InteractiveSync, Requester, SecretString};
 
 const KEY: &str = include_str!("../../connectors/connector-sdk/tests/data/signing-key.pk8.pem");
 const CONNECTOR_ID: &str = "signing-test";
@@ -119,6 +119,23 @@ impl BankConnector for SigningBank {
         _since: NaiveDate,
     ) -> Result<Vec<RemoteTransaction>, ConnectorError> {
         Ok(Vec::new())
+    }
+
+    async fn aspsps(
+        &self,
+        credentials: &CredentialSet,
+        country: Option<&str>,
+    ) -> Result<Vec<Aspsp>, ConnectorError> {
+        self.seen
+            .signed
+            .store(self.signer.is_some(), Ordering::SeqCst);
+        if let Ok(mut fields) = self.seen.credential_fields.lock() {
+            *fields = credentials.field_names().map(str::to_owned).collect();
+        }
+        Ok(vec![Aspsp {
+            name: "Mock ASPSP".to_owned(),
+            country: country.unwrap_or("FR").to_ascii_uppercase(),
+        }])
     }
 }
 
@@ -265,6 +282,41 @@ async fn schedule(store: &dyn Store, connection: ConnectionId) {
         })
         .await
         .expect("schedule");
+}
+
+#[tokio::test]
+async fn the_bank_list_signs_with_the_key_and_keeps_it_from_the_connector() {
+    let store: Arc<dyn Store> = solde_services::connect("sqlite::memory:")
+        .await
+        .expect("in-memory store");
+    let seen = Arc::new(Seen::default());
+    let engine = engine(Arc::clone(&store), Arc::clone(&seen));
+    let credential = SecretString::new(
+        serde_json::json!({
+            "application_id": "app-1",
+            "private_key": KEY,
+        })
+        .to_string(),
+    );
+    let banks = engine
+        .aspsps(CONNECTOR_ID, credential, Some("fr".to_owned()))
+        .await
+        .expect("bank list");
+    assert_eq!(banks.len(), 1);
+    assert_eq!(banks[0].country, "FR");
+    assert!(
+        seen.signed.load(Ordering::SeqCst),
+        "the lookup signed with the submitted key"
+    );
+    assert!(
+        !seen
+            .credential_fields
+            .lock()
+            .expect("fields")
+            .iter()
+            .any(|field| field == "private_key"),
+        "the signing key never reaches the connector as text"
+    );
 }
 
 #[tokio::test]

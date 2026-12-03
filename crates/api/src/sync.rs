@@ -12,7 +12,7 @@ use std::pin::Pin;
 
 use solde_core_domain::ConnectionId;
 use solde_sync_facade::{
-    ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo, CredentialInput,
+    AspspInfo, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo, CredentialInput,
     CredentialIntake, EventStream, FacadeError, InteractiveSync, NewConnectionInput, Requester,
     SecretString, SourceChoiceError, SourceKind, SourceStatus, SyncEvents, SyncJobView,
     SyncTrigger,
@@ -64,6 +64,14 @@ pub trait SyncBackend: Send + Sync + 'static {
 
     /// [`ConnectionDirectory::connectors`].
     fn connectors(&self) -> Vec<ConnectorInfo>;
+
+    /// [`ConnectionDirectory::aspsps`].
+    fn aspsps(
+        &self,
+        connector_id: &str,
+        credential: SecretString,
+        country: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>>;
 
     /// [`ConnectionDirectory::create_connection`].
     fn create_connection(
@@ -150,6 +158,18 @@ where
 
     fn connectors(&self) -> Vec<ConnectorInfo> {
         ConnectionDirectory::connectors(self)
+    }
+
+    fn aspsps(
+        &self,
+        connector_id: &str,
+        credential: SecretString,
+        country: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>> {
+        let connector_id = connector_id.to_owned();
+        Box::pin(async move {
+            ConnectionDirectory::aspsps(self, &connector_id, credential, country).await
+        })
     }
 
     fn create_connection(

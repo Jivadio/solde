@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use solde_core_domain::{SyncJobStatus, SyncTriggerKind};
 use solde_services::{ConnectionSummary, SyncJob, SyncSchedule};
 use solde_sync_facade::{
-    ActionReason, ChallengeKind, ChallengeView, ConnectorInfo, ConnectorStability,
+    ActionReason, AspspInfo, ChallengeKind, ChallengeView, ConnectorInfo, ConnectorStability,
     CredentialFieldKind, EnableBankingOffer, SecretString, SourceKind, SourceStatus, SyncEvent,
     SyncJobStatus as FacadeStatus,
 };
@@ -91,6 +91,24 @@ impl From<ConnectorInfo> for ConnectorDto {
     }
 }
 
+/// A bank an aggregator can request consent from.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AspspDto {
+    /// The exact bank name to send as `aspsp_name`.
+    pub name: String,
+    /// ISO 3166-1 alpha-2 country code, to send as `aspsp_country`.
+    pub country: String,
+}
+
+impl From<AspspInfo> for AspspDto {
+    fn from(info: AspspInfo) -> Self {
+        AspspDto {
+            name: info.name,
+            country: info.country,
+        }
+    }
+}
+
 // --- Requests ---------------------------------------------------------
 
 /// A new bank connection (OpenAPI description only).
@@ -119,6 +137,27 @@ pub struct CredentialBody {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CredentialRequest {
     pub(crate) credential: SecretString,
+}
+
+/// The banks an aggregator application can request consent from (OpenAPI
+/// description only).
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct ListAspspsBody {
+    /// The credential, as one string: a JSON object with the fields the
+    /// lookup needs (the application id and its signing key). Used for this
+    /// call only: never stored, never sent back.
+    pub credential: String,
+    /// Optional ISO 3166-1 alpha-2 country code, to narrow the list.
+    pub country: Option<String>,
+}
+
+/// The wire form of [`ListAspspsBody`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListAspspsRequest {
+    pub(crate) credential: SecretString,
+    pub(crate) country: Option<String>,
 }
 
 /// The owner's answer to a 2FA challenge (OpenAPI description only).
