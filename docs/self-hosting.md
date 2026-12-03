@@ -51,11 +51,28 @@ Compose reads these from your shell or from a `.env` file next to the compose fi
 | `SOLDE_BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on. The default keeps Solde reachable from this machine only; see [On a home network](#on-a-home-network-without-https) before you change it. |
 | `SOLDE_INSECURE_COOKIES` | `0` | See [On a home network](#on-a-home-network-without-https). |
 | `SOLDE_TRUSTED_PROXIES` | *(empty)* | See [Behind a reverse proxy](#behind-a-reverse-proxy). |
+| `SOLDE_PUBLIC_URL` | *(unset)* | Public URL of the instance, used by banks that redirect the browser back after consent (`https://solde.example.com`). Must be `https://` unless `SOLDE_INSECURE_COOKIES=1`; unset, redirect-based bank consent is unavailable. |
 | `SOLDE_KEYS_SOURCE` | `solde-keys` volume | A directory holding your own `master.key`; see [Bringing your own key](#bringing-your-own-key). |
 | `SOLDE_VERSION` | `latest` | Tag of the server image `ghcr.io/jivadio/solde`; see [Choosing a version](#choosing-a-version). |
 | `RUST_LOG` | `info` | Log level of the server. |
 
 The full list of server settings is in the [README](../README.md#configuration).
+
+### Bank consent redirects
+
+Some banks, and aggregators such as Enable Banking, send the owner's browser to
+their own consent page and then back to Solde. Set `SOLDE_PUBLIC_URL` to the
+address the bank can reach — for example `https://solde.example.com` — and
+register `{SOLDE_PUBLIC_URL}/api/v1/connectors/{connector}/callback` with the
+bank, exactly as written.
+
+- HTTPS is required in production. Plain HTTP is accepted only with
+  `SOLDE_INSECURE_COOKIES=1`.
+- Without it, Solde cannot receive a consent: a sync that needs one stays in
+  `needs_user_action`.
+- The callback is public by nature (the browser comes from the bank without a
+  Solde session). It accepts only the single-use `state` Solde created for one
+  sync, and answers the same 404 for anything else.
 
 ### Choosing a version
 

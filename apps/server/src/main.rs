@@ -121,18 +121,25 @@ async fn run(
     );
 
     config.api.setup_code = solde_server::setup_code(&*store).await?;
-    let app = solde_server::app(store.clone(), config.api, web)?;
 
     // The sync engine owns the master key. Only this process runs the
     // scheduler: a second replica would just contend on the same jobs, which
     // the one-active-job-per-connection rule already makes safe.
     let engine = std::sync::Arc::new(solde_sync::SyncEngine::new(
-        store,
+        store.clone(),
         master_key,
         1,
         std::sync::Arc::new(solde_sync::RegistryConnectors::new()),
-        solde_sync::SyncConfig::default(),
+        solde_sync::SyncConfig {
+            public_url: config.public_url.clone(),
+            ..solde_sync::SyncConfig::default()
+        },
     ));
+    // The consent callback route answers a challenge the engine holds.
+    let consent: std::sync::Arc<dyn solde_sync::ConsentCallback> = engine.clone();
+    config.api.consent = Some(consent);
+    let app = solde_server::app(store, config.api, web)?;
+
     let (stop_scheduler, stop_receiver) = tokio::sync::watch::channel(false);
     let scheduler =
         solde_sync::spawn_scheduler(engine, solde_sync::SCHEDULER_INTERVAL, stop_receiver);

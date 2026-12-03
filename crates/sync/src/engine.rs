@@ -23,10 +23,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
-use solde_connector_sdk::http::{HttpClient, HttpConfig};
+use solde_connector_sdk::http::{HttpClient, HttpConfig, Url};
 use solde_connector_sdk::{
-    BankConnector, Clock, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialKind,
-    CredentialSet, LoginContext, LoginOutcome, RequestSigner, RsaSigner, SessionBlob, Tz,
+    BankConnector, ChallengeResponse, Clock, ConnectorEnv, ConnectorError, ConnectorManifest,
+    CredentialKind, CredentialSet, LoginContext, LoginOutcome, RedirectTarget, RequestSigner,
+    RsaSigner, SecretString, SessionBlob, Tz,
 };
 use solde_core_domain::{
     AccountId, Action, Connection, ConnectionId, Permission, SourceState, SyncJobStatus,
@@ -73,6 +74,12 @@ pub struct SyncConfig {
     /// ask for the same window, which is safe: ingestion only removes rows
     /// inside the window it actually fetched.
     pub backfill_days: i64,
+    /// The instance's public URL (`SOLDE_PUBLIC_URL`), used to build the
+    /// consent callback. `None`: redirect-based consent is unavailable.
+    pub public_url: Option<String>,
+    /// How long a consent page may stay open. Longer than an SMS code: the
+    /// owner leaves the app for the bank's site and comes back.
+    pub redirect_timeout: Duration,
 }
 
 impl Default for SyncConfig {
@@ -87,6 +94,8 @@ impl Default for SyncConfig {
                 Duration::from_secs(16),
             ],
             backfill_days: 14,
+            public_url: None,
+            redirect_timeout: Duration::from_secs(15 * 60),
         }
     }
 }
@@ -411,7 +420,9 @@ impl SyncEngine {
         let previous = self.open_session(connection.id, &secrets)?;
 
         let interactive = self.may_interact(lease, &connection);
-        let interaction = self.challenges.for_connection(connection.id);
+        let interaction = self
+            .challenges
+            .for_connection(connection.id, self.config.redirect_timeout);
         let context = if interactive {
             // Filter with the manifest the signer was opened from, so the two
             // checks can never disagree.
@@ -420,19 +431,27 @@ impl SyncEngine {
                 &secrets.sealed_credentials,
                 declared.as_ref().unwrap_or(&manifest),
             )?;
-            LoginContext::interactive(&interaction, credentials)
+            let mut context = LoginContext::interactive(&interaction, credentials)
+                .with_timeout(self.config.redirect_timeout);
+            // A consent page needs a callback the bank can reach. Without a
+            // public URL, the connector sees no target and must use another
+            // way (or answer `ScaRequired`).
+            if let Some(target) = self.consent_target(&connection, &manifest)? {
+                context = context.with_redirect_target(target);
+            }
+            context
         } else {
             LoginContext::unattended()
         };
 
+        let login = built.connector.login(&context, previous).await;
+        // The job is done with its consent redirect: a late callback must not
+        // find it any more.
+        self.challenges.clear_redirects(connection.id);
         let LoginOutcome {
             session,
             valid_until,
-        } = built
-            .connector
-            .login(&context, previous)
-            .await
-            .map_err(SyncError::Connector)?;
+        } = login.map_err(SyncError::Connector)?;
         // The bank says the session is already over: stop before any data
         // call, and let the owner re-authorise. The connector's clock decides,
         // not the wall clock, so a replayed sync stays deterministic.
@@ -543,6 +562,37 @@ impl SyncEngine {
     /// job the connection owner started.
     fn may_interact(&self, lease: &SyncJobLease, connection: &Connection) -> bool {
         may_interact(lease, connection)
+    }
+
+    /// The redirect target for one interactive job, when the instance has a
+    /// public URL: a fresh single-use `state`, remembered in the broker so the
+    /// bank's callback can answer the challenge the connector raises.
+    fn consent_target(
+        &self,
+        connection: &Connection,
+        manifest: &ConnectorManifest,
+    ) -> Result<Option<RedirectTarget>, SyncError> {
+        let Some(url) = consent_callback_url(&self.config, manifest.id) else {
+            tracing::debug!(
+                connection = %connection.id,
+                "no public URL: consent redirects are unavailable"
+            );
+            return Ok(None);
+        };
+        // Two v7 UUIDs: a single-use value no one can guess.
+        let state = SecretString::new(format!(
+            "{}{}",
+            uuid::Uuid::now_v7().simple(),
+            uuid::Uuid::now_v7().simple()
+        ));
+        self.challenges.register_redirect(
+            solde_services::hash_token(state.expose()),
+            connection.id,
+            manifest.id,
+            url.clone(),
+            self.config.redirect_timeout,
+        );
+        Ok(Some(RedirectTarget::new(url, state)))
     }
 
     /// The local account a remote one feeds, creating it (and its source) on
@@ -1026,10 +1076,60 @@ impl ChallengeIntake for SyncEngine {
     }
 }
 
+impl solde_sync_facade::ConsentCallback for SyncEngine {
+    fn complete_redirect<'a>(
+        &'a self,
+        connector_id: &'a str,
+        query: solde_sync_facade::SecretString,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), FacadeError>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let Some(callback_url) = consent_callback_url(&self.config, connector_id) else {
+                return Err(FacadeError::NotFound);
+            };
+            // The bank's query carries the state and the authorization code:
+            // it is never logged, and the connector verifies it
+            // (constant-time state check) before using it.
+            let mut full = callback_url.clone();
+            if !query.as_str().is_empty() {
+                full.set_query(Some(query.as_str()));
+            }
+            let state = full
+                .query_pairs()
+                .find(|(key, _)| key == "state")
+                .map(|(_, value)| value.into_owned())
+                .ok_or(FacadeError::NotFound)?;
+            let hash = solde_services::hash_token(&state);
+            let Some((challenge_id, expected)) =
+                self.challenges.resolve_redirect(&hash, connector_id)
+            else {
+                return Err(FacadeError::NotFound);
+            };
+            if expected != callback_url {
+                return Err(FacadeError::NotFound);
+            }
+            let response = ChallengeResponse::Redirected {
+                callback_url: SecretString::new(full.to_string()),
+            };
+            if !self.challenges.answer(&challenge_id, response) {
+                return Err(FacadeError::NotFound);
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Only an interactive job the connection owner started may surface a 2FA
 /// challenge: everything else runs unattended.
 fn may_interact(lease: &SyncJobLease, connection: &Connection) -> bool {
     lease.job.trigger.may_interact() && lease.job.requested_by == Some(connection.owner_user_id)
+}
+
+/// The consent callback URL for one connector, from the instance's public
+/// URL. `None` when no public URL is configured or it cannot form a URL.
+fn consent_callback_url(config: &SyncConfig, connector_id: &str) -> Option<Url> {
+    let base = config.public_url.as_deref()?.trim_end_matches('/');
+    Url::parse(&format!("{base}/api/v1/connectors/{connector_id}/callback")).ok()
 }
 
 /// How a run ends, as the store records it.
