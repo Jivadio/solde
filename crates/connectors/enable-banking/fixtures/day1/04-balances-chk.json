@@ -1,0 +1,19 @@
+{
+  "request": { "method": "GET", "path": "/accounts/uid-chk/balances" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "balances": [
+        {
+          "balance_type": "CLBD",
+          "balance_amount": { "amount": "1234.56", "currency": "EUR" }
+        },
+        {
+          "balance_type": "EXPECTED",
+          "balance_amount": { "amount": "1250.00", "currency": "EUR" }
+        }
+      ]
+    }
+  }
+}

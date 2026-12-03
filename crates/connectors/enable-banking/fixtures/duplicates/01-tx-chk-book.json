@@ -1,0 +1,32 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/accounts/uid-chk/transactions",
+    "query": "date_from=2026-01-01&transaction_status=BOOK"
+  },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "transactions": [
+        {
+          "entry_reference": "same-ref",
+          "booking_date": "2026-01-14",
+          "transaction_amount": { "amount": "3.50", "currency": "EUR" },
+          "credit_debit_indicator": "DBIT",
+          "status": "BOOK",
+          "remittance_information": ["CARD PAYMENT COFFEE"]
+        },
+        {
+          "entry_reference": "same-ref",
+          "booking_date": "2026-01-14",
+          "transaction_amount": { "amount": "3.50", "currency": "EUR" },
+          "credit_debit_indicator": "DBIT",
+          "status": "BOOK",
+          "remittance_information": ["CARD PAYMENT COFFEE"]
+        }
+      ],
+      "continuation_key": null
+    }
+  }
+}

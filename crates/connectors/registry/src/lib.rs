@@ -6,11 +6,11 @@
 //! [`ConnectorEnv`] (HTTP client and rate limiter, optional browser, clock).
 //!
 //! Only connectors that actually implement [`BankConnector`] are registered.
-//! The Enable Banking, Trade Republic, Banque Populaire and La Banque Postale
-//! crates are placeholders for now: their `bank-*` features exist so builds
-//! stay stable, but they register nothing until their connector lands.
-//! `bank-fake` (the demo bank, which always replays its embedded fixtures) is
-//! off by default.
+//! Enable Banking is registered (behind its `bank-*` feature). Trade Republic,
+//! Banque Populaire and La Banque Postale are placeholders for now: their
+//! `bank-*` features exist so builds stay stable, but they register nothing
+//! until their connector lands. `bank-fake` (the demo bank, which always
+//! replays its embedded fixtures) is off by default.
 
 // The registry is not a bank connector: it builds the demo bank's replay
 // client, which bank crates themselves may not do (crates/connectors/clippy.toml).
@@ -29,8 +29,8 @@ pub struct ConnectorEntry {
 
 /// Every enabled connector.
 pub fn entries() -> Vec<ConnectorEntry> {
-    // Placeholders add nothing until their connector lands.
-    let entries: [Option<ConnectorEntry>; 1] = [
+    // The placeholder banks add nothing until their connector lands.
+    let entries: [Option<ConnectorEntry>; 2] = [
         #[cfg(feature = "bank-fake")]
         Some(ConnectorEntry {
             manifest: solde_connector_fake_bank::manifest(),
@@ -39,6 +39,17 @@ pub fn entries() -> Vec<ConnectorEntry> {
             build: |_env| Ok(Box::new(fake_bank_demo()?)),
         }),
         #[cfg(not(feature = "bank-fake"))]
+        None,
+        #[cfg(feature = "bank-enable-banking")]
+        Some(ConnectorEntry {
+            manifest: solde_connector_enable_banking::manifest(),
+            build: |env| {
+                Ok(Box::new(
+                    solde_connector_enable_banking::EnableBanking::new(env)?,
+                ))
+            },
+        }),
+        #[cfg(not(feature = "bank-enable-banking"))]
         None,
     ];
     entries.into_iter().flatten().collect()
