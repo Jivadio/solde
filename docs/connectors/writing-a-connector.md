@@ -172,10 +172,13 @@ with `Challenge::Redirect { label, url }`, and check the answer with
 `ctx.verify_callback(&callback_url)`: it verifies the callback URL and the
 `state` (constant-time) and returns the query parameters (e.g. `code`), or
 `ConnectorError::CallbackRejected`. `redirect_target()` is always `None` in
-Unattended mode. The sync engine now surfaces such a challenge to the
-connection owner (the facade carries its `url`); the HTTP callback route that
-delivers the answer is the only missing piece.
-`crates/connectors/connector-sdk/tests/redirect.rs` shows the whole round trip.
+Unattended mode. The sync engine wires the app side: for an interactive job it
+builds a `RedirectTarget` from the server's `SOLDE_PUBLIC_URL` and surfaces the
+consent URL to the connection owner; the bank then redirects the browser to
+`{SOLDE_PUBLIC_URL}/api/v1/connectors/{connector}/callback`, which hands the
+answer back to your `login`. Register that callback URL with the bank exactly
+as written. `crates/connectors/connector-sdk/tests/redirect.rs` shows the round
+trip.
 
 In Unattended mode, reuse `prev` only. If strong authentication would be
 needed, return `ConnectorError::ScaRequired` **before sending anything that

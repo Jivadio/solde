@@ -306,6 +306,26 @@ pub trait ChallengeIntake: Send + Sync {
     ) -> impl std::future::Future<Output = Result<(), FacadeError>> + Send;
 }
 
+/// Delivers a bank's consent callback (feature `intake`).
+///
+/// The browser comes back from the bank without a Solde session, so this
+/// entry point takes no [`Requester`]: the single-use `state` inside `query`
+/// is the capability. An unknown, expired or already used state answers
+/// [`FacadeError::NotFound`], like any unknown object. `query` is the raw
+/// query string the bank sent (it carries the authorization code): never log
+/// it.
+///
+/// Its own trait, not a [`ChallengeIntake`] method: the API holds it behind a
+/// trait object, which the `impl Future` methods above cannot support.
+#[cfg(feature = "intake")]
+pub trait ConsentCallback: Send + Sync {
+    fn complete_redirect<'a>(
+        &'a self,
+        connector_id: &'a str,
+        query: SecretString,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), FacadeError>> + Send + 'a>>;
+}
+
 impl Serialize for SyncJobView {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
