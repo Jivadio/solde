@@ -1,0 +1,11 @@
+{
+  "request": { "method": "POST", "path": "/auth" },
+  "response": {
+    "status": 422,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "error": "REDIRECT_URI_NOT_ALLOWED",
+      "message": "free text FR7600000000000000000000000"
+    }
+  }
+}

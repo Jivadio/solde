@@ -9,7 +9,8 @@
 //! - an e-mail address outside the example domains, including escaped `@`
 //!   (`@`, `%40`, `&#64;`);
 //! - a French or international (E.164) phone number;
-//! - a JWT, a long opaque token, or a base64 blob;
+//! - a JWT, a long opaque token, or a base64 blob (the `body_sha256` request
+//!   matcher is a hash, not content, and is exempt);
 //! - any value under a secret key (`otp`, `code`, `sid`, `pin`, `passcode`,
 //!   `*token*`, `*session*`, `*password*`, `*secret*`, `*cookie*`,
 //!   `*authorization*`...), however short, unless it is `SCRUBBED`, empty, or
@@ -40,6 +41,8 @@ const BASE64: &str = r"[A-Za-z0-9+/]{20,}={0,2}";
 const UUID: &str = r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$";
 const JSON_PAIR: &str = r#""([A-Za-z0-9_.-]+)"\s*:\s*(?:"([^"]*)"|(-?[0-9][0-9.eE+-]*))"#;
 const QUERY_PAIR: &str = r#"[?&]([A-Za-z0-9_.-]+)=([^&"\s#]*)"#;
+/// A fixture request matcher: a hash of the expected body, not content.
+const BODY_SHA256: &str = r#""body_sha256"\s*:\s*"[0-9a-fA-F]{64}""#;
 
 /// Public test card numbers (Visa, Mastercard, Amex test PANs).
 const TEST_CARDS: &[&str] = &[
@@ -81,6 +84,7 @@ pub struct Patterns {
     uuid: Regex,
     json_pair: Regex,
     query_pair: Regex,
+    body_sha256: Regex,
 }
 
 impl Patterns {
@@ -97,6 +101,7 @@ impl Patterns {
             uuid: Regex::new(UUID)?,
             json_pair: Regex::new(JSON_PAIR)?,
             query_pair: Regex::new(QUERY_PAIR)?,
+            body_sha256: Regex::new(BODY_SHA256)?,
         })
     }
 
@@ -104,6 +109,11 @@ impl Patterns {
     /// returned: they may be real data. `json_pairs = false` leaves
     /// `"key": value` pairs to [`json_secret_findings`] (parsed JSON files).
     pub fn findings(&self, text: &str, json_pairs: bool) -> Vec<&'static str> {
+        // `body_sha256` is a request matcher (a hash), not fixture content.
+        let scrubbed = self
+            .body_sha256
+            .replace_all(text, r#""body_sha256": "SCRUBBED""#);
+        let text = scrubbed.as_ref();
         let mut out = Vec::new();
         for m in self.iban.find_iter(text) {
             if !is_fake_iban(m.as_str()) && iban_checksum_ok(m.as_str()) {
@@ -449,6 +459,7 @@ mod tests {
             r#""date": "2026-01-14", "amount": "-12.50", "isin": "XX0000000001""#,
             r#""currency_code": "EUR", "challenge_id": "challenge-0001", "fake": "TOKEN0001""#,
             r#""pin": 0, "set-cookie": "SID=SCRUBBED; Path=/", "cookie": "a=SCRUBBED; b=""#,
+            r#""body_sha256": "190d67fcdec6ee4ebff3f4e2f9d7f5849007b05daad04ec4fc329144dbedc0f3""#,
         ] {
             assert_eq!(kinds(ok), Vec::<&str>::new(), "{ok}");
         }

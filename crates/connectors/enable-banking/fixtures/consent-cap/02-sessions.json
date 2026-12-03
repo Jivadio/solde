@@ -1,0 +1,12 @@
+{
+  "request": { "method": "POST", "path": "/sessions" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "session_id": "CANARY-7f3a9c-session",
+      "accounts": [],
+      "access": { "valid_until": "2026-04-14T23:59:00Z" }
+    }
+  }
+}

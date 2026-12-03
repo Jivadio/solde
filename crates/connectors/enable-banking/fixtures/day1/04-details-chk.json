@@ -1,0 +1,16 @@
+{
+  "request": { "method": "GET", "path": "/accounts/uid-chk/details" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "uid": "uid-chk",
+      "identification_hash": "hash-chk",
+      "name": "Checking account",
+      "product": "Compte courant",
+      "currency": "EUR",
+      "cash_account_type": "CACC",
+      "account_id": { "iban": "FR7600000000000000000000000" }
+    }
+  }
+}

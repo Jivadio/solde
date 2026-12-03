@@ -1,0 +1,11 @@
+{
+  "request": { "method": "POST", "path": "/auth" },
+  "response": {
+    "status": 422,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "error": "free text FR7600000000000000000000000",
+      "message": "another free text FR7600000000000000000000000"
+    }
+  }
+}

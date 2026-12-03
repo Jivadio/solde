@@ -1,9 +1,10 @@
 # Enable Banking — aggregator protocol
 
-*Status: implemented and validated offline against Mock-ASPSP-shaped fixtures.
-No live run yet: the maintainer's restricted-production application and a real
-bank account are still to come (see "Acceptance"). Nothing here is a secret:
-application ids, keys and session ids are placeholders.*
+*Status: implemented. Validated offline against Mock-ASPSP-shaped fixtures,
+against the live sandbox API with Mock ASPSP, and against one restricted-
+production Trade Republic account (2026-12-03; no labels, as that bank
+documents). See "Acceptance". Nothing here is a secret: application ids, keys
+and session ids are placeholders.*
 
 Enable Banking (Espoo, Finland) is a licensed AISP: Solde borrows its
 regulatory standing instead of holding its own. One REST API fronts many
@@ -66,9 +67,12 @@ identifies the application, never the end user, and is minted per request
    `LoginOutcome::valid_until` reports and what the engine stores for the
    renewal notices.
 
-**Consent lifetime.** The connector asks for 180 days; the bank caps it and the
-`/sessions` response is authoritative (Trade Republic is known to cap at 90
-days). Nothing else is negotiated.
+**Consent lifetime.** The connector reads the bank's
+`maximum_consent_validity` from `GET /aspsps` (country and `psu_type` filters)
+and asks for that value, capped at 180 days and with a minute of clock-skew
+margin. The bank refuses a longer `valid_until` (`422
+WRONG_REQUEST_PARAMETERS`) instead of shortening it; the `/sessions` response
+remains authoritative for what was granted. Trade Republic caps it at 90 days.
 
 **ASPSP choice.** The bank is identified by its exact `GET /aspsps` name and
 country, typed by the user: the connector has no `Challenge::Choice` (the
@@ -102,8 +106,13 @@ identifier.
 
 ### 4.1 Accounts and balances
 
-- `GET /sessions/{session_id}`: the shared accounts. The stable key is
-  `identification_hash`; `account_id.iban` may be absent.
+- `GET /sessions/{session_id}`: the session state. `accounts_data` carries each
+  account's session-scoped `uid` and stable `identification_hash`;
+  `accounts` is only the list of uids. The session carries no name, currency or
+  IBAN.
+- `GET /accounts/{uid}/details`: one call per account for its metadata
+  (`name`, `product`, `currency`, `cash_account_type`, `account_id.iban`). The
+  stable key is `identification_hash`; `account_id.iban` may be absent.
 - `GET /accounts/{uid}/balances`: one call per account, because the session
   does not inline balances. The connector picks `EXPECTED` first, then `CLBD`,
   then `ITBD`, then the first entry; no balance means `balance_minor: None`,
@@ -156,8 +165,8 @@ vendor's six-hour delay. The engine's retry budget and `Retry-After` apply.
 ## 6. Limits and out of scope
 
 - **Rate limits:** many ASPSPs allow four background fetches a day. One sync
-  costs one session read, one balance call per account, and one or more
-  transaction pages per account.
+  costs one session read, one details and one balance call per account, and one
+  or more transaction pages per account.
 - **No PSU headers:** sending them marks a fetch as user-present and lifts the
   background cap; they are per ASPSP and must be all-or-none, so this waits for
   a follow-up.
@@ -187,10 +196,22 @@ credentials) and the logs canary.
 
 ## 8. Acceptance
 
-A manual run on the maintainer's own account, recorded here without data:
+**Sandbox (done, 2026-12-03):** the application JWT, consent page and callback,
+session exchange, session read (`accounts_data`), per-account details and
+balances, and transactions ran against the live sandbox API with Mock ASPSP.
+The announced consent expiry was stored, so the renewal notices derive from a
+real value. No response data was recorded.
 
-1. Register a **sandbox** application, then a restricted-production one, with
-   the callback URL above.
+**Restricted production (done, 2026-12-03, Trade Republic):** one real account
+linked through the vendor, consent granted for the bank's 90-day maximum and
+stored, accounts and transactions imported. Labels are empty, as the vendor
+documents for Trade Republic (amount, currency and booking date only). No
+response data was recorded.
+
+Still to do, on the maintainer's own accounts:
+
+1. Register a **restricted-production** application with the callback URL
+   above.
 2. Link one real account, confirm the consent flow end to end, and check the
    `identification_hash` survives a re-consent.
 3. Confirm which balance type the bank marks as its booked balance.
