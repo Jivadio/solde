@@ -2,7 +2,7 @@
 // TanStack Query definitions for every read, shared by route guards and
 // screens so both hit the same cache.
 import { queryOptions } from '@tanstack/react-query';
-import { ApiError, api, call, type Me } from './client';
+import { ApiError, api, call, type Connection, type Me } from './client';
 
 export const metaQuery = queryOptions({
   queryKey: ['meta'],
@@ -88,4 +88,29 @@ export const invitationsQuery = queryOptions({
 export const tokensQuery = queryOptions({
   queryKey: ['tokens'],
   queryFn: () => call(api.GET('/api/v1/tokens')),
+});
+
+/** The connectors this server offers (`503 sync_unavailable` without sync). */
+export const connectorsQuery = queryOptions({
+  queryKey: ['connectors'],
+  queryFn: () => call(api.GET('/api/v1/connectors')),
+  staleTime: 5 * 60_000,
+});
+
+/**
+ * The signed-in member's bank connections, or `null` when the server runs
+ * without the sync engine (`503 sync_unavailable`): nothing to show then.
+ */
+export const connectionsQuery = queryOptions({
+  queryKey: ['connections'],
+  queryFn: async (): Promise<Connection[] | null> => {
+    try {
+      return await call(api.GET('/api/v1/connections'));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'sync_unavailable') {
+        return null;
+      }
+      throw err;
+    }
+  },
 });

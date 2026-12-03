@@ -4,7 +4,12 @@
 // lives in the member menu, never next to the destinations. When the
 // server sends the session cookie over plain HTTP, every screen says so.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, Outlet, useNavigate } from '@tanstack/react-router';
+import {
+  Link,
+  Outlet,
+  useNavigate,
+  useRouterState,
+} from '@tanstack/react-router';
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, api, call, type Me } from '../api/client';
@@ -14,9 +19,13 @@ import { Notice } from '../components/Display';
 import { Icon, type IconName } from '../components/Icon';
 import { Menu } from '../components/Menu';
 import { ToastProvider } from '../components/Toast';
+import { SyncEventsProvider } from '../sync/SyncEvents';
+import { ChallengePrompt } from './ChallengeDialog';
+import { ConnectionsBanner } from './ConnectionsScreen';
 import { Wordmark, initials } from './common';
 
-type Destination = '/' | '/accounts' | '/invitations' | '/tokens';
+type Destination =
+  '/' | '/accounts' | '/connections' | '/invitations' | '/tokens';
 
 /** Where the self-hosting guide explains plain-HTTP setups and HTTPS. */
 export const SELF_HOSTING_GUIDE =
@@ -64,6 +73,7 @@ function useNavItems(me: Me | null | undefined) {
   const main: NavItem[] = [
     { to: '/', label: t('nav.overview'), icon: 'home' },
     { to: '/accounts', label: t('nav.accounts'), icon: 'grid' },
+    { to: '/connections', label: t('nav.connections'), icon: 'link' },
   ];
   const household: NavItem[] = [
     ...(me?.user.role === 'admin'
@@ -169,84 +179,99 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { data: me } = useQuery(meQuery);
   const { main, household } = useNavItems(me);
   const [logoutError, setLogoutError] = useState<unknown>(null);
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   return (
     <ToastProvider>
-      <div className="sd-shell">
-        {/* Hash routing owns the URL fragment: focus <main> by hand. */}
-        <a
-          href="#main"
-          className="sd-skip label"
-          onClick={(event) => {
-            event.preventDefault();
-            document.getElementById('main')?.focus();
-          }}
-        >
-          {t('nav.skipToContent')}
-        </a>
+      <SyncEventsProvider>
+        <div className="sd-shell">
+          {/* Hash routing owns the URL fragment: focus <main> by hand. */}
+          <a
+            href="#main"
+            className="sd-skip label"
+            onClick={(event) => {
+              event.preventDefault();
+              document.getElementById('main')?.focus();
+            }}
+          >
+            {t('nav.skipToContent')}
+          </a>
 
-        <header className="sd-topbar">
-          <Link to="/" className="sd-topbar__brand" aria-label={t('nav.home')}>
-            <Wordmark small />
-          </Link>
-          {me && (
-            <span className="caption sd-muted sd-topbar__household">
-              {me.household.name}
-            </span>
-          )}
-          {me && <MemberMenu me={me} compact onLogoutError={setLogoutError} />}
-        </header>
-
-        {/* One navigation: the sidebar from `lg`, the bottom tab bar below. */}
-        <aside className="sd-sidebar">
-          <Link to="/" className="sd-sidebar__brand" aria-label={t('nav.home')}>
-            <Wordmark small />
-          </Link>
-          {me && (
-            <p className="caption sd-muted sd-sidebar__household">
-              {me.household.name}
-            </p>
-          )}
-          <nav className="sd-nav" aria-label={t('nav.label')}>
-            <ul className="sd-nav__list" data-count={main.length}>
-              {main.map((item) => (
-                <li key={item.to}>
-                  <NavLink item={item} />
-                </li>
-              ))}
-            </ul>
-            <p className="overline sd-muted sd-nav__group">
-              {t('nav.household')}
-            </p>
-            <ul className="sd-nav__list" data-count={household.length}>
-              {household.map((item) => (
-                <li key={item.to}>
-                  <NavLink item={item} />
-                </li>
-              ))}
-            </ul>
-          </nav>
-          {me && (
-            <div className="sd-sidebar__member">
-              <MemberMenu
-                me={me}
-                compact={false}
-                onLogoutError={setLogoutError}
-              />
-            </div>
-          )}
-        </aside>
-
-        <main id="main" className="sd-main" tabIndex={-1}>
-          <div className="sd-main__inner">
-            {me?.insecure_cookies && <InsecureCookiesNotice me={me} />}
-            {logoutError !== null && (
-              <Notice tone="negative">{errorMessage(t, logoutError)}</Notice>
+          <header className="sd-topbar">
+            <Link
+              to="/"
+              className="sd-topbar__brand"
+              aria-label={t('nav.home')}
+            >
+              <Wordmark small />
+            </Link>
+            {me && (
+              <span className="caption sd-muted sd-topbar__household">
+                {me.household.name}
+              </span>
             )}
-            {children}
-          </div>
-        </main>
-      </div>
+            {me && (
+              <MemberMenu me={me} compact onLogoutError={setLogoutError} />
+            )}
+          </header>
+
+          {/* One navigation: the sidebar from `lg`, the bottom tab bar below. */}
+          <aside className="sd-sidebar">
+            <Link
+              to="/"
+              className="sd-sidebar__brand"
+              aria-label={t('nav.home')}
+            >
+              <Wordmark small />
+            </Link>
+            {me && (
+              <p className="caption sd-muted sd-sidebar__household">
+                {me.household.name}
+              </p>
+            )}
+            <nav className="sd-nav" aria-label={t('nav.label')}>
+              <ul className="sd-nav__list" data-count={main.length}>
+                {main.map((item) => (
+                  <li key={item.to}>
+                    <NavLink item={item} />
+                  </li>
+                ))}
+              </ul>
+              <p className="overline sd-muted sd-nav__group">
+                {t('nav.household')}
+              </p>
+              <ul className="sd-nav__list" data-count={household.length}>
+                {household.map((item) => (
+                  <li key={item.to}>
+                    <NavLink item={item} />
+                  </li>
+                ))}
+              </ul>
+            </nav>
+            {me && (
+              <div className="sd-sidebar__member">
+                <MemberMenu
+                  me={me}
+                  compact={false}
+                  onLogoutError={setLogoutError}
+                />
+              </div>
+            )}
+          </aside>
+
+          <main id="main" className="sd-main" tabIndex={-1}>
+            <div className="sd-main__inner">
+              {me?.insecure_cookies && <InsecureCookiesNotice me={me} />}
+              {logoutError !== null && (
+                <Notice tone="negative">{errorMessage(t, logoutError)}</Notice>
+              )}
+              <ConnectionsBanner onBanksScreen={pathname === '/connections'} />
+              {children}
+            </div>
+          </main>
+        </div>
+        <ChallengePrompt />
+      </SyncEventsProvider>
     </ToastProvider>
   );
 }
