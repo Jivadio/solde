@@ -12,7 +12,10 @@
 //!   [`ChallengeIntake`] surfaces and answers 2FA challenges, and
 //!   [`InteractiveSync`] is the sole entry point that may yield a challenge.
 //!   Only a sync requested by the connection owner through the API may carry
-//!   an interactive challenge.
+//!   an interactive challenge. [`ConnectionDirectory`] creates connections
+//!   (sealing their credentials) and applies the source choice, and
+//!   [`SyncEvents`] streams a member's sync events. All of it is for the
+//!   API only.
 //!
 //! The interactive entry point lives in its own trait, not in
 //! [`SyncTrigger`]. Cargo unifies features across a build, so the `mcp`
@@ -29,6 +32,10 @@
 //! (MCP, scheduled, co-member) never start a challenge.
 
 use std::fmt;
+#[cfg(feature = "intake")]
+use std::future::Future;
+#[cfg(feature = "intake")]
+use std::pin::Pin;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use solde_core_domain::{ConnectionId, HouseholdId, UserId};
@@ -213,8 +220,12 @@ pub enum FacadeError {
     /// The requester may not perform this operation.
     Forbidden,
     /// The operation cannot run right now (e.g. a sync is already running
-    /// for this connection).
+    /// for this connection, or the connection is not its bank's active
+    /// source).
     Conflict,
+    /// The input does not match what the connector expects (an unknown
+    /// connector, a malformed credential blob). Never says which value.
+    Invalid,
 }
 
 impl fmt::Display for FacadeError {
@@ -223,6 +234,7 @@ impl fmt::Display for FacadeError {
             FacadeError::NotFound => f.write_str("not found"),
             FacadeError::Forbidden => f.write_str("forbidden"),
             FacadeError::Conflict => f.write_str("conflict"),
+            FacadeError::Invalid => f.write_str("invalid input"),
         }
     }
 }
@@ -304,6 +316,261 @@ pub trait ChallengeIntake: Send + Sync {
         challenge_id: &str,
         answer: SecretString,
     ) -> impl std::future::Future<Output = Result<(), FacadeError>> + Send;
+}
+
+/// A new bank connection, supplied by the member who will own it.
+///
+/// Deserializes from `{"connector_id": "<id>", "credential": "<secret>"}`.
+/// Never serialized back. A malformed input fails with a fixed message that
+/// never quotes the input.
+///
+/// Only visible with the `intake` feature.
+#[cfg(feature = "intake")]
+pub struct NewConnectionInput {
+    /// The connector manifest id (`"fake-bank"`, ...).
+    pub connector_id: String,
+    /// The credential blob the connector's manifest describes (moved into
+    /// the call that seals it).
+    pub credential: SecretString,
+}
+
+#[cfg(feature = "intake")]
+impl<'de> Deserialize<'de> for NewConnectionInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            connector_id: String,
+            credential: SecretString,
+        }
+
+        // Same rule as `CredentialInput`: serde's messages may quote the
+        // credential, so every failure gets one fixed text.
+        let wire = Wire::deserialize(deserializer).map_err(|_| {
+            de::Error::custom(
+                "expected an object with a `connector_id` string and a `credential` string",
+            )
+        })?;
+        Ok(Self {
+            connector_id: wire.connector_id,
+            credential: wire.credential,
+        })
+    }
+}
+
+/// Where a bank's transactions come from (ADR-0001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    /// The bank's own connector.
+    Direct,
+    /// The Enable Banking aggregator.
+    EnableBanking,
+}
+
+/// What a "switch to Enable Banking" proposal offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnableBankingOffer {
+    /// The owner has an Enable Banking connection: they can switch now.
+    Switch,
+    /// No Enable Banking connection yet: the owner can set one up, then
+    /// switch. Nothing is created on their behalf.
+    SetUp,
+}
+
+/// The source choice of one connection, as the rules of ADR-0001 apply it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceStatus {
+    /// The source the owner chose. Only that one imports anything.
+    pub active: SourceKind,
+    /// While the direct connector is the active source and broken (and the
+    /// owner did not dismiss it): the proposal to switch.
+    pub proposal: Option<EnableBankingOffer>,
+}
+
+/// Why a source choice was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SourceChoiceError {
+    /// The connection is unknown or not the requester's (see
+    /// [`FacadeError`]).
+    Facade(FacadeError),
+    /// This source is already the active one.
+    AlreadyActive,
+    /// Switching to Enable Banking needs an Enable Banking connection first.
+    EnableBankingRequired,
+    /// The connection is an Enable Banking connection itself: it has no
+    /// source to choose.
+    NotADirectConnection,
+}
+
+impl From<FacadeError> for SourceChoiceError {
+    fn from(err: FacadeError) -> Self {
+        Self::Facade(err)
+    }
+}
+
+impl fmt::Display for SourceChoiceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Facade(err) => err.fmt(f),
+            Self::AlreadyActive => f.write_str("this source is already active"),
+            Self::EnableBankingRequired => f.write_str("no Enable Banking connection"),
+            Self::NotADirectConnection => f.write_str("not a direct connection"),
+        }
+    }
+}
+
+impl std::error::Error for SourceChoiceError {}
+
+/// How stable a connector is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectorStability {
+    /// Works, but the bank may break it at any time.
+    Experimental,
+    Stable,
+}
+
+/// What one credential field holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialFieldKind {
+    /// A plain value (a login): may be shown back.
+    Text,
+    /// A password or code: masked, never echoed.
+    Secret,
+    /// A private key (PKCS#8 PEM): masked, never echoed.
+    SigningKey,
+}
+
+/// One input of the "add a bank" form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialFieldInfo {
+    /// The key in the credential blob.
+    pub name: String,
+    /// English label; clients translate known names.
+    pub label: String,
+    pub kind: CredentialFieldKind,
+}
+
+/// A connector the instance offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectorInfo {
+    /// The manifest id, to pass when creating a connection.
+    pub id: String,
+    /// Brand name, not translated.
+    pub display_name: String,
+    pub stability: ConnectorStability,
+    /// What the member must type, in display order.
+    pub credential_fields: Vec<CredentialFieldInfo>,
+}
+
+/// Creates connections and applies the source choice (feature `intake`).
+///
+/// Reading, scheduling and deleting a connection need no secret and no sync
+/// rule: they are `solde-services` use cases.
+#[cfg(feature = "intake")]
+pub trait ConnectionDirectory: Send + Sync {
+    /// The connectors this instance offers.
+    fn connectors(&self) -> Vec<ConnectorInfo>;
+
+    /// Creates a connection owned by `requester`, sealing its credential at
+    /// once, and gives it the default schedule (unattended syncs only). A
+    /// credential that does not match the connector's manifest, or an
+    /// unknown connector, is [`FacadeError::Invalid`]; nothing is stored.
+    fn create_connection(
+        &self,
+        requester: Requester,
+        input: NewConnectionInput,
+    ) -> impl Future<Output = Result<ConnectionId, FacadeError>> + Send;
+
+    /// The source choice of one of `requester`'s connections.
+    fn source_status(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+    ) -> impl Future<Output = Result<SourceStatus, FacadeError>> + Send;
+
+    /// Changes the active source on the owner's explicit request (choosing a
+    /// source, or accepting the proposal). Never called by a sync.
+    fn choose_source(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+        source: SourceKind,
+    ) -> impl Future<Output = Result<(), SourceChoiceError>> + Send;
+}
+
+/// Why a sync waits for its owner, as an event tells it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ActionReason {
+    /// An unattended sync needed strong authentication.
+    StrongAuthRequired,
+    /// The saved bank session has expired.
+    SessionExpired,
+    /// The bank refused the code.
+    ChallengeRejected,
+    /// The challenge was cancelled.
+    ChallengeCancelled,
+    /// Nobody answered the challenge in time (five minutes).
+    ChallengeExpired,
+    /// The consent page's callback was refused.
+    CallbackRejected,
+}
+
+/// One event of a member's sync stream. Ids, kinds and statuses only: never
+/// a credential, an answer, an amount or a bank label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SyncEvent {
+    /// A job of one of the member's connections changed state.
+    Job(SyncJobView),
+    /// A 2FA challenge waits for the member's answer.
+    ChallengeRaised(ChallengeView),
+    /// The member's answer was delivered to the waiting challenge.
+    ChallengeAnswered {
+        connection: ConnectionId,
+        challenge_id: String,
+    },
+    /// The challenge is no longer waiting without being answered (timed out,
+    /// or its job stopped).
+    ChallengeExpired {
+        connection: ConnectionId,
+        challenge_id: String,
+    },
+    /// A job now waits for the member (also sent as a [`SyncEvent::Job`]).
+    NeedsUserAction {
+        connection: ConnectionId,
+        job_id: String,
+        reason: ActionReason,
+    },
+    /// The direct connector broke: a proposal to switch to Enable Banking
+    /// stands. Sent once per breakage.
+    SourceProposal {
+        connection: ConnectionId,
+        offer: EnableBankingOffer,
+    },
+    /// The direct connector works again: the proposal is withdrawn.
+    SourceRecovered { connection: ConnectionId },
+    /// The stream fell behind and some events were dropped: read the
+    /// connections, jobs and challenges again.
+    Lagged,
+}
+
+/// A member's subscription to their sync events.
+#[cfg(feature = "intake")]
+pub trait EventStream: Send {
+    /// The next event, or `None` once the engine stopped.
+    fn next(&mut self) -> Pin<Box<dyn Future<Output = Option<SyncEvent>> + Send + '_>>;
+}
+
+/// Streams sync events to the connection owner (feature `intake`).
+#[cfg(feature = "intake")]
+pub trait SyncEvents: Send + Sync {
+    /// Events about `requester`'s own connections only, from now on.
+    fn subscribe(&self, requester: Requester) -> Box<dyn EventStream>;
 }
 
 /// Delivers a bank's consent callback (feature `intake`).
@@ -556,6 +823,32 @@ mod tests {
             serde_json::from_value::<ChallengeView>(json).expect("round-trips"),
             consent
         );
+    }
+
+    #[test]
+    #[cfg(feature = "intake")]
+    fn new_connection_errors_never_echo_the_canary() {
+        let parsed: NewConnectionInput = serde_json::from_value(json!({
+            "connector_id": "fake-bank",
+            "credential": "fake-password",
+        }))
+        .expect("valid input");
+        assert_eq!(parsed.connector_id, "fake-bank");
+        assert_eq!(parsed.credential.as_str(), "fake-password");
+
+        let secret = format!("password-{CANARY}");
+        for input in [
+            json!({"credential": secret}),
+            json!({"connector_id": 7, "credential": secret}),
+            json!({"connector_id": "fake-bank", "credential": [secret]}),
+            json!({"connector_id": "fake-bank", "credential": secret, "other": secret}),
+            json!(secret),
+        ] {
+            let err = serde_json::from_value::<NewConnectionInput>(input)
+                .err()
+                .expect("malformed input is refused");
+            assert!(!err.to_string().contains(CANARY), "{err}");
+        }
     }
 
     #[test]

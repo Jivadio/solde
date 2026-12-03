@@ -138,8 +138,10 @@ async fn run(
     // The consent callback route answers a challenge the engine holds.
     let consent: std::sync::Arc<dyn solde_sync::ConsentCallback> = engine.clone();
     config.api.consent = Some(consent);
-    let app = solde_server::app(store, config.api, web)?;
-
+    // The API reaches the engine through the facade only.
+    let sync: std::sync::Arc<dyn solde_api::SyncBackend> = engine.clone();
+    let app = solde_server::app(store, config.api, web, Some(sync))?;
+    let events = engine.events();
     let (stop_scheduler, stop_receiver) = tokio::sync::watch::channel(false);
     let scheduler =
         solde_sync::spawn_scheduler(engine, solde_sync::SCHEDULER_INTERVAL, stop_receiver);
@@ -153,7 +155,12 @@ async fn run(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Open event streams would hold the graceful shutdown forever: end
+        // them, so their connections close like any finished request.
+        events.close();
+    })
     .await;
 
     // Stop claiming new jobs; a running one finishes its atomic phase, and

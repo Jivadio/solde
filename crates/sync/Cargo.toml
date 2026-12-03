@@ -7,6 +7,12 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = []
+# The demo Fake Bank in the registry, for the server's end-to-end tests. Off
+# in every shipped build.
+bank-fake = ["solde-connector-registry/bank-fake"]
+
 [dependencies]
 solde-sync-facade = { path = "../sync-facade", features = ["trigger", "intake"] }
 solde-services = { path = "../services" }

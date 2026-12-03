@@ -16,6 +16,12 @@
 //!   ([`SyncJobStatus::NeedsUserAction`]).
 //! - `Network` and `RateLimited` failures are retried with a bounded
 //!   backoff; permanent failures end the job.
+//! - Only the source the owner chose imports anything: a direct connection
+//!   whose bank was switched to Enable Banking is never synced. A sync only
+//!   records the direct connector's health; the source changes on a user
+//!   request alone (ADR-0001).
+//! - Every job state change, challenge and source notice is published on the
+//!   [`EventBus`] for the connection owner only.
 
 use std::fmt;
 use std::sync::Arc;
@@ -27,27 +33,35 @@ use solde_connector_sdk::http::{HttpClient, HttpConfig, Url};
 use solde_connector_sdk::{
     BankConnector, ChallengeResponse, Clock, ConnectorEnv, ConnectorError, ConnectorManifest,
     CredentialKind, CredentialSet, LoginContext, LoginOutcome, RedirectTarget, RequestSigner,
-    RsaSigner, SecretString, SessionBlob, Tz,
+    RsaSigner, SecretString, SessionBlob, Stability, Tz,
 };
 use solde_core_domain::{
     AccountId, Action, Connection, ConnectionId, Permission, SourceState, SyncJobStatus,
-    SyncTriggerKind, normalize_iban, permission_on,
+    SyncSourceKind, SyncTriggerKind, normalize_iban, permission_on,
 };
 use solde_secrets::{MasterKey, Sealed, Vault};
 use solde_services::{
-    AccountChanges, ClaimDisposition, ConnectionSecrets, NewAccount, NewAccountClaim,
-    NewAccountSource, NewSyncJob, Store, StoreError, SyncJob, SyncJobLease, SyncJobOutcome,
-    Timestamp,
+    AccountChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState, NewAccount,
+    NewAccountClaim, NewAccountSource, NewConnection, NewSyncJob, Store, StoreError, SyncJob,
+    SyncJobLease, SyncJobOutcome, Timestamp,
 };
 use solde_sync_facade::{
-    ChallengeIntake, ChallengeView, CredentialInput, CredentialIntake, FacadeError,
-    InteractiveSync, Requester, SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
+    ActionReason, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo,
+    ConnectorStability, CredentialFieldInfo, CredentialFieldKind, CredentialInput,
+    CredentialIntake, EnableBankingOffer as FacadeOffer, EventStream, FacadeError, InteractiveSync,
+    NewConnectionInput, Requester, SourceChoiceError, SourceKind, SourceStatus, SyncEvent,
+    SyncEvents, SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
 };
 use zeroize::Zeroizing;
 
 use crate::broker::{self, ChallengeRegistry};
 use crate::credentials;
+use crate::events::EventBus;
 use crate::mapping;
+use crate::source::{
+    BankSource, DirectHealth, ENABLE_BANKING_CONNECTOR_ID, EnableBankingOffer, SourceNotice,
+    SwitchError, SyncSource,
+};
 
 /// The vault row schema version, part of every seal's AAD.
 const VAULT_SCHEMA: u32 = 1;
@@ -74,6 +88,9 @@ pub struct SyncConfig {
     /// ask for the same window, which is safe: ingestion only removes rows
     /// inside the window it actually fetched.
     pub backfill_days: i64,
+    /// How long a 2FA challenge waits for the owner's answer before the job
+    /// goes to `needs_user_action` (the SDK's five minutes by default).
+    pub challenge_timeout: Duration,
     /// The instance's public URL (`SOLDE_PUBLIC_URL`), used to build the
     /// consent callback. `None`: redirect-based consent is unavailable.
     pub public_url: Option<String>,
@@ -94,6 +111,7 @@ impl Default for SyncConfig {
                 Duration::from_secs(16),
             ],
             backfill_days: 14,
+            challenge_timeout: LoginContext::DEFAULT_TIMEOUT,
             public_url: None,
             redirect_timeout: Duration::from_secs(15 * 60),
         }
@@ -132,6 +150,12 @@ pub trait ConnectorSource: Send + Sync {
     /// holds a signing key, without building a connector or touching the
     /// network.
     fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest>;
+
+    /// Every registered connector's manifest, to offer them to users. None
+    /// by default.
+    fn manifests(&self) -> Vec<ConnectorManifest> {
+        Vec::new()
+    }
 }
 
 /// The live connectors of [`solde_connector_registry`].
@@ -165,7 +189,9 @@ impl ConnectorSource for RegistryConnectors {
     ) -> Result<BuiltConnector, ConnectorError> {
         let entry =
             solde_connector_registry::by_id(connector_id).ok_or(ConnectorError::Unsupported)?;
-        let clock = Clock::system(self.zone);
+        // The demo bank's dates are its fixtures' day, not today.
+        let clock = solde_connector_registry::fixed_clock(connector_id)
+            .unwrap_or_else(|| Clock::system(self.zone));
         let http = HttpClient::new(HttpConfig::live())?;
         let mut env = ConnectorEnv::new(http, clock);
         if let Some(signer) = signer {
@@ -177,6 +203,13 @@ impl ConnectorSource for RegistryConnectors {
 
     fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest> {
         solde_connector_registry::by_id(connector_id).map(|entry| entry.manifest)
+    }
+
+    fn manifests(&self) -> Vec<ConnectorManifest> {
+        solde_connector_registry::entries()
+            .into_iter()
+            .map(|entry| entry.manifest)
+            .collect()
     }
 }
 
@@ -263,6 +296,7 @@ pub struct SyncEngine {
     vault: Vault,
     connectors: Arc<dyn ConnectorSource>,
     challenges: Arc<ChallengeRegistry>,
+    events: Arc<EventBus>,
     config: SyncConfig,
 }
 
@@ -275,11 +309,16 @@ impl SyncEngine {
         connectors: Arc<dyn ConnectorSource>,
         config: SyncConfig,
     ) -> Self {
+        let events = Arc::new(EventBus::new());
         Self {
             store,
             vault: Vault::new(master_key, key_id),
             connectors,
-            challenges: Arc::new(ChallengeRegistry::new()),
+            challenges: Arc::new(ChallengeRegistry::with_events(
+                Arc::clone(&events),
+                config.challenge_timeout,
+            )),
+            events,
             config,
         }
     }
@@ -287,6 +326,11 @@ impl SyncEngine {
     /// The challenges waiting across connections.
     pub fn challenges(&self) -> Arc<ChallengeRegistry> {
         Arc::clone(&self.challenges)
+    }
+
+    /// The event bus every job, challenge and source notice is published on.
+    pub fn events(&self) -> Arc<EventBus> {
+        Arc::clone(&self.events)
     }
 
     pub fn config(&self) -> &SyncConfig {
@@ -313,8 +357,11 @@ impl SyncEngine {
     /// Records a job for every due schedule, then moves it to its next run.
     async fn materialize_schedules(&self, now: Timestamp) -> Result<(), SyncError> {
         while let Some(schedule) = self.store.due_sync_schedule(now).await? {
-            if let Some(connection) = self.store.get_connection(schedule.connection_id).await? {
-                self.store
+            if let Some(connection) = self.store.get_connection(schedule.connection_id).await?
+                && !self.source_inactive(&connection).await?
+            {
+                let job = self
+                    .store
                     .ensure_sync_job(NewSyncJob {
                         connection_id: connection.id,
                         household_id: connection.household_id,
@@ -322,6 +369,7 @@ impl SyncEngine {
                         trigger: SyncTriggerKind::Scheduled,
                     })
                     .await?;
+                self.publish_job(&connection, &job);
             }
             let next = now + chrono::Duration::seconds(i64::from(schedule.interval_seconds));
             if !self
@@ -337,6 +385,12 @@ impl SyncEngine {
 
     /// Runs one claimed job, renewing its lease meanwhile.
     async fn run_lease(&self, lease: SyncJobLease) -> Result<SyncJobStatus, SyncError> {
+        // Read once for the events and the source bookkeeping; a connection
+        // deleted meanwhile has nobody left to tell.
+        let connection = self.store.get_connection(lease.job.connection_id).await?;
+        if let Some(connection) = &connection {
+            self.publish_job(connection, &lease.job);
+        }
         let lost = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(tokio::sync::Notify::new());
         let heartbeat = self.spawn_heartbeat(lease.clone(), Arc::clone(&lost), Arc::clone(&stop));
@@ -359,12 +413,147 @@ impl SyncEngine {
             // The fencing token moved: another worker took over.
             return Ok(lease.job.status);
         }
-        Ok(match outcome {
+        let status = match outcome {
             SyncJobOutcome::Succeeded => SyncJobStatus::Succeeded,
             SyncJobOutcome::Failed => SyncJobStatus::Failed,
             SyncJobOutcome::NeedsUserAction => SyncJobStatus::NeedsUserAction,
             SyncJobOutcome::Retry { .. } => SyncJobStatus::Queued,
-        })
+        };
+        if let Some(connection) = &connection {
+            let finished = SyncJob {
+                status,
+                ..lease.job.clone()
+            };
+            self.publish_job(connection, &finished);
+            if status == SyncJobStatus::NeedsUserAction {
+                self.events.publish(
+                    owner_of(connection),
+                    SyncEvent::NeedsUserAction {
+                        connection: connection.id,
+                        job_id: finished.id.to_string(),
+                        reason: action_reason(&result),
+                    },
+                );
+            }
+            // Health bookkeeping must never turn a finished job into an
+            // error: log a failure and move on.
+            if let Err(err) = self.record_source_outcome(connection, &result).await {
+                tracing::warn!(error = %err, "cannot record the direct connector's health");
+            }
+        }
+        Ok(status)
+    }
+
+    /// Publishes a job's current state for its connection owner.
+    fn publish_job(&self, connection: &Connection, job: &SyncJob) {
+        self.events
+            .publish(owner_of(connection), SyncEvent::Job(view(job)));
+    }
+
+    /// Whether `connection` is a direct connection whose bank the owner
+    /// switched to Enable Banking: then it imports nothing (ADR-0001).
+    async fn source_inactive(&self, connection: &Connection) -> Result<bool, StoreError> {
+        if connection.connector_id == ENABLE_BANKING_CONNECTOR_ID {
+            return Ok(false);
+        }
+        Ok(self
+            .store
+            .connection_source_state(connection.id)
+            .await?
+            .is_some_and(|state| state.source == SyncSourceKind::EnableBanking))
+    }
+
+    /// Whether the connection's owner has an Enable Banking connection.
+    async fn has_enable_banking(&self, connection: &Connection) -> Result<bool, StoreError> {
+        Ok(self
+            .store
+            .list_connections(connection.household_id)
+            .await?
+            .iter()
+            .any(|other| {
+                other.owner_user_id == connection.owner_user_id
+                    && other.connector_id == ENABLE_BANKING_CONNECTOR_ID
+            }))
+    }
+
+    /// The source state machine of a direct connection, as stored.
+    async fn bank_source(
+        &self,
+        connection: &Connection,
+        state: &ConnectionSourceState,
+    ) -> Result<BankSource, StoreError> {
+        let active = match state.source {
+            SyncSourceKind::Direct => SyncSource::Direct,
+            SyncSourceKind::EnableBanking => SyncSource::EnableBanking,
+        };
+        let direct = match state.direct_broken_since {
+            Some(since) => DirectHealth::Broken {
+                since: since.date_naive(),
+            },
+            None => DirectHealth::Healthy,
+        };
+        Ok(BankSource::restore(
+            active,
+            direct,
+            self.has_enable_banking(connection).await?,
+        ))
+    }
+
+    /// Feeds a direct connection's sync outcome to the source rules: a
+    /// `Broken` connector is marked broken (one proposal per breakage), a
+    /// success marks it healthy again. Never changes the active source.
+    async fn record_source_outcome(
+        &self,
+        connection: &Connection,
+        result: &Result<(), SyncError>,
+    ) -> Result<(), StoreError> {
+        if connection.connector_id == ENABLE_BANKING_CONNECTOR_ID {
+            return Ok(());
+        }
+        let outcome = match result {
+            Ok(()) => Ok(()),
+            Err(SyncError::Connector(err)) => Err(err),
+            // Not the connector's doing: says nothing about its health.
+            Err(_) => return Ok(()),
+        };
+        let Some(state) = self.store.connection_source_state(connection.id).await? else {
+            return Ok(());
+        };
+        let mut bank = self.bank_source(connection, &state).await?;
+        let before = bank.direct_health();
+        let now = Utc::now();
+        let notice = bank.record_outcome(SyncSource::Direct, now.date_naive(), outcome);
+        if bank.direct_health() != before {
+            let since = match bank.direct_health() {
+                DirectHealth::Broken { .. } => Some(now),
+                DirectHealth::Healthy => None,
+            };
+            self.store
+                .set_direct_broken_since(connection.id, since)
+                .await?;
+        }
+        let owner = owner_of(connection);
+        match notice {
+            Some(SourceNotice::DirectConnectorBroken { .. }) => {
+                if let Some(proposal) = bank.proposal() {
+                    self.events.publish(
+                        owner,
+                        SyncEvent::SourceProposal {
+                            connection: connection.id,
+                            offer: facade_offer(proposal.offer),
+                        },
+                    );
+                }
+            }
+            Some(SourceNotice::DirectConnectorRecovered) => self.events.publish(
+                owner,
+                SyncEvent::SourceRecovered {
+                    connection: connection.id,
+                },
+            ),
+            None => {}
+        }
+        Ok(())
     }
 
     /// Renews the lease until it is lost or the job is over.
@@ -404,6 +593,12 @@ impl SyncEngine {
     /// The whole run of one job.
     async fn sync(&self, lease: &SyncJobLease) -> Result<(), SyncError> {
         let connection = self.connection(lease.job.connection_id).await?;
+        if self.source_inactive(&connection).await? {
+            // Queued before the owner switched the bank to Enable Banking:
+            // only the active source imports, so this one does nothing.
+            tracing::debug!(connection = %connection.id, "inactive source, nothing synced");
+            return Ok(());
+        }
         let secrets = self.secrets(connection.id).await?;
         let declared = self.connectors.manifest(&connection.connector_id);
         // A signing key (not a credential) is opened for every sync,
@@ -420,9 +615,11 @@ impl SyncEngine {
         let previous = self.open_session(connection.id, &secrets)?;
 
         let interactive = self.may_interact(lease, &connection);
-        let interaction = self
-            .challenges
-            .for_connection(connection.id, self.config.redirect_timeout);
+        let interaction = self.challenges.for_connection(
+            connection.id,
+            owner_of(&connection),
+            self.config.redirect_timeout,
+        );
         let context = if interactive {
             // Filter with the manifest the signer was opened from, so the two
             // checks can never disagree.
@@ -431,8 +628,13 @@ impl SyncEngine {
                 &secrets.sealed_credentials,
                 declared.as_ref().unwrap_or(&manifest),
             )?;
-            let mut context = LoginContext::interactive(&interaction, credentials)
-                .with_timeout(self.config.redirect_timeout);
+            // The context bounds the longest wait (a consent page); each
+            // challenge then waits its own kind's timeout in the registry.
+            let mut context = LoginContext::interactive(&interaction, credentials).with_timeout(
+                self.config
+                    .challenge_timeout
+                    .max(self.config.redirect_timeout),
+            );
             // A consent page needs a callback the bank can reach. Without a
             // public URL, the connector sees no target and must use another
             // way (or answer `ScaRequired`).
@@ -898,6 +1100,15 @@ impl SyncEngine {
         Ok(connection)
     }
 
+    /// [`FacadeError::Conflict`] for a connection that is not its bank's
+    /// active source: syncing it would import from the wrong source.
+    async fn refuse_inactive(&self, connection: &Connection) -> Result<(), FacadeError> {
+        match self.source_inactive(connection).await {
+            Ok(false) => Ok(()),
+            Ok(true) | Err(_) => Err(FacadeError::Conflict),
+        }
+    }
+
     async fn connection(&self, id: ConnectionId) -> Result<Connection, SyncError> {
         self.store.get_connection(id).await?.ok_or(SyncError::Gone)
     }
@@ -928,6 +1139,7 @@ impl SyncTrigger for SyncEngine {
         connection: ConnectionId,
     ) -> Result<SyncJobView, FacadeError> {
         let connection = self.owned(requester, connection).await?;
+        self.refuse_inactive(&connection).await?;
         let job = self
             .store
             .ensure_sync_job(NewSyncJob {
@@ -938,6 +1150,7 @@ impl SyncTrigger for SyncEngine {
             })
             .await
             .map_err(|_| FacadeError::Conflict)?;
+        self.publish_job(&connection, &job);
         Ok(view(&job))
     }
 
@@ -959,6 +1172,7 @@ impl InteractiveSync for SyncEngine {
         connection: ConnectionId,
     ) -> Result<SyncJobView, FacadeError> {
         let connection = self.owned(requester, connection).await?;
+        self.refuse_inactive(&connection).await?;
         // An active job is taken over in place, never duplicated. A queued
         // job also becomes interactive, so the owner's request is not served
         // unattended; a running one cannot change context mid-flight.
@@ -975,6 +1189,7 @@ impl InteractiveSync for SyncEngine {
                         .resume_sync_job(requester.user, connection.id, Utc::now())
                         .await
                         .map_err(|_| FacadeError::Conflict)?;
+                    self.publish_job(&connection, &taken);
                     Ok(view(&taken))
                 }
                 _ => Err(FacadeError::Conflict),
@@ -990,6 +1205,7 @@ impl InteractiveSync for SyncEngine {
             })
             .await
             .map_err(|_| FacadeError::Conflict)?;
+        self.publish_job(&connection, &job);
         Ok(view(&job))
     }
 }
@@ -1007,16 +1223,7 @@ impl CredentialIntake for SyncEngine {
             .connectors
             .manifest(&connection.connector_id)
             .ok_or(FacadeError::NotFound)?;
-        let fields = credentials::parse(input.credential.as_str())
-            .and_then(|fields| {
-                credentials::check(&fields, &manifest)?;
-                credentials::check_signing_keys(&fields, &manifest)?;
-                Ok(fields)
-            })
-            .map_err(|_| FacadeError::Conflict)?;
-        // Owned values: wipe them as soon as the blob is checked, before the
-        // original string is sealed.
-        drop(fields);
+        check_credential(input.credential.as_str(), &manifest)?;
         let sealed = self
             .seal(
                 connection.id,
@@ -1073,6 +1280,237 @@ impl ChallengeIntake for SyncEngine {
             return Err(FacadeError::NotFound);
         }
         Ok(())
+    }
+}
+
+impl ConnectionDirectory for SyncEngine {
+    fn connectors(&self) -> Vec<ConnectorInfo> {
+        self.connectors
+            .manifests()
+            .iter()
+            .filter_map(connector_info)
+            .collect()
+    }
+
+    async fn create_connection(
+        &self,
+        requester: Requester,
+        input: NewConnectionInput,
+    ) -> Result<ConnectionId, FacadeError> {
+        // The requester must still be a member of their household.
+        let owner = self
+            .store
+            .get_user(requester.user)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+            .filter(|user| user.household_id == requester.household)
+            .ok_or(FacadeError::NotFound)?;
+        let manifest = self
+            .connectors
+            .manifest(&input.connector_id)
+            .filter(|manifest| manifest.stability != Stability::Planned)
+            .ok_or(FacadeError::Invalid)?;
+        check_credential(input.credential.as_str(), &manifest)?;
+        // The seal binds the connection id, which the store assigns: create
+        // the row first with no credential, then seal and store it. No job
+        // can run in between (none exists yet).
+        let connection = self
+            .store
+            .create_connection(NewConnection {
+                household_id: requester.household,
+                owner_user_id: owner.id,
+                connector_id: manifest.id.to_owned(),
+                sealed_credentials: String::new(),
+                sealed_session: None,
+            })
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        let stored = async {
+            let sealed = self
+                .seal(
+                    connection.id,
+                    CREDENTIALS_DOMAIN,
+                    input.credential.as_str().as_bytes(),
+                )
+                .map_err(|_| FacadeError::Conflict)?;
+            self.store
+                .set_connection_credentials(connection.id, sealed)
+                .await
+                .map_err(|_| FacadeError::Conflict)?;
+            self.store
+                .set_sync_schedule(solde_services::default_schedule(connection.id, Utc::now()))
+                .await
+                .map_err(|_| FacadeError::Conflict)
+        }
+        .await;
+        if let Err(err) = stored {
+            // Never leave a connection without its credential behind.
+            let _ = self.store.delete_connection(owner.id, connection.id).await;
+            return Err(err);
+        }
+        Ok(connection.id)
+    }
+
+    async fn source_status(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+    ) -> Result<SourceStatus, FacadeError> {
+        let connection = self.owned(requester, connection).await?;
+        if connection.connector_id == ENABLE_BANKING_CONNECTOR_ID {
+            return Ok(SourceStatus {
+                active: SourceKind::EnableBanking,
+                proposal: None,
+            });
+        }
+        let state = self
+            .store
+            .connection_source_state(connection.id)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+            .ok_or(FacadeError::NotFound)?;
+        let bank = self
+            .bank_source(&connection, &state)
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        Ok(SourceStatus {
+            active: source_kind(bank.active()),
+            proposal: bank
+                .proposal()
+                .filter(|_| !state.proposal_dismissed)
+                .map(|proposal| facade_offer(proposal.offer)),
+        })
+    }
+
+    async fn choose_source(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+        source: SourceKind,
+    ) -> Result<(), SourceChoiceError> {
+        let connection = self.owned(requester, connection).await?;
+        if connection.connector_id == ENABLE_BANKING_CONNECTOR_ID {
+            return Err(SourceChoiceError::NotADirectConnection);
+        }
+        let state = self
+            .store
+            .connection_source_state(connection.id)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+            .ok_or(FacadeError::NotFound)?;
+        let mut bank = self
+            .bank_source(&connection, &state)
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        let to = match source {
+            SourceKind::Direct => SyncSource::Direct,
+            SourceKind::EnableBanking => SyncSource::EnableBanking,
+        };
+        // The rules of ADR-0001, exactly as the state machine applies them.
+        bank.switch_on_user_request(to).map_err(|err| match err {
+            SwitchError::AlreadyActive => SourceChoiceError::AlreadyActive,
+            SwitchError::NoEnableBankingConnection => SourceChoiceError::EnableBankingRequired,
+        })?;
+        let stored = match bank.active() {
+            SyncSource::Direct => SyncSourceKind::Direct,
+            SyncSource::EnableBanking => SyncSourceKind::EnableBanking,
+        };
+        let updated = self
+            .store
+            .set_connection_source(connection.id, stored)
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        if !updated {
+            return Err(FacadeError::NotFound.into());
+        }
+        tracing::info!(connection = %connection.id, ?stored, "source changed on the owner's request");
+        Ok(())
+    }
+}
+
+impl SyncEvents for SyncEngine {
+    fn subscribe(&self, requester: Requester) -> Box<dyn EventStream> {
+        Box::new(self.events.subscribe(requester))
+    }
+}
+
+/// The member a connection's events are for: its owner.
+fn owner_of(connection: &Connection) -> Requester {
+    Requester {
+        user: connection.owner_user_id,
+        household: connection.household_id,
+    }
+}
+
+/// Checks a credential blob against the connector's manifest without keeping
+/// any value: [`FacadeError::Invalid`], never saying which field failed.
+fn check_credential(blob: &str, manifest: &ConnectorManifest) -> Result<(), FacadeError> {
+    let fields = credentials::parse(blob)
+        .and_then(|fields| {
+            credentials::check(&fields, manifest)?;
+            credentials::check_signing_keys(&fields, manifest)?;
+            Ok(fields)
+        })
+        .map_err(|_| FacadeError::Invalid)?;
+    // Owned values: wipe them as soon as the blob is checked.
+    drop(fields);
+    Ok(())
+}
+
+/// A manifest as the API offers it; planned connectors are not offered.
+fn connector_info(manifest: &ConnectorManifest) -> Option<ConnectorInfo> {
+    let stability = match manifest.stability {
+        Stability::Experimental => ConnectorStability::Experimental,
+        Stability::Stable => ConnectorStability::Stable,
+        Stability::Planned => return None,
+    };
+    Some(ConnectorInfo {
+        id: manifest.id.to_owned(),
+        display_name: manifest.display_name.to_owned(),
+        stability,
+        credential_fields: manifest
+            .credential_fields
+            .iter()
+            .map(|field| CredentialFieldInfo {
+                name: field.name.to_owned(),
+                label: field.label.to_owned(),
+                kind: match field.kind {
+                    CredentialKind::Text => CredentialFieldKind::Text,
+                    CredentialKind::SigningKey => CredentialFieldKind::SigningKey,
+                    // A secret, or a kind this build does not know: masked.
+                    _ => CredentialFieldKind::Secret,
+                },
+            })
+            .collect(),
+    })
+}
+
+fn source_kind(source: SyncSource) -> SourceKind {
+    match source {
+        SyncSource::Direct => SourceKind::Direct,
+        SyncSource::EnableBanking => SourceKind::EnableBanking,
+    }
+}
+
+fn facade_offer(offer: EnableBankingOffer) -> FacadeOffer {
+    match offer {
+        EnableBankingOffer::Switch => FacadeOffer::Switch,
+        EnableBankingOffer::SetUp => FacadeOffer::SetUp,
+    }
+}
+
+/// Why a job waits for its owner, from how its run ended.
+fn action_reason(result: &Result<(), SyncError>) -> ActionReason {
+    match result {
+        Err(SyncError::Connector(err)) => match err {
+            ConnectorError::SessionExpired => ActionReason::SessionExpired,
+            ConnectorError::OtpRejected => ActionReason::ChallengeRejected,
+            ConnectorError::ChallengeCancelled => ActionReason::ChallengeCancelled,
+            ConnectorError::ChallengeTimeout => ActionReason::ChallengeExpired,
+            ConnectorError::CallbackRejected { .. } => ActionReason::CallbackRejected,
+            _ => ActionReason::StrongAuthRequired,
+        },
+        _ => ActionReason::StrongAuthRequired,
     }
 }
 

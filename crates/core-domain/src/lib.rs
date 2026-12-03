@@ -39,4 +39,4 @@ pub use ids::{
     SyncJobId, TransactionId, UserId,
 };
 pub use money::{Currency, InvalidCurrency, Money, MoneyError};
-pub use sync::{SyncJobStatus, SyncTriggerKind};
+pub use sync::{SyncJobStatus, SyncSourceKind, SyncTriggerKind};

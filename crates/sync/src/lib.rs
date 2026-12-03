@@ -35,6 +35,7 @@
 mod broker;
 mod credentials;
 mod engine;
+mod events;
 mod mapping;
 mod scheduler;
 
@@ -45,6 +46,7 @@ pub use broker::{ChallengeRegistry, ConnectionChallenges};
 pub use engine::{
     BuiltConnector, ConnectorSource, RegistryConnectors, SyncConfig, SyncEngine, SyncError,
 };
+pub use events::{EVENT_BUFFER, EventBus, Subscription};
 pub use scheduler::{SCHEDULER_INTERVAL, spawn_scheduler};
 
 pub use solde_secrets::{KeyError, MASTER_KEY_LEN, MasterKey};

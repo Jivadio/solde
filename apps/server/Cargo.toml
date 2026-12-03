@@ -27,9 +27,17 @@ solde-services = { path = "../../crates/services" }
 solde-sync = { path = "../../crates/sync" }
 
 [dev-dependencies]
+# The connection API tests run real syncs against the demo Fake Bank.
+solde-sync = { path = "../../crates/sync", features = ["bank-fake"] }
+# A fake master key, built at run time.
+base64.workspace = true
+chrono.workspace = true
 http-body-util.workspace = true
 serde_json.workspace = true
+# The connection API tests also run on PostgreSQL (one schema per test).
+sqlx.workspace = true
 tower.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

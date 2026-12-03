@@ -5,10 +5,11 @@ We are at the very start. Pages marked "planned" describe where we are heading, 
 - [self-hosting.md](self-hosting.md) - run your own instance with Docker Compose: quickstart, health check, choosing a version, remote PostgreSQL over TLS, backing up the key and the data, home network, reverse proxy, upgrades
 - [reverse-proxy.md](reverse-proxy.md) - put Solde behind nginx, Caddy or Traefik: HTTPS, trusted proxies, what the proxy must not do
 - [architecture.md](architecture.md) - architecture overview (coming soon)
-- [sync/engine.md](sync/engine.md) - the sync engine: jobs, leases and fencing, the scheduler, 2FA rules, retries, and idempotent transaction ingestion
+- [sync/engine.md](sync/engine.md) - the sync engine: jobs, leases and fencing, the scheduler, 2FA rules, events, the source choice, retries, and idempotent transaction ingestion
+- [api/connections.md](api/connections.md) - the bank connection API: connecting a bank, schedules, source choice, syncing, 2FA challenges, and the server-sent event stream
 - [../DESIGN.md](../DESIGN.md) - the Ledger design system: tokens, components, voice and localization
 - [adr/0001-architecture-v1.md](adr/0001-architecture-v1.md) - architecture decision record for V1
-- [security-model.md](security-model.md) - sign-in, sessions, CSRF, rate limit, master key and secrets (partly planned)
+- [security-model.md](security-model.md) - sign-in, sessions, CSRF, rate limit, bank connections, master key and secrets (partly planned)
 - [spikes/M1-synthesis.md](spikes/M1-synthesis.md) - M1 synthesis: the go/no-go matrix of the feasibility studies, per bank, and the decisions still open
 - [release/waivers.md](release/waivers.md) - acceptance criteria a release does not meet, and the route users get instead
 - [spikes/](spikes/) - feasibility studies; start with [spikes/enable-banking.md](spikes/enable-banking.md) (Enable Banking for a self-hoster: terms, coverage, consent, callback), [spikes/S5-sqlx-dual-backend.md](spikes/S5-sqlx-dual-backend.md) (one SQLx store for PostgreSQL and SQLite), [spikes/S1-trade-republic.md](spikes/S1-trade-republic.md) (Trade Republic: login, 2FA, positions, quotes; probe in `spikes/trade-republic/`), [spikes/S2-banque-populaire.md](spikes/S2-banque-populaire.md) (Banque Populaire: IAG login, Sécur'Pass, accounts, transactions, unattended limits; probe in `spikes/banque-populaire/`), [spikes/S6-rmcp.md](spikes/S6-rmcp.md) (MCP over Streamable HTTP and stdio; probe in `spikes/mcp-axum/`) and [spikes/S7-tauri.md](spikes/S7-tauri.md) (Tauri 2 desktop transport: URI scheme into the router, keyring, deep links; probe in `spikes/tauri/`)

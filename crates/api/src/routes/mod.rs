@@ -2,6 +2,7 @@
 //! Handlers, one module per area.
 
 pub(crate) mod accounts;
+pub(crate) mod connections;
 pub(crate) mod connectors;
 pub(crate) mod household;
 pub(crate) mod session;
