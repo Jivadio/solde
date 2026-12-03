@@ -1,5 +1,10 @@
 # Behind a reverse proxy
 
+If you run Solde with Docker Compose, the bundled `compose.https.yaml` overlay
+already does this with Caddy; see
+[HTTPS with Docker Compose](self-hosting.md#https-with-docker-compose). This page
+is for an existing proxy or another deployment.
+
 Put Solde behind a reverse proxy (nginx, Caddy, Traefik...) to get HTTPS, so
 the session cookie is sent over a trusted connection. This page gives a working
 configuration for each of the three, then explains the settings that matter.

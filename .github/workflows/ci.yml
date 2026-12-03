@@ -265,6 +265,34 @@ jobs:
           persist-credentials: false
       - run: scripts/e2e-compose.sh "${{ matrix.compose }}"
 
+  # The HTTPS overlay is optional, so the end-to-end check above never builds
+  # it. Merge it with each variant and validate the Caddyfile.
+  compose-https:
+    name: compose-https (${{ matrix.compose }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compose: [compose.yaml, compose.sqlite.yaml]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose overlay merges
+        run: docker compose -f "${{ matrix.compose }}" -f compose.https.yaml config --quiet
+      - name: Caddyfile is valid
+        env:
+          SOLDE_PUBLIC_URL: https://localhost
+          SOLDE_TLS: internal
+        run: |
+          docker run --rm \
+            -e SOLDE_PUBLIC_URL \
+            -e SOLDE_TLS \
+            -v "$PWD/deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d \
+            caddy validate --config /etc/caddy/Caddyfile
+
   gitleaks:
     name: gitleaks
     runs-on: ubuntu-latest

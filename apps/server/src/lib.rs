@@ -142,6 +142,11 @@ impl Config {
                 !url.contains(['?', '#']),
                 "SOLDE_PUBLIC_URL must not contain a query string or a fragment"
             );
+            let origin = url.split_once("://").map_or("", |(_, rest)| rest);
+            anyhow::ensure!(
+                !origin.is_empty() && !origin.contains(['/', '@']),
+                "SOLDE_PUBLIC_URL must be an origin only: no path, trailing slash or user info"
+            );
         } else {
             tracing::warn!("SOLDE_PUBLIC_URL is not set: bank consent redirects are unavailable");
         }
@@ -482,6 +487,18 @@ mod tests {
         assert!(
             config(&[("SOLDE_PUBLIC_URL", "https://solde.example.test/#frag")]).is_err(),
             "no fragment"
+        );
+        assert!(
+            config(&[("SOLDE_PUBLIC_URL", "https://solde.example.test/")]).is_err(),
+            "no trailing slash: Caddy would read it as a path matcher"
+        );
+        assert!(
+            config(&[("SOLDE_PUBLIC_URL", "https://solde.example.test/path")]).is_err(),
+            "no path: callbacks are appended to the origin"
+        );
+        assert!(
+            config(&[("SOLDE_PUBLIC_URL", "https://user@solde.example.test")]).is_err(),
+            "no user info"
         );
     }
 }
