@@ -593,6 +593,13 @@ impl SyncEngine {
     /// The whole run of one job.
     async fn sync(&self, lease: &SyncJobLease) -> Result<(), SyncError> {
         let connection = self.connection(lease.job.connection_id).await?;
+        // A run killed outright (aborted, process stopped) never reaches the
+        // cleanup after `login`: this guard still forgets its consent
+        // registrations when the future is dropped.
+        let _redirects = ClearRedirectsOnDrop {
+            challenges: &self.challenges,
+            connection: connection.id,
+        };
         if self.source_inactive(&connection).await? {
             // Queued before the owner switched the bank to Enable Banking:
             // only the active source imports, so this one does nothing.
@@ -1597,6 +1604,19 @@ impl solde_sync_facade::ConsentCallback for SyncEngine {
             }
             Ok(())
         })
+    }
+}
+
+/// Forgets a connection's consent registrations when a run ends, however it
+/// ends: an aborted job never reaches the explicit cleanup after `login`.
+struct ClearRedirectsOnDrop<'a> {
+    challenges: &'a ChallengeRegistry,
+    connection: ConnectionId,
+}
+
+impl Drop for ClearRedirectsOnDrop<'_> {
+    fn drop(&mut self) {
+        self.challenges.clear_redirects(self.connection);
     }
 }
 

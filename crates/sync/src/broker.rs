@@ -296,6 +296,7 @@ impl ChallengeRegistry {
         Registered {
             registry: self,
             id,
+            connection,
             receiver,
             timeout,
         }
@@ -306,6 +307,9 @@ impl ChallengeRegistry {
 struct Registered<'a> {
     registry: &'a ChallengeRegistry,
     id: String,
+    /// Known here, not read back from `pending`: answering removes the
+    /// pending entry before this guard drops.
+    connection: ConnectionId,
     receiver: oneshot::Receiver<ChallengeResponse>,
     timeout: Duration,
 }
@@ -317,6 +321,11 @@ impl Registered<'_> {
     }
 
     /// Waits for the answer, up to this challenge's timeout.
+    ///
+    /// The registry sets it per kind (five minutes for a code, the engine's
+    /// `redirect_timeout` for a consent page). `LoginContext::challenge`
+    /// already wraps this call in the context's own timeout, so the shorter of
+    /// the two wins: keep both in step when changing one.
     async fn wait(mut self) -> Result<ChallengeResponse, InteractionError> {
         let outcome = tokio::time::timeout(self.timeout, &mut self.receiver).await;
         match outcome {
@@ -331,19 +340,23 @@ impl Registered<'_> {
 impl Drop for Registered<'_> {
     fn drop(&mut self) {
         // Answered, timed out or abandoned (its job was aborted): the entry
-        // never outlives the wait. Still there means nobody answered it. A
-        // consent redirect registered for the same job goes with it, so a late
-        // callback finds nothing.
+        // never outlives the wait. Still there means nobody answered it. Only
+        // the consent redirect *linked to this challenge* goes with it: an
+        // earlier challenge (an OTP, say) must not cancel the redirect the
+        // connector raises next; an unlinked one belongs to the job.
         let expired = self
             .registry
             .pending
             .lock()
             .ok()
             .and_then(|mut pending| pending.remove(&self.id));
+        if let Ok(mut redirects) = self.registry.redirects.lock() {
+            redirects.retain(|_, redirect| {
+                !(redirect.connection == self.connection
+                    && redirect.challenge_id.as_deref() == Some(self.id.as_str()))
+            });
+        }
         if let Some(entry) = expired {
-            if let Ok(mut redirects) = self.registry.redirects.lock() {
-                redirects.retain(|_, redirect| redirect.connection != entry.connection);
-            }
             self.registry.events.publish(
                 entry.owner,
                 SyncEvent::ChallengeExpired {
@@ -653,5 +666,73 @@ mod tests {
         registry.clear_redirects(connection());
         assert!(registry.resolve_redirect("cleared", "demo").is_none());
         waiter.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_challenge_does_not_cancel_the_consent_that_follows() {
+        let registry = Arc::new(ChallengeRegistry::new());
+        let callback =
+            Url::parse("https://solde.invalid/api/v1/connectors/demo/callback").expect("URL");
+        registry.register_redirect(
+            "hash".to_owned(),
+            connection(),
+            "demo",
+            callback,
+            Duration::from_secs(60),
+        );
+
+        // First a code, left unanswered: its future is dropped, which is what
+        // a timeout or an abandoned job does.
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
+        let otp = tokio::spawn(async move {
+            interaction
+                .challenge(Challenge::Otp {
+                    label: "Code".to_owned(),
+                })
+                .await
+        });
+        for _ in 0..100 {
+            if registry.waiting(connection()).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waiting = registry.waiting(connection()).expect("code challenge");
+        otp.abort();
+        assert!(otp.await.is_err(), "the challenge ends unanswered");
+        assert!(
+            registry.waiting(connection()).is_none(),
+            "the abandoned challenge is gone: {}",
+            waiting.id
+        );
+
+        // The consent raised next must still find its registration. Poll: the
+        // pending entry appears a moment before it is linked to the state, and
+        // a callback arriving in that window is refused by design.
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
+        let redirect = tokio::spawn(async move {
+            interaction
+                .challenge(Challenge::Redirect {
+                    label: "Consent".to_owned(),
+                    url: "https://bank.invalid/consent".to_owned(),
+                })
+                .await
+        });
+        let mut resolved = None;
+        for _ in 0..100 {
+            if let Some(consent) = registry.resolve_redirect("hash", "demo") {
+                resolved = Some(consent);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            resolved.is_some(),
+            "an earlier challenge must not cancel the consent that follows"
+        );
+        redirect.abort();
+        // Awaiting the cancelled task proves its guard dropped.
+        assert!(redirect.await.is_err(), "the aborted task ends");
+        assert!(registry.waiting(connection()).is_none());
     }
 }

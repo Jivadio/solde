@@ -258,7 +258,9 @@ page, then works from a saved session. The engine drives that round trip:
    hands the full callback URL back to the connector, which verifies scheme,
    host, path and state in constant time before using the code.
 5. The state is consumed: a second callback answers 404, like an unknown one.
-   An abandoned job drops it with the challenge.
+   An abandoned job drops it with the challenge, and a job killed outright
+   (aborted, process stopped) leaves it to a guard that clears it when the run
+   ends, or to the next registration once it expired.
 
 The callback route is unauthenticated by design (the browser comes from another
 origin): the single-use `state` is the capability. It returns nothing about the

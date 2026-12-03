@@ -6,6 +6,10 @@
 //! route is public: the single-use `state` in the query is the capability.
 //! It answers the same neutral 404 for an unknown, expired or already used
 //! state, and never echoes the bank's code.
+//!
+//! No rate limit is applied, by design: the state carries about 148 random
+//! bits and expires with the job, so guessing is not practical, while
+//! legitimate bank redirects may arrive through shared proxy addresses.
 
 use axum::Json;
 use axum::extract::{Path, RawQuery, State};
