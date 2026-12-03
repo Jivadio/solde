@@ -31,13 +31,34 @@ pub(crate) enum CredentialError {
     InvalidSigningKey,
 }
 
+/// The largest blob [`parse`] accepts, in bytes. A credential is a few short
+/// fields and at most a couple of PEM signing keys (a 4096-bit RSA key is
+/// about 3.3 KiB), far below this.
+pub(crate) const MAX_BLOB_LEN: usize = 64 * 1024;
+
 /// Parses the blob into owned, zeroizing values.
+///
+/// The blob comes from the connection owner, so it is validated before and
+/// while it is read: its size is capped at [`MAX_BLOB_LEN`], the only shape
+/// accepted is one flat JSON object of strings (no nesting, no other types,
+/// nothing after it), and the caller then checks the field names against the
+/// connector's manifest ([`check`]).
 ///
 /// The intermediate `String`s the deserializer allocates are moved straight
 /// into [`Zeroizing`], so no unprotected copy survives the call.
 pub(crate) fn parse(blob: &str) -> Result<Fields, CredentialError> {
-    let raw: BTreeMap<String, String> =
-        serde_json::from_str(blob).map_err(|_| CredentialError::Malformed)?;
+    if blob.len() > MAX_BLOB_LEN {
+        return Err(CredentialError::Malformed);
+    }
+    let mut values =
+        serde_json::Deserializer::from_str(blob).into_iter::<BTreeMap<String, String>>();
+    let Some(Ok(raw)) = values.next() else {
+        return Err(CredentialError::Malformed);
+    };
+    // Trailing data (a second object, stray characters) is refused too.
+    if values.next().is_some() {
+        return Err(CredentialError::Malformed);
+    }
     Ok(raw
         .into_iter()
         .map(|(name, value)| (name, Zeroizing::new(value)))
@@ -159,9 +180,27 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_blob_is_refused_before_it_is_read() {
+        let padding = "a".repeat(MAX_BLOB_LEN);
+        let blob = format!(r#"{{"username":"jane.doe","password":"{padding}"}}"#);
+        assert_eq!(parse(&blob).err(), Some(CredentialError::Malformed));
+        // Surrounding whitespace is fine.
+        let fields = parse(" {\"username\":\"jane.doe\",\"password\":\"x\"}\n").expect("parses");
+        assert_eq!(fields.len(), 2);
+    }
+
+    #[test]
     fn malformed_and_incomplete_blobs_are_refused() {
         // Not a JSON object, a non-string value, an array: all malformed.
-        for blob in ["not json", r#"["a"]"#, r#"{"password":123}"#] {
+        for blob in [
+            "not json",
+            "",
+            r#"["a"]"#,
+            r#"{"password":123}"#,
+            r#"{"password":{"nested":"x"}}"#,
+            r#"{"username":"jane.doe"} {"password":"x"}"#,
+            r#"{"username":"jane.doe"}x"#,
+        ] {
             assert_eq!(
                 parse(blob).err(),
                 Some(CredentialError::Malformed),

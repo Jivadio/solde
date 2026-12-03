@@ -40,7 +40,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
 |---|---|
 | `GET /connectors` | The connectors this server offers, with the fields of their credential (`text`, `secret`, `signing_key`). |
 | `GET /connections` | The caller's connections, oldest first. |
-| `POST /connections` | Connects a bank (session only). Body `{"connector_id", "credential"}`; `credential` is the connector's fields as a JSON object **serialized into one string** (`"{\"username\":\"...\",\"password\":\"...\"}"`): every field filled, nothing else. `422 unknown_connector`, `422 invalid_credential`. The connection starts with an automatic schedule (every six hours). |
+| `POST /connections` | Connects a bank (session only). Body `{"connector_id", "credential"}`; `credential` is the connector's fields as a JSON object **serialized into one string** (`"{\"username\":\"...\",\"password\":\"...\"}"`): one flat object of strings, at most 64 KiB, every field filled, nothing else. `422 unknown_connector`, `422 invalid_credential`. The connection starts with an automatic schedule (every six hours). |
 | `GET /connections/{id}` | One connection (see "Connection view"). |
 | `DELETE /connections/{id}` | Disconnects: the credential, session, jobs and schedule go; the accounts it created and their transactions stay. |
 | `PUT /connections/{id}/credential` | Replaces the credential (session only), checked like at creation. |
