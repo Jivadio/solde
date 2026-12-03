@@ -1303,6 +1303,79 @@
         }
       }
     },
+    "/api/v1/connectors/{connector_id}/callback": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Receives the bank's consent redirect.",
+        "description": "`connector_id` is the connector's manifest id (the one registered with the\nbank in the redirect URL), not a connection id. The query is forwarded as\nthe bank sent it: the connector checks the `state` (constant-time) and\nreads `code` or `error` from it.",
+        "operationId": "connectorConsentCallback",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "description": "Connector manifest id, e.g. `enable-banking`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "description": "The single-use state Solde sent with the consent URL",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "description": "The authorization code, when the owner consented",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "description": "`access_denied` and friends, when the owner refused",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Consent received",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentReceived"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: unknown, expired or already used consent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {}
+        ]
+      }
+    },
     "/api/v1/events": {
       "get": {
         "tags": [
@@ -2216,6 +2289,19 @@
           "experimental",
           "stable"
         ]
+      },
+      "ConsentReceived": {
+        "type": "object",
+        "description": "What the browser gets once the consent came back.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Always `\"received\"`: the bank's answer was handed to the connector."
+          }
+        }
       },
       "CreateAccountRequest": {
         "type": "object",
@@ -3138,6 +3224,10 @@
     {
       "name": "connections",
       "description": "Bank connections, sync jobs, 2FA challenges and sync events"
+    },
+    {
+      "name": "connectors",
+      "description": "Bank consent callbacks"
     }
   ]
 }

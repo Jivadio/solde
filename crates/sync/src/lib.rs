@@ -50,3 +50,4 @@ pub use events::{EVENT_BUFFER, EventBus, Subscription};
 pub use scheduler::{SCHEDULER_INTERVAL, spawn_scheduler};
 
 pub use solde_secrets::{KeyError, MASTER_KEY_LEN, MasterKey};
+pub use solde_sync_facade::ConsentCallback;

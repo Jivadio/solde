@@ -228,6 +228,32 @@ parsed by borrowing from the zeroizing buffer it came in, so no second copy
 of a secret is allocated; only `CredentialSet` keeps the values, and it wipes
 them on drop.
 
+## Consent redirects
+
+An aggregator (Enable Banking) authenticates the owner once, on the bank's own
+page, then works from a saved session. The engine drives that round trip:
+
+1. For an interactive job, the engine builds a `RedirectTarget` from
+   `SOLDE_PUBLIC_URL`: `{public}/api/v1/connectors/{connector}/callback` plus a
+   fresh single-use `state` (two UUIDv7s). Without a public URL it passes no
+   target, and the connector must use another way (or answer `ScaRequired`).
+2. The `state` is remembered in the in-memory challenge broker (its SHA-256
+   only) for `redirect_timeout` (15 minutes by default: a bank page is not an
+   SMS code).
+3. The connector asks for a `Challenge::Redirect`; the broker links it to that
+   state, and the facade exposes the consent URL to the connection owner.
+4. The bank redirects the browser to the callback route, which forwards the raw
+   query to the engine. The engine finds the challenge by the state's hash and
+   hands the full callback URL back to the connector, which verifies scheme,
+   host, path and state in constant time before using the code.
+5. The state is consumed: a second callback answers 404, like an unknown one.
+   An abandoned job drops it with the challenge.
+
+The callback route is unauthenticated by design (the browser comes from another
+origin): the single-use `state` is the capability. It returns nothing about the
+connection, and an unknown, expired or already used state gets the same neutral
+404.
+
 ## Account mapping
 
 Each fetched bank account is looked up by `(connection_id,

@@ -17,8 +17,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use solde_connector_sdk::http::Url;
 use solde_connector_sdk::{
     Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext, SecretString,
 };
@@ -64,6 +65,32 @@ pub struct ChallengeRegistry {
     events: Arc<EventBus>,
     /// How long a challenge waits for its answer.
     timeout: Duration,
+    /// Consent redirects registered before the connector asks for them,
+    /// keyed by the SHA-256 of their single-use `state`. The `state` itself is
+    /// never kept here: it only lives in the connector's redirect target.
+    redirects: Mutex<BTreeMap<String, Redirect>>,
+}
+
+/// One consent redirect waiting for the bank to send the browser back.
+struct Redirect {
+    connection: ConnectionId,
+    /// Connector manifest id, checked against the callback's path segment.
+    connector_id: String,
+    /// The exact URL the bank was given; the callback must come back there.
+    callback_url: Url,
+    expires_at: Instant,
+    /// The challenge the connector raised, once it did.
+    challenge_id: Option<String>,
+}
+
+impl fmt::Debug for Redirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The callback URL carries no secret today, but keep it out of logs.
+        f.debug_struct("Redirect")
+            .field("connection", &self.connection)
+            .field("connector_id", &self.connector_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for ChallengeRegistry {
@@ -78,26 +105,117 @@ impl ChallengeRegistry {
         Self::with_events(Arc::new(EventBus::new()), LoginContext::DEFAULT_TIMEOUT)
     }
 
-    /// A registry publishing on `events`, whose challenges wait `timeout`.
+    /// A registry publishing on `events`, whose challenges wait `timeout`
+    /// (consent redirects wait their own, longer timeout).
     pub fn with_events(events: Arc<EventBus>, timeout: Duration) -> Self {
         Self {
             pending: Mutex::new(BTreeMap::new()),
             events,
             timeout,
+            redirects: Mutex::new(BTreeMap::new()),
         }
     }
 
     /// A [`Interaction`] bound to one connection and its owner.
+    /// `redirect_timeout` is how long a consent page may stay open (a browser
+    /// round trip through the bank is not an SMS code).
     pub fn for_connection(
         self: &Arc<Self>,
         connection: ConnectionId,
         owner: Requester,
+        redirect_timeout: Duration,
     ) -> ConnectionChallenges {
         ConnectionChallenges {
             registry: Arc::clone(self),
             connection,
             owner,
+            redirect_timeout,
         }
+    }
+
+    /// Remembers a consent redirect before `login` starts: the connector may
+    /// ask for it a moment later, and the bank may send the browser back at
+    /// any point after that.
+    ///
+    /// `state_hash` is the SHA-256 of the single-use `state` the app put in
+    /// the redirect target; the state itself is not kept.
+    pub fn register_redirect(
+        &self,
+        state_hash: String,
+        connection: ConnectionId,
+        connector_id: &str,
+        callback_url: Url,
+        ttl: Duration,
+    ) {
+        if let Ok(mut redirects) = self.redirects.lock() {
+            // Opportunistic purge: an abandoned job may never clear its
+            // entry, and nothing else would collect it.
+            let now = Instant::now();
+            redirects.retain(|_, entry| entry.expires_at > now);
+            redirects.insert(
+                state_hash,
+                Redirect {
+                    connection,
+                    connector_id: connector_id.to_owned(),
+                    callback_url,
+                    expires_at: now + ttl,
+                    challenge_id: None,
+                },
+            );
+        }
+    }
+
+    /// Forgets every consent redirect of `connection`: the job is over, so a
+    /// late callback has nothing left to answer.
+    pub fn clear_redirects(&self, connection: ConnectionId) {
+        if let Ok(mut redirects) = self.redirects.lock() {
+            redirects.retain(|_, entry| entry.connection != connection);
+        }
+    }
+
+    /// Links the redirect of `connection` to the challenge the connector just
+    /// raised, so the callback can answer it. Returns whether one was waiting.
+    ///
+    /// One job runs per connection at a time, so at most one entry is
+    /// unlinked for it.
+    fn link_redirect(&self, connection: ConnectionId, challenge_id: &str) -> bool {
+        let Ok(mut redirects) = self.redirects.lock() else {
+            return false;
+        };
+        match redirects
+            .values_mut()
+            .find(|entry| entry.connection == connection && entry.challenge_id.is_none())
+        {
+            Some(entry) => {
+                entry.challenge_id = Some(challenge_id.to_owned());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The challenge a bank callback belongs to, and the URL it must have come
+    /// back to. Single use: the registration is removed. `None` when the state
+    /// is unknown, expired, already used, or belongs to another connector.
+    pub fn resolve_redirect(&self, state_hash: &str, connector_id: &str) -> Option<(String, Url)> {
+        let mut redirects = self.redirects.lock().ok()?;
+        // Only consume the registration once there is a challenge to answer:
+        // a callback that arrives before the connector asked would otherwise
+        // silently drop the state.
+        let challenge_id = {
+            let entry = redirects.get(state_hash)?;
+            if entry.expires_at <= Instant::now() {
+                // Expired: forget it now rather than on the next purge.
+                redirects.remove(state_hash);
+                return None;
+            }
+            if entry.connector_id != connector_id {
+                return None;
+            }
+            entry.challenge_id.clone()?
+        };
+        let entry = redirects.remove(state_hash)?;
+        Some((challenge_id, entry.callback_url))
     }
 
     /// The challenge waiting on `connection`, if any.
@@ -150,6 +268,7 @@ impl ChallengeRegistry {
         owner: Requester,
         kind: ChallengeKind,
         url: Option<String>,
+        timeout: Duration,
     ) -> Registered<'_> {
         let id = uuid::Uuid::now_v7().to_string();
         let (answer, receiver) = oneshot::channel();
@@ -178,6 +297,7 @@ impl ChallengeRegistry {
             registry: self,
             id,
             receiver,
+            timeout,
         }
     }
 }
@@ -187,6 +307,7 @@ struct Registered<'a> {
     registry: &'a ChallengeRegistry,
     id: String,
     receiver: oneshot::Receiver<ChallengeResponse>,
+    timeout: Duration,
 }
 
 impl Registered<'_> {
@@ -195,9 +316,9 @@ impl Registered<'_> {
         &self.id
     }
 
-    /// Waits for the answer, up to the registry's timeout.
+    /// Waits for the answer, up to this challenge's timeout.
     async fn wait(mut self) -> Result<ChallengeResponse, InteractionError> {
-        let outcome = tokio::time::timeout(self.registry.timeout, &mut self.receiver).await;
+        let outcome = tokio::time::timeout(self.timeout, &mut self.receiver).await;
         match outcome {
             Ok(Ok(answer)) => Ok(answer),
             // The sender was dropped: the owner never answers.
@@ -210,7 +331,9 @@ impl Registered<'_> {
 impl Drop for Registered<'_> {
     fn drop(&mut self) {
         // Answered, timed out or abandoned (its job was aborted): the entry
-        // never outlives the wait. Still there means nobody answered it.
+        // never outlives the wait. Still there means nobody answered it. A
+        // consent redirect registered for the same job goes with it, so a late
+        // callback finds nothing.
         let expired = self
             .registry
             .pending
@@ -218,6 +341,9 @@ impl Drop for Registered<'_> {
             .ok()
             .and_then(|mut pending| pending.remove(&self.id));
         if let Some(entry) = expired {
+            if let Ok(mut redirects) = self.registry.redirects.lock() {
+                redirects.retain(|_, redirect| redirect.connection != entry.connection);
+            }
             self.registry.events.publish(
                 entry.owner,
                 SyncEvent::ChallengeExpired {
@@ -235,6 +361,7 @@ pub struct ConnectionChallenges {
     registry: Arc<ChallengeRegistry>,
     connection: ConnectionId,
     owner: Requester,
+    redirect_timeout: Duration,
 }
 
 impl ConnectionChallenges {
@@ -255,9 +382,23 @@ impl Interaction for ConnectionChallenges {
             Challenge::Redirect { url, .. } => (ChallengeKind::Redirect, Some(url.clone())),
             _ => return Err(InteractionError::Cancelled),
         };
+        // A consent page stays open much longer than an SMS code.
+        let timeout = match kind {
+            ChallengeKind::Redirect => self.redirect_timeout,
+            _ => self.registry.timeout,
+        };
         let registered = self
             .registry
-            .register(self.connection, self.owner, kind, url);
+            .register(self.connection, self.owner, kind, url, timeout);
+        if kind == ChallengeKind::Redirect
+            && !self
+                .registry
+                .link_redirect(self.connection, registered.id())
+        {
+            // No target was registered for this job: the answer could never
+            // reach us, so refuse rather than leave the owner waiting.
+            return Err(InteractionError::Cancelled);
+        }
         tracing::info!(
             challenge = registered.id(),
             ?kind,
@@ -304,7 +445,7 @@ mod tests {
     #[tokio::test]
     async fn a_challenge_is_waiting_until_answered() {
         let registry = Arc::new(ChallengeRegistry::new());
-        let interaction = registry.for_connection(connection(), owner());
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
         let waiter = tokio::spawn(async move {
             interaction
                 .challenge(Challenge::Otp {
@@ -340,7 +481,7 @@ mod tests {
             Arc::clone(&events),
             Duration::from_millis(50),
         ));
-        let interaction = registry.for_connection(connection(), owner());
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
         let result = interaction
             .challenge(Challenge::Otp {
                 label: "Code".to_owned(),
@@ -364,7 +505,15 @@ mod tests {
     #[tokio::test]
     async fn a_redirect_challenge_carries_its_page() {
         let registry = Arc::new(ChallengeRegistry::new());
-        let interaction = registry.for_connection(connection(), owner());
+        // A consent challenge only exists for a job with a registered target.
+        registry.register_redirect(
+            "hash".to_owned(),
+            connection(),
+            "demo",
+            Url::parse("https://app.invalid/callback").expect("URL"),
+            Duration::from_secs(60),
+        );
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
         let waiter = tokio::spawn(async move {
             interaction
                 .challenge(Challenge::Redirect {
@@ -397,7 +546,7 @@ mod tests {
     #[tokio::test]
     async fn an_unanswerable_challenge_is_refused() {
         let registry = Arc::new(ChallengeRegistry::new());
-        let interaction = registry.for_connection(connection(), owner());
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
         let result = interaction
             .challenge(Challenge::Choice {
                 label: "Pick".to_owned(),
@@ -405,5 +554,104 @@ mod tests {
             })
             .await;
         assert_eq!(result.err(), Some(InteractionError::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_consent_redirect_resolves_once_and_only_for_its_connector() {
+        let registry = Arc::new(ChallengeRegistry::new());
+        let callback =
+            Url::parse("https://solde.invalid/api/v1/connectors/demo/callback").expect("URL");
+        registry.register_redirect(
+            "state-hash".to_owned(),
+            connection(),
+            "demo",
+            callback.clone(),
+            Duration::from_secs(60),
+        );
+        // Nothing to answer until the connector raises the challenge.
+        assert!(registry.resolve_redirect("state-hash", "demo").is_none());
+
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
+        let waiter = tokio::spawn(async move {
+            interaction
+                .challenge(Challenge::Redirect {
+                    label: "Consent".to_owned(),
+                    url: "https://bank.invalid/consent".to_owned(),
+                })
+                .await
+        });
+        for _ in 0..100 {
+            if registry.waiting(connection()).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let waiting = registry.waiting(connection()).expect("waiting");
+        assert_eq!(waiting.kind, ChallengeKind::Redirect);
+
+        // Another connector, or a state nobody registered, answers nothing.
+        assert!(registry.resolve_redirect("state-hash", "other").is_none());
+        assert!(registry.resolve_redirect("unknown", "demo").is_none());
+
+        let (challenge_id, expected) = registry
+            .resolve_redirect("state-hash", "demo")
+            .expect("resolved");
+        assert_eq!(challenge_id, waiting.id);
+        assert_eq!(expected, callback);
+        // Single use: the second callback finds nothing.
+        assert!(registry.resolve_redirect("state-hash", "demo").is_none());
+
+        assert!(registry.answer(
+            &challenge_id,
+            ChallengeResponse::Redirected {
+                callback_url: SecretString::new("https://solde.invalid/callback?code=x".to_owned()),
+            }
+        ));
+        let answer = waiter.await.expect("task").expect("answer");
+        assert!(matches!(answer, ChallengeResponse::Redirected { .. }));
+    }
+
+    #[tokio::test]
+    async fn an_expired_or_cleared_consent_redirect_is_refused() {
+        let registry = Arc::new(ChallengeRegistry::new());
+        let callback =
+            Url::parse("https://solde.invalid/api/v1/connectors/demo/callback").expect("URL");
+
+        // Expired before the connector even asks.
+        registry.register_redirect(
+            "expired".to_owned(),
+            connection(),
+            "demo",
+            callback.clone(),
+            Duration::ZERO,
+        );
+        assert!(registry.resolve_redirect("expired", "demo").is_none());
+
+        // Linked, then dropped when the job ends.
+        registry.register_redirect(
+            "cleared".to_owned(),
+            connection(),
+            "demo",
+            callback,
+            Duration::from_secs(60),
+        );
+        let interaction = registry.for_connection(connection(), owner(), Duration::from_secs(60));
+        let waiter = tokio::spawn(async move {
+            interaction
+                .challenge(Challenge::Redirect {
+                    label: "Consent".to_owned(),
+                    url: "https://bank.invalid/consent".to_owned(),
+                })
+                .await
+        });
+        for _ in 0..100 {
+            if registry.waiting(connection()).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        registry.clear_redirects(connection());
+        assert!(registry.resolve_redirect("cleared", "demo").is_none());
+        waiter.abort();
     }
 }

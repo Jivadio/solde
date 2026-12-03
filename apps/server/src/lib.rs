@@ -78,6 +78,9 @@ pub struct Config {
     /// `SOLDE_WEB_DIR`: the built web app (`apps/web/dist`). Unset, the
     /// server answers `/` with a placeholder page.
     pub web_dir: Option<PathBuf>,
+    /// `SOLDE_PUBLIC_URL`: the instance's public URL, used for bank consent
+    /// callbacks. Unset, redirect-based consent is unavailable.
+    pub public_url: Option<String>,
     /// `SOLDE_INSECURE_COOKIES` and `SOLDE_TRUSTED_PROXIES`. The setup
     /// code is added at startup, see [`setup_code`].
     pub api: ApiConfig,
@@ -124,15 +127,35 @@ impl Config {
             &var("SOLDE_TRUSTED_PROXIES").unwrap_or_default(),
         )
         .context("SOLDE_TRUSTED_PROXIES must be a comma-separated list of IPs or CIDR ranges")?;
+        let public_url = var("SOLDE_PUBLIC_URL")
+            .map(|url| url.trim().to_owned())
+            .filter(|url| !url.is_empty());
+        if let Some(url) = &public_url {
+            let https = url.starts_with("https://");
+            let local_http = insecure_cookies && url.starts_with("http://");
+            anyhow::ensure!(
+                https || local_http,
+                "SOLDE_PUBLIC_URL must be an https:// URL \
+                 (http:// is accepted only with SOLDE_INSECURE_COOKIES=1)"
+            );
+            anyhow::ensure!(
+                !url.contains(['?', '#']),
+                "SOLDE_PUBLIC_URL must not contain a query string or a fragment"
+            );
+        } else {
+            tracing::warn!("SOLDE_PUBLIC_URL is not set: bank consent redirects are unavailable");
+        }
         Ok(Config {
             listen_addr,
             database_url,
             master_key_file,
             web_dir,
+            public_url,
             api: ApiConfig {
                 insecure_cookies,
                 trusted_proxies,
                 setup_code: None,
+                consent: None,
             },
         })
     }
@@ -408,5 +431,57 @@ mod tests {
         ] {
             assert!(!is_silenced(target), "{target}");
         }
+    }
+
+    fn vars(extra: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        let mut vars = std::collections::HashMap::from([(
+            "SOLDE_DATABASE_URL".to_owned(),
+            "sqlite::memory:".to_owned(),
+        )]);
+        for (name, value) in extra {
+            vars.insert((*name).to_owned(), (*value).to_owned());
+        }
+        vars
+    }
+
+    fn config(extra: &[(&str, &str)]) -> anyhow::Result<super::Config> {
+        let vars = vars(extra);
+        super::Config::from_vars(|name| vars.get(name).cloned())
+    }
+
+    #[test]
+    fn public_url_is_optional_and_must_be_https() {
+        // Absent: consent redirects are unavailable, the server still starts.
+        let absent = config(&[]).expect("no public URL");
+        assert_eq!(absent.public_url, None);
+
+        let https = config(&[("SOLDE_PUBLIC_URL", "https://solde.example.test")])
+            .expect("https is accepted");
+        assert_eq!(
+            https.public_url.as_deref(),
+            Some("https://solde.example.test")
+        );
+
+        assert!(config(&[("SOLDE_PUBLIC_URL", "nope")]).is_err());
+        assert!(
+            config(&[("SOLDE_PUBLIC_URL", "http://solde.example.test")]).is_err(),
+            "plain HTTP is refused with secure cookies"
+        );
+        assert!(
+            config(&[
+                ("SOLDE_PUBLIC_URL", "http://solde.example.test"),
+                ("SOLDE_INSECURE_COOKIES", "1"),
+            ])
+            .is_ok(),
+            "local HTTP is accepted with insecure cookies"
+        );
+        assert!(
+            config(&[("SOLDE_PUBLIC_URL", "https://solde.example.test/?a=1")]).is_err(),
+            "no query string"
+        );
+        assert!(
+            config(&[("SOLDE_PUBLIC_URL", "https://solde.example.test/#frag")]).is_err(),
+            "no fragment"
+        );
     }
 }

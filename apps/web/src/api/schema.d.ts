@@ -363,6 +363,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connectors/{connector_id}/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Receives the bank's consent redirect.
+         * @description `connector_id` is the connector's manifest id (the one registered with the
+         *     bank in the redirect URL), not a connection id. The query is forwarded as
+         *     the bank sent it: the connector checks the `state` (constant-time) and
+         *     reads `code` or `error` from it.
+         */
+        get: operations["connectorConsentCallback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -712,6 +735,11 @@ export interface components {
          * @enum {string}
          */
         ConnectorStabilityDto: "experimental" | "stable";
+        /** @description What the browser gets once the consent came back. */
+        ConsentReceived: {
+            /** @description Always `"received"`: the bank's answer was handed to the connector. */
+            status: string;
+        };
         /** @description A manual account to create; the caller becomes its owner. */
         CreateAccountRequest: {
             /**
@@ -2090,6 +2118,45 @@ export interface operations {
             };
             /** @description `sync_unavailable`: this server runs without the sync engine */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    connectorConsentCallback: {
+        parameters: {
+            query?: {
+                /** @description The single-use state Solde sent with the consent URL */
+                state?: string;
+                /** @description The authorization code, when the owner consented */
+                code?: string;
+                /** @description `access_denied` and friends, when the owner refused */
+                error?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Connector manifest id, e.g. `enable-banking` */
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Consent received */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsentReceived"];
+                };
+            };
+            /** @description `not_found`: unknown, expired or already used consent */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

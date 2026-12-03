@@ -130,8 +130,14 @@ async fn run(
         master_key,
         1,
         std::sync::Arc::new(solde_sync::RegistryConnectors::new()),
-        solde_sync::SyncConfig::default(),
+        solde_sync::SyncConfig {
+            public_url: config.public_url.clone(),
+            ..solde_sync::SyncConfig::default()
+        },
     ));
+    // The consent callback route answers a challenge the engine holds.
+    let consent: std::sync::Arc<dyn solde_sync::ConsentCallback> = engine.clone();
+    config.api.consent = Some(consent);
     // The API reaches the engine through the facade only.
     let sync: std::sync::Arc<dyn solde_api::SyncBackend> = engine.clone();
     let app = solde_server::app(store, config.api, web, Some(sync))?;
