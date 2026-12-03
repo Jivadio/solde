@@ -1,0 +1,8 @@
+{
+  "request": { "method": "POST", "path": "/auth" },
+  "response": {
+    "status": 500,
+    "headers": { "content-type": "application/json" },
+    "body": { "code": "SCRUBBED" }
+  }
+}

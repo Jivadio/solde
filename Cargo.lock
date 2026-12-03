@@ -1769,6 +1769,8 @@ dependencies = [
 name = "solde-connector-enable-banking"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
  "solde-connector-sdk",
 ]
 

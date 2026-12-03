@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/accounts/uid-sav/transactions",
+    "query": "date_from=2026-01-01&transaction_status=PDNG"
+  },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": { "transactions": [] }
+  }
+}

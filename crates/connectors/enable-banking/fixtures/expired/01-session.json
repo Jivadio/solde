@@ -1,0 +1,12 @@
+{
+  "request": { "method": "GET", "path": "/sessions/CANARY-7f3a9c-session" },
+  "response": {
+    "status": 401,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "code": "SCRUBBED",
+      "error": "SCRUBBED",
+      "message": "SCRUBBED"
+    }
+  }
+}

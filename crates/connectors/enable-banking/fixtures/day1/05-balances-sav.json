@@ -1,0 +1,15 @@
+{
+  "request": { "method": "GET", "path": "/accounts/uid-sav/balances" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": {
+      "balances": [
+        {
+          "balance_type": "CLBD",
+          "balance_amount": { "amount": "5000.00", "currency": "EUR" }
+        }
+      ]
+    }
+  }
+}

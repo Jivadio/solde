@@ -38,7 +38,7 @@ use crate::dto::{
 };
 use crate::http::{FixtureSet, HttpClient, RequestSummary};
 use crate::interaction::{
-    Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext,
+    Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext, RedirectTarget,
 };
 use crate::secret::{CredentialSet, SecretString, SessionBlob};
 use crate::ws::{WsBackend, WsClient, WsConnection, WsMessage, WsRequest};
@@ -247,6 +247,16 @@ pub fn live_credentials(manifest: &ConnectorManifest, prefix: &str) -> Option<Cr
 /// contexts themselves: in production only the sync engine does.)
 pub fn interactive<'a>(io: &'a dyn Interaction, credentials: CredentialSet) -> LoginContext<'a> {
     LoginContext::interactive(io, credentials)
+}
+
+/// Like [`interactive`], with the redirect target a consent flow needs
+/// (`ctx.redirect_target()` and `ctx.verify_callback`).
+pub fn interactive_redirect<'a>(
+    io: &'a dyn Interaction,
+    credentials: CredentialSet,
+    target: RedirectTarget,
+) -> LoginContext<'a> {
+    LoginContext::interactive(io, credentials).with_redirect_target(target)
 }
 
 /// A live [`ConnectorEnv`] (real network, system clock in `zone`) for a
