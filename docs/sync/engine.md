@@ -215,7 +215,9 @@ announced its session (or consent) will stop working. The engine:
 
 - records it in `bank_connections.consent_valid_until` (schema v5), even when
   it is already past: the renewal notices (D-14, D-3, D0) and the
-  "re-authorise" state will read that date without opening the sealed session;
+  "re-authorise" state read that date without opening the sealed session. The
+  API exposes it as `consent_valid_until` on the connection view and the web
+  app computes the notices there; they are in-app only (no email or push);
 - writes it **best-effort**, once the session is saved: the column only feeds
   notices, so a store hiccup must never undo a consent the owner just gave (a
   redirect state cannot be replayed). The next successful login re-announces

@@ -2206,6 +2206,14 @@
             "type": "string",
             "description": "The connector it uses (see `GET /api/v1/connectors`)."
           },
+          "consent_valid_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the bank announced its consent or session will stop working, in\nRFC 3339 UTC, or `null` when it announced nothing."
+          },
           "id": {
             "type": "string",
             "format": "uuid"

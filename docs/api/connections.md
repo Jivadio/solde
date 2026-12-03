@@ -65,7 +65,8 @@ connector, connection and event routes answer `503 sync_unavailable`.
   "latest_job": { "…": "the most recent job, whatever its status" },
   "challenge": { "id": "…", "connection_id": "…", "kind": "one_time_code", "url": null },
   "needs_user_action": true,
-  "proposal": { "offer": "switch", "broken_since": "…" }
+  "proposal": { "offer": "switch", "broken_since": "…" },
+  "consent_valid_until": "…"
 }
 ```
 
@@ -78,6 +79,11 @@ connector, connection and event routes answer `503 sync_unavailable`.
   their behalf). The source never changes by itself.
 - `challenge.url`: for `redirect` challenges only, the bank's consent page.
   Show it as a link; never open it for the member.
+- `consent_valid_until`: when the bank announced its consent or session stops
+  working, in RFC 3339 UTC, or `null` when it announced nothing. Only the
+  connection's owner sees it. The web app derives its renewal notices from it
+  (D-14, D-3, D0); a past instant on a healthy session means "unknown", not
+  "expired".
 
 ## Sync events
 

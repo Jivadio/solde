@@ -408,6 +408,12 @@
       "everyDays": "{count, plural, one {Every day} other {Every # days}}",
       "caption": "Automatic sync: {schedule}"
     },
+    "consent": {
+      "title": "Consent for {bank} expires on {date}",
+      "d14": "Renew it before then to keep syncing.",
+      "d3": "Only {days, plural, one {# day} other {# days}} left. Renew it to keep syncing.",
+      "d0": "Less than a day left. Renew it to keep syncing."
+    },
     "action": {
       "title": "{bank} needs you",
       "body": "The bank wants to confirm it’s you. Sync now and answer its security check within five minutes."
