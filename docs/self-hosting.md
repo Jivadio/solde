@@ -2,11 +2,11 @@
 
 Thanks for trying Solde! This page walks you through running your own instance with Docker Compose, keeping it safe, and upgrading it.
 
-A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions and sharing all work. The sync engine is in place (jobs, leases, retries, idempotent ingestion) but there is no way to add a bank connection yet, so there is nothing to sync and no bank credentials to store. Please don't rely on it as your only record of anything just yet.
+A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections (Enable Banking, or the demo bank) work. Enable Banking is experimental: it has run against its sandbox and one restricted-production Trade Republic account (no labels, as that bank documents), and the direct bank connectors other than the demo bank are placeholders. Please don't rely on it as your only record of anything just yet.
 
 ## Quickstart
 
-You need Docker with the Compose plugin, and a few GB of free disk space if Compose builds the image from source.
+You need Docker with the Compose plugin, and a few GB of free disk space if Compose builds the image from source. The optional HTTPS overlay below needs Compose **2.24.4 or later** (for `!reset`).
 
 ```sh
 git clone https://github.com/Jivadio/solde.git
@@ -51,7 +51,10 @@ Compose reads these from your shell or from a `.env` file next to the compose fi
 | `SOLDE_BIND_ADDRESS` | `127.0.0.1` | Host address the port is published on. The default keeps Solde reachable from this machine only; see [On a home network](#on-a-home-network-without-https) before you change it. |
 | `SOLDE_INSECURE_COOKIES` | `0` | See [On a home network](#on-a-home-network-without-https). |
 | `SOLDE_TRUSTED_PROXIES` | *(empty)* | See [Behind a reverse proxy](#behind-a-reverse-proxy). |
-| `SOLDE_PUBLIC_URL` | *(unset)* | Public URL of the instance, used by banks that redirect the browser back after consent (`https://solde.example.com`). Must be `https://` unless `SOLDE_INSECURE_COOKIES=1`; unset, redirect-based bank consent is unavailable. |
+| `SOLDE_PUBLIC_URL` | *(unset)* | Public URL of the instance, used by banks that redirect the browser back after consent (`https://solde.example.com`). Must be `https://` unless `SOLDE_INSECURE_COOKIES=1`; unset, redirect-based bank consent is unavailable. Also Caddy's site address in the HTTPS overlay. |
+| `SOLDE_TLS` | `internal` | HTTPS overlay only: the ACME account e-mail for a public domain, or `internal` for a local certificate authority. |
+| `SOLDE_NETWORK_SUBNET` | `172.28.0.0/24` | HTTPS overlay only: the Compose network's subnet. Change it if it collides with another network. |
+| `SOLDE_CADDY_IP` | `172.28.0.10` | HTTPS overlay only: Caddy's pinned address, the only one Solde trusts for `X-Forwarded-For`. Must be inside `SOLDE_NETWORK_SUBNET`. |
 | `SOLDE_KEYS_SOURCE` | `solde-keys` volume | A directory holding your own `master.key`; see [Bringing your own key](#bringing-your-own-key). |
 | `SOLDE_VERSION` | `latest` | Tag of the server image `ghcr.io/jivadio/solde`; see [Choosing a version](#choosing-a-version). |
 | `RUST_LOG` | `info` | Log level of the server. |
@@ -198,6 +201,71 @@ Use the address the server actually sees for your proxy. With Docker's port publ
 Your proxy should also pass the `Host` header through and must not cache `/api` responses (Solde marks them `no-store`).
 
 Ready-to-use nginx, Caddy and Traefik configurations are in [reverse-proxy.md](reverse-proxy.md).
+
+## HTTPS with Docker Compose
+
+If you use the bundled Compose setup, `compose.https.yaml` adds Caddy in front
+of Solde and obtains the certificate for you. Copy `.env.example` to `.env`,
+then set one public URL and the certificate mode:
+
+```sh
+cp .env.example .env
+# .env
+SOLDE_PUBLIC_URL=https://solde.example.com
+SOLDE_TLS=you@example.com      # ACME account e-mail (Let's Encrypt)
+SOLDE_POSTGRES_PASSWORD=change-me
+```
+
+`SOLDE_PUBLIC_URL` is a strict origin: scheme, host, no path and no trailing
+slash. Caddy reads a trailing slash as a path matcher, which would leave
+everything but `/` unproxied, so the server refuses it. Solde appends
+`/api/v1/connectors/...` to the origin, and Caddy uses the same value as its
+site address.
+
+The overlay publishes ports **80** and **443**, so use the origin's default
+ports (no `:8443`): Caddy listens on the port in the URL, which must therefore
+be published too. For another port, use your own proxy and certificate setup.
+
+Point the domain's DNS at the machine, open ports **80** and **443**, then run:
+
+```sh
+docker compose -f compose.yaml -f compose.https.yaml up -d
+```
+
+Caddy serves `SOLDE_PUBLIC_URL` (the same value the server uses for consent
+callbacks, so the two cannot drift), redirects HTTP to HTTPS, and renews the
+certificate. The server no longer publishes a host port: it is reachable
+through Caddy only. Its address is pinned on the Compose network and passed to
+`SOLDE_TRUSTED_PROXIES`, so login limits still see real client addresses.
+
+The overlay pins the Compose network to `172.28.0.0/24` and Caddy to
+`172.28.0.10`. If that subnet is already used on the host (two stacks with the
+overlay, or another Docker network), set both `SOLDE_NETWORK_SUBNET` (for
+example `172.29.0.0/24`) and `SOLDE_CADDY_IP` (for example `172.29.0.10`).
+
+Register `{SOLDE_PUBLIC_URL}/api/v1/connectors/{connector}/callback` with the
+bank, exactly as written. Changing `SOLDE_PUBLIC_URL` later changes that URL,
+so register the new one too.
+
+The SQLite variant works the same way:
+`docker compose -f compose.sqlite.yaml -f compose.https.yaml up -d`.
+
+### Trying HTTPS locally
+
+Caddy can use its own certificate authority instead of ACME. With
+`SOLDE_PUBLIC_URL=https://localhost` and `SOLDE_TLS=internal`, open
+<https://localhost>. Browsers warn until Caddy's root certificate is trusted;
+export it once and add it to your trust store:
+
+```sh
+docker compose -f compose.yaml -f compose.https.yaml cp \
+  caddy:/data/caddy/pki/authorities/local/root.crt ./solde-local-ca.crt
+```
+
+This local mode is for testing: a public deployment should use a real domain
+and ACME. A local HTTPS callback also lets a desktop build receive a bank
+consent without exposing a server, which is why the certificate must be
+trusted by the browser that completes the consent.
 
 ## Upgrading
 

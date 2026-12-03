@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Caddy in front of Solde: HTTPS with a certificate obtained automatically.
+#
+# The site address is the instance's public URL, so the value Solde uses for
+# bank consent callbacks and the certificate's hostname cannot drift apart.
+# `SOLDE_TLS` is an ACME account e-mail for a public domain, or `internal` for
+# a local certificate authority (testing only: browsers warn until its root is
+# trusted).
+{
+	admin off
+}
+
+{$SOLDE_PUBLIC_URL:https://localhost} {
+	tls {$SOLDE_TLS:internal}
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy server:8080
+}
