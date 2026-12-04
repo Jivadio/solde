@@ -3,6 +3,7 @@
 **/target/
 node_modules/
 dist/
+dist-design/
 .pnpm-store/
 
 # Local tooling / agent state

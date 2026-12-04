@@ -39,7 +39,7 @@ Changing the REST API? Run `cargo xtask openapi` to refresh `apps/web/src/api/op
 
 Adding text to the web UI? Put it in `apps/web/src/i18n/locales/en.json` (ICU message format), and add the same key with the English text to the `fr`, `it`, `de` and `es` files; translators take it from there. The tests check that every catalogue has the same keys and that components contain no hard-coded copy. `pnpm web:dev` proxies `/api` to a server on port 8080 (`SOLDE_API_URL` changes it).
 
-Changing the web app? `pnpm web:test` runs the unit and flow tests. The browser scenarios (`apps/web/e2e/`, Playwright) build the app and run it against a small mock server: install Chromium once with `pnpm --dir apps/web exec playwright install chromium`, then run `pnpm --dir apps/web e2e`.
+Changing the web app? `pnpm web:test` runs the unit and flow tests. The browser scenarios (`apps/web/e2e/`, Playwright) build the app and run it against a small mock server: install Chromium once with `pnpm --dir apps/web exec playwright install chromium`, then run `pnpm --dir apps/web e2e`. Changing how the bank screens look? `pnpm --dir apps/web design:m3` captures them again into `docs/design/m3/` (desktop and mobile, light and dark, English and pseudo-German) for review against `DESIGN.md`.
 
 Want the server to serve your local web build? Run `pnpm web:build` and add `SOLDE_WEB_DIR=apps/web/dist` to the `cargo run` line above; without it, `/` shows a short placeholder page.
 

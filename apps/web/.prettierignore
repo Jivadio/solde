@@ -1,4 +1,5 @@
 dist
+dist-design
 node_modules
 pnpm-lock.yaml
 # Generated: openapi.json by `cargo xtask openapi`, schema.d.ts by `pnpm api:generate`.
