@@ -79,14 +79,20 @@ export const ENABLE_BANKING_CONNECTOR: Connector = {
   display_name: 'Enable Banking',
   stability: 'stable',
   credential_fields: [
-    { name: 'application_id', label: 'Application ID', kind: 'text' },
+    // The connector's own English labels: the form shows the translated
+    // ones ("Application ID", "Private key").
+    { name: 'application_id', label: 'Enable Banking application id', kind: 'text' },
     { name: 'aspsp_name', label: 'Bank name', kind: 'text' },
     {
       name: 'aspsp_country',
       label: 'Bank country (ISO 3166-1 alpha-2)',
       kind: 'text',
     },
-    { name: 'private_key', label: 'Private key', kind: 'signing_key' },
+    {
+      name: 'private_key',
+      label: 'Application private key (PEM)',
+      kind: 'signing_key',
+    },
   ],
 };
 

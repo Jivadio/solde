@@ -115,7 +115,7 @@ function ApplicationItem({
   });
 
   return (
-    <section className="sd-stack" aria-label={application.name}>
+    <section className="sd-stack sd-application" aria-label={application.name}>
       <div className="sd-row">
         <strong className="body">{application.name}</strong>
         {linked !== undefined && (

@@ -14,7 +14,8 @@
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p e2e",
     "test": "vitest run",
-    "e2e": "vite build && playwright test"
+    "e2e": "vite build && playwright test",
+    "design:m3": "vite build -c e2e/design/vite.config.ts && playwright test -c playwright.design.config.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",

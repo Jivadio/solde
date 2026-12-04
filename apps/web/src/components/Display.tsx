@@ -157,7 +157,7 @@ export function Notice({
     <div className={`sd-notice sd-notice--${tone}`} role={role}>
       <Icon name={NOTICE_ICONS[tone]} size={20} />
       <div className="sd-notice__body">
-        {title && <p className="label">{title}</p>}
+        {title && <p className="body sd-notice__title">{title}</p>}
         {children && <div className="body">{children}</div>}
       </div>
     </div>

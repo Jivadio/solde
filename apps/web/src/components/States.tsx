@@ -36,8 +36,8 @@ export function EmptyState({
 interface SkeletonProps {
   /** Translated "Loading…", read by screen readers. */
   label: string;
-  /** Shape: rows of a list, or a balance and rows. */
-  variant?: 'rows' | 'page';
+  /** Shape: rows of a list, a balance and rows, or a column of cards. */
+  variant?: 'rows' | 'page' | 'cards';
   rows?: number;
 }
 
@@ -53,7 +53,10 @@ export function Skeleton({ label, variant = 'rows', rows = 3 }: SkeletonProps) {
         </>
       )}
       {Array.from({ length: rows }, (_, i) => (
-        <span key={i} className="sd-skeleton__block sd-skeleton__block--row" />
+        <span
+          key={i}
+          className={`sd-skeleton__block sd-skeleton__block--${variant === 'cards' ? 'card' : 'row'}`}
+        />
       ))}
     </div>
   );
