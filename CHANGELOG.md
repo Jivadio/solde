@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0](https://github.com/Jivadio/solde/compare/v0.1.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* **api:** connections, sync jobs, 2FA challenges and SSE events ([#101](https://github.com/Jivadio/solde/issues/101)) ([d26440e](https://github.com/Jivadio/solde/commit/d26440ebaedfacda6d1dd63f2817a41bdded30dc))
+* **connections:** pick the Enable Banking bank and its PEM file ([#114](https://github.com/Jivadio/solde/issues/114)) ([6ab4369](https://github.com/Jivadio/solde/commit/6ab4369bc3c02a7df71d25cde8eceea9b4d50b15))
+* **connections:** pick the Enable Banking bank and PEM file ([ae31236](https://github.com/Jivadio/solde/commit/ae312362eebf8a8db6016c7604bb643ef4b8aea7))
+* **connections:** pick the Enable Banking bank and PEM file ([6ab4369](https://github.com/Jivadio/solde/commit/6ab4369bc3c02a7df71d25cde8eceea9b4d50b15))
+* **connections:** reuse one Enable Banking application across banks ([#115](https://github.com/Jivadio/solde/issues/115)) ([415c9e5](https://github.com/Jivadio/solde/commit/415c9e5a4985fd5641c9e9482991319fc57da458))
+* **connections:** show bank consent renewal notices ([#107](https://github.com/Jivadio/solde/issues/107)) ([2a19102](https://github.com/Jivadio/solde/commit/2a19102a8efa832b41b201ecd415889cc9fd5e81))
+* **connector-sdk:** add the live WsClient backend and WebSocket fixtures ([#87](https://github.com/Jivadio/solde/issues/87)) ([899af46](https://github.com/Jivadio/solde/commit/899af46d2c55962ebb3290224b601d4041404936))
+* **connectors:** add the Enable Banking connector ([#105](https://github.com/Jivadio/solde/issues/105)) ([3b45a1d](https://github.com/Jivadio/solde/commit/3b45a1dd70cde1cc457ba7ca7254dc7b322758e1))
+* **connectors:** count the OTP requests a login sends ([#96](https://github.com/Jivadio/solde/issues/96)) ([deddd10](https://github.com/Jivadio/solde/commit/deddd105cb5fa1c2291606b0d2a5a0f6837848fb))
+* **connectors:** sign requests with a key the connector never sees ([#99](https://github.com/Jivadio/solde/issues/99)) ([adef0b7](https://github.com/Jivadio/solde/commit/adef0b757e0dc248f53011542a8bdf3719f3c7e4))
+* **deploy:** serve Solde over HTTPS with Caddy ([#109](https://github.com/Jivadio/solde/issues/109)) ([dae6dcd](https://github.com/Jivadio/solde/commit/dae6dcdbedbe35bba54805425cb1cbc1c73b4eb0))
+* **secrets:** add key rotation flow, tamper tests and canary checks ([#90](https://github.com/Jivadio/solde/issues/90)) ([fb25ef9](https://github.com/Jivadio/solde/commit/fb25ef9173ed39eeeccda89e18875e83283b8085))
+* **secrets:** add the key rotation flow, tamper tests and canary checks ([fb25ef9](https://github.com/Jivadio/solde/commit/fb25ef9173ed39eeeccda89e18875e83283b8085)), closes [#40](https://github.com/Jivadio/solde/issues/40)
+* **spike:** add the Tauri 2 desktop transport probe (S7) ([#88](https://github.com/Jivadio/solde/issues/88)) ([1f9c1ed](https://github.com/Jivadio/solde/commit/1f9c1edde7a0772f81889c9edd82683c77948d45))
+* **sync:** add source choice and deterministic dedup at a source switch ([#92](https://github.com/Jivadio/solde/issues/92)) ([fd4aeb0](https://github.com/Jivadio/solde/commit/fd4aeb016ef5e5a3b023b6224f702d8ad53d0392)), closes [#42](https://github.com/Jivadio/solde/issues/42)
+* **sync:** add the pending-claim flow for shared IBANs ([#95](https://github.com/Jivadio/solde/issues/95)) ([7076ed7](https://github.com/Jivadio/solde/commit/7076ed785069d0731f2547084735bc71a7381e7d))
+* **sync:** receive bank consent redirects ([#103](https://github.com/Jivadio/solde/issues/103)) ([f0912ff](https://github.com/Jivadio/solde/commit/f0912ffc39eb022b8906d93659e7dbb06603b17f))
+* **sync:** run sync jobs with leases, retries and idempotent ingestion ([#93](https://github.com/Jivadio/solde/issues/93)) ([6a8847f](https://github.com/Jivadio/solde/commit/6a8847fc2ce65656761460c107a1424f9e46bd78))
+* **sync:** store the consent expiry the bank announces ([#102](https://github.com/Jivadio/solde/issues/102)) ([07dbcfc](https://github.com/Jivadio/solde/commit/07dbcfc6fb413b8a9910d97667c942de9e19dad4))
+* **web:** connections page, 2FA modal and action-required banners ([#106](https://github.com/Jivadio/solde/issues/106)) ([c5aacf8](https://github.com/Jivadio/solde/commit/c5aacf87c87c0ea8bfbb212b0a2fed4a96e5fc94)), closes [#46](https://github.com/Jivadio/solde/issues/46)
+
+
+### Bug Fixes
+
+* **connectors:** align Enable Banking with the live API ([#108](https://github.com/Jivadio/solde/issues/108)) ([9035612](https://github.com/Jivadio/solde/commit/9035612217936da1e335e768c6cb8545b4c227e2))
+* **spike:** keep the Banque Populaire state directory private ([#84](https://github.com/Jivadio/solde/issues/84)) ([7c9b9c3](https://github.com/Jivadio/solde/commit/7c9b9c3c9c68ee508c90ea0de9519cde20f98729))
+* **spike:** keep the Trade Republic state directory private ([#85](https://github.com/Jivadio/solde/issues/85)) ([98ac987](https://github.com/Jivadio/solde/commit/98ac9870bda5500ff7cf711971039d07cc7016ae))
+* **sync:** keep a consent redirect across an earlier challenge ([#104](https://github.com/Jivadio/solde/issues/104)) ([a9c9612](https://github.com/Jivadio/solde/commit/a9c9612be545b5b03043cb4daeb8e2e6a0d9527f))
+* **web:** apply the M3 design pass to the bank screens ([#116](https://github.com/Jivadio/solde/issues/116)) ([7643654](https://github.com/Jivadio/solde/commit/7643654c1e038fb307d9d54d2fd5bf0d607c3918))
+
+
+### Miscellaneous Chores
+
+* release 0.3.0 ([#117](https://github.com/Jivadio/solde/issues/117)) ([c8c4ebd](https://github.com/Jivadio/solde/commit/c8c4ebd4a3dd8e1ea51581d664f5efdecee9df22))
+
 ## 0.1.0 (2026-12-01)
 
 
