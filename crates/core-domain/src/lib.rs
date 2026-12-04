@@ -35,8 +35,8 @@ pub use household::{
     permission_on,
 };
 pub use ids::{
-    AccountClaimId, AccountId, AccountSourceId, CategoryId, ConnectionId, HouseholdId, InvalidId,
-    SyncJobId, TransactionId, UserId,
+    AccountClaimId, AccountId, AccountSourceId, BankApplicationId, CategoryId, ConnectionId,
+    HouseholdId, InvalidId, SyncJobId, TransactionId, UserId,
 };
 pub use money::{Currency, InvalidCurrency, Money, MoneyError};
 pub use sync::{SyncJobStatus, SyncSourceKind, SyncTriggerKind};

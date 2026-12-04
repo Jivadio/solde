@@ -10,12 +10,12 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use solde_core_domain::ConnectionId;
+use solde_core_domain::{BankApplicationId, ConnectionId};
 use solde_sync_facade::{
     AspspInfo, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo, CredentialInput,
-    CredentialIntake, EventStream, FacadeError, InteractiveSync, NewConnectionInput, Requester,
-    SecretString, SourceChoiceError, SourceKind, SourceStatus, SyncEvents, SyncJobView,
-    SyncTrigger,
+    CredentialIntake, EventStream, FacadeError, InteractiveSync, NewApplicationInput,
+    NewConnectionInput, Requester, SecretString, SourceChoiceError, SourceKind, SourceStatus,
+    SyncEvents, SyncJobView, SyncTrigger,
 };
 
 /// A boxed future borrowing the backend.
@@ -72,6 +72,29 @@ pub trait SyncBackend: Send + Sync + 'static {
         credential: SecretString,
         country: Option<String>,
     ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>>;
+
+    /// [`ConnectionDirectory::aspsps_for_application`].
+    fn aspsps_for_application(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        country: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>>;
+
+    /// [`ConnectionDirectory::create_application`].
+    fn create_application(
+        &self,
+        requester: Requester,
+        input: NewApplicationInput,
+    ) -> BoxFuture<'_, Result<BankApplicationId, FacadeError>>;
+
+    /// [`ConnectionDirectory::replace_application_credential`].
+    fn replace_application_credential(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        credential: SecretString,
+    ) -> BoxFuture<'_, Result<(), FacadeError>>;
 
     /// [`ConnectionDirectory::create_connection`].
     fn create_connection(
@@ -170,6 +193,44 @@ where
         Box::pin(async move {
             ConnectionDirectory::aspsps(self, &connector_id, credential, country).await
         })
+    }
+
+    fn aspsps_for_application(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        country: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>> {
+        Box::pin(ConnectionDirectory::aspsps_for_application(
+            self,
+            requester,
+            application,
+            country,
+        ))
+    }
+
+    fn create_application(
+        &self,
+        requester: Requester,
+        input: NewApplicationInput,
+    ) -> BoxFuture<'_, Result<BankApplicationId, FacadeError>> {
+        Box::pin(ConnectionDirectory::create_application(
+            self, requester, input,
+        ))
+    }
+
+    fn replace_application_credential(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        credential: SecretString,
+    ) -> BoxFuture<'_, Result<(), FacadeError>> {
+        Box::pin(ConnectionDirectory::replace_application_credential(
+            self,
+            requester,
+            application,
+            credential,
+        ))
     }
 
     fn create_connection(

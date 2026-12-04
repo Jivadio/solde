@@ -112,6 +112,58 @@ pub(crate) fn check_signing_keys(
     Ok(())
 }
 
+/// The fields that choose one bank (ASPSP) under a shared application. They
+/// belong to a connection, never to the application itself.
+pub(crate) const ASPSP_FIELDS: [&str; 2] = ["aspsp_name", "aspsp_country"];
+
+/// Checks an application blob: the fields shared by every connection.
+///
+/// It must hold every declared field except the ASPSP choice, and must not
+/// hold those: an application is not tied to one bank.
+pub(crate) fn check_application(
+    fields: &Fields,
+    manifest: &ConnectorManifest,
+) -> Result<(), CredentialError> {
+    if fields
+        .keys()
+        .any(|name| ASPSP_FIELDS.contains(&name.as_str()))
+    {
+        return Err(CredentialError::UnknownField);
+    }
+    for declared in &manifest.credential_fields {
+        if ASPSP_FIELDS.contains(&declared.name) {
+            continue;
+        }
+        match fields.get(declared.name) {
+            Some(value) if !value.trim().is_empty() => {}
+            _ => return Err(CredentialError::MissingField),
+        }
+    }
+    check_known(fields, manifest)?;
+    check_signing_keys(fields, manifest)
+}
+
+/// Merges one connection's fields with its application's: the application
+/// wins, so a stale copy sent by a client never overrides the stored secret.
+pub(crate) fn merge_application(mut connection: Fields, application: Fields) -> Fields {
+    for (name, value) in application {
+        connection.insert(name, value);
+    }
+    connection
+}
+
+/// Serializes fields back into the blob form the engine seals. The result is
+/// zeroized: it holds the same secrets as the fields.
+pub(crate) fn to_blob(fields: &Fields) -> Result<Zeroizing<String>, CredentialError> {
+    let borrowed: BTreeMap<&str, &str> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    serde_json::to_string(&borrowed)
+        .map(Zeroizing::new)
+        .map_err(|_| CredentialError::Malformed)
+}
+
 /// The set an interactive login gets: every declared field except the signing
 /// keys, which are never handed over as text.
 pub(crate) fn into_set(fields: Fields, manifest: &ConnectorManifest) -> CredentialSet {
@@ -303,5 +355,70 @@ mod tests {
         );
         // A connector without a signing key is unaffected.
         assert_eq!(check_signing_keys(&fields, &manifest()), Ok(()));
+    }
+
+    fn application_manifest() -> ConnectorManifest {
+        let mut manifest = signing_manifest();
+        manifest.credential_fields.extend([
+            CredentialField {
+                name: "aspsp_name",
+                label: "Bank name",
+                kind: CredentialKind::Text,
+            },
+            CredentialField {
+                name: "aspsp_country",
+                label: "Bank country",
+                kind: CredentialKind::Text,
+            },
+        ]);
+        manifest
+    }
+
+    #[test]
+    fn an_application_holds_the_shared_fields_only() {
+        let manifest = application_manifest();
+        let fields = parse(
+            r#"{"application_id":"app-1","private_key":"not-a-real-key","aspsp_name":"Fake Bank"}"#,
+        )
+        .expect("parses");
+        // A bank choice belongs to a connection, not to the application.
+        assert_eq!(
+            check_application(&fields, &manifest),
+            Err(CredentialError::UnknownField)
+        );
+
+        let fields = parse(r#"{"application_id":"app-1"}"#).expect("parses");
+        // Every shared field is required.
+        assert_eq!(
+            check_application(&fields, &manifest),
+            Err(CredentialError::MissingField)
+        );
+
+        let fields =
+            parse(r#"{"application_id":"app-1","private_key":"not-a-real-key"}"#).expect("parses");
+        // The signing key is still validated for real.
+        assert_eq!(
+            check_application(&fields, &manifest),
+            Err(CredentialError::InvalidSigningKey)
+        );
+    }
+
+    #[test]
+    fn merging_an_application_overrides_the_client_copy() {
+        let connection = parse(
+            r#"{"application_id":"client-copy","aspsp_name":"Fake Bank","aspsp_country":"FR"}"#,
+        )
+        .expect("parses");
+        let application =
+            parse(r#"{"application_id":"stored-app","private_key":"not-a-real-key"}"#)
+                .expect("parses");
+        let merged = merge_application(connection, application);
+        assert_eq!(merged["application_id"].as_str(), "stored-app");
+        assert_eq!(merged["aspsp_name"].as_str(), "Fake Bank");
+        // A round trip through the blob keeps every field.
+        let blob = to_blob(&merged).expect("serializes");
+        let reparsed = parse(&blob).expect("parses");
+        assert_eq!(reparsed.len(), merged.len());
+        assert_eq!(reparsed["application_id"].as_str(), "stored-app");
     }
 }

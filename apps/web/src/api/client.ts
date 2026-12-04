@@ -25,6 +25,7 @@ export type ApiToken = Schemas['ApiTokenDto'];
 export type Connector = Schemas['ConnectorDto'];
 export type CredentialField = Schemas['CredentialFieldDto'];
 export type Connection = Schemas['ConnectionDto'];
+export type Application = Schemas['ApplicationDto'];
 export type SyncJob = Schemas['SyncJobDto'];
 export type SyncJobStatus = Schemas['SyncJobStatusDto'];
 export type Challenge = Schemas['ChallengeDto'];

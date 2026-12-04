@@ -18,15 +18,16 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountAccess, AccountClaimId, AccountId, AccountKind, CategorySource, ClaimStatus,
-    ConnectionId, Currency, Date, HouseholdId, Money, Permission, Role, SourceState, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, TransactionId, TransactionStatus, UserId, permission_on,
+    AccountAccess, AccountClaimId, AccountId, AccountKind, BankApplicationId, CategorySource,
+    ClaimStatus, ConnectionId, Currency, Date, HouseholdId, Money, Permission, Role, SourceState,
+    SyncJobStatus, SyncSourceKind, SyncTriggerKind, TransactionId, TransactionStatus, UserId,
+    permission_on,
 };
 use solde_storage::{
     AccountChanges, Backend, ClaimDisposition, ConnectionSourceState, IncomingTransaction,
-    NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation,
-    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, SCHEMA_VERSION, SqlStore, Store,
-    StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, SCHEMA_VERSION,
+    SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -207,6 +208,7 @@ contracts!(
     booked_totals,
     q_date,
     connections_and_sources,
+    bank_applications,
     account_claims,
     sync_jobs,
     sync_schedules,
@@ -1721,6 +1723,151 @@ async fn connections_and_sources(store: Arc<dyn Store>) {
     assert!(
         matches!(orphan, Err(StoreError::MissingReference)),
         "an orphan source is refused"
+    );
+}
+
+async fn bank_applications(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let application = store
+        .create_bank_application(NewBankApplication {
+            household_id: home,
+            owner_user_id: alice,
+            connector_id: "enable-banking".to_owned(),
+            name: "Family application".to_owned(),
+            sealed_credentials: "sealed-application-1".to_owned(),
+        })
+        .await
+        .expect("application");
+    assert_eq!(application.household_id, home);
+    assert_eq!(application.owner_user_id, alice);
+    assert_eq!(application.connector_id, "enable-banking");
+    assert_eq!(application.name, "Family application");
+    assert_eq!(
+        store
+            .get_bank_application(application.id)
+            .await
+            .expect("get"),
+        Some(application.clone())
+    );
+    // Applications are listed per owner: another member sees none.
+    assert_eq!(
+        store
+            .list_bank_applications(home, alice)
+            .await
+            .expect("list"),
+        vec![application.clone()]
+    );
+    assert_eq!(
+        store
+            .list_bank_applications(home, bob)
+            .await
+            .expect("other owner"),
+        Vec::new()
+    );
+    assert_eq!(
+        store
+            .bank_application_secrets(application.id)
+            .await
+            .expect("secrets")
+            .map(|secrets| secrets.sealed_credentials),
+        Some("sealed-application-1".to_owned())
+    );
+    assert!(
+        store
+            .set_bank_application_credentials(application.id, "sealed-application-2".to_owned())
+            .await
+            .expect("replace")
+    );
+    assert_eq!(
+        store
+            .bank_application_secrets(application.id)
+            .await
+            .expect("secrets")
+            .map(|secrets| secrets.sealed_credentials),
+        Some("sealed-application-2".to_owned())
+    );
+
+    // The owner must belong to the household.
+    let foreign = store
+        .create_bank_application(NewBankApplication {
+            household_id: HouseholdId::from_u128(999),
+            ..NewBankApplication {
+                household_id: home,
+                owner_user_id: alice,
+                connector_id: "enable-banking".to_owned(),
+                name: "Foreign".to_owned(),
+                sealed_credentials: "sealed".to_owned(),
+            }
+        })
+        .await;
+    assert!(
+        matches!(foreign, Err(StoreError::MissingReference)),
+        "{foreign:?}"
+    );
+
+    // A connection references at most one application, and an application
+    // still used cannot be deleted.
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    assert_eq!(
+        store
+            .connection_application(connection.id)
+            .await
+            .expect("none"),
+        None
+    );
+    assert!(
+        store
+            .set_connection_application(connection.id, Some(application.id))
+            .await
+            .expect("link")
+    );
+    assert_eq!(
+        store
+            .connection_application(connection.id)
+            .await
+            .expect("linked"),
+        Some(application.id)
+    );
+    assert_eq!(
+        store
+            .connections_for_application(application.id)
+            .await
+            .expect("connections"),
+        vec![connection.clone()]
+    );
+    assert!(
+        !store
+            .delete_bank_application(alice, application.id)
+            .await
+            .expect("in use")
+    );
+    assert!(
+        store
+            .set_connection_application(connection.id, None)
+            .await
+            .expect("unlink")
+    );
+    assert!(
+        store
+            .delete_bank_application(alice, application.id)
+            .await
+            .expect("delete")
+    );
+    assert_eq!(
+        store
+            .get_bank_application(application.id)
+            .await
+            .expect("gone"),
+        None
+    );
+    assert!(
+        !store
+            .delete_bank_application(bob, BankApplicationId::from_u128(999))
+            .await
+            .expect("unknown")
     );
 }
 

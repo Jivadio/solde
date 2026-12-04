@@ -18,8 +18,8 @@ use solde_core_domain::{ConnectionId, SyncJobStatus};
 use solde_services::{NewConnection, NewMemberInput, Store, SyncSchedule};
 use solde_sync::{BuiltConnector, ConnectorSource, MasterKey, SyncConfig, SyncEngine};
 use solde_sync_facade::{
-    ConnectionDirectory, EnableBankingOffer, FacadeError, NewConnectionInput, Requester,
-    SecretString, SourceChoiceError, SourceKind, SyncEvent, SyncTrigger,
+    ConnectionDirectory, EnableBankingOffer, FacadeError, NewApplicationInput, NewConnectionInput,
+    Requester, SecretString, SourceChoiceError, SourceKind, SyncEvent, SyncTrigger,
 };
 
 const FAKE_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$ZmFrZXNhbHQ$ZmFrZWhhc2hmb3J0ZXN0cw";
@@ -158,6 +158,7 @@ async fn create(engine: &SyncEngine, requester: Requester) -> ConnectionId {
             NewConnectionInput {
                 connector_id: CONNECTOR.to_owned(),
                 credential: SecretString::new(r#"{"password":"not-a-real-password"}"#.to_owned()),
+                application: None,
             },
         )
         .await
@@ -183,6 +184,29 @@ async fn sync_now(
     engine.poll_once(now).await.expect("poll").expect("ran")
 }
 
+/// An application shares the credentials that sign every request, so a
+/// connector without a signing key cannot have one. Nothing is stored.
+#[tokio::test]
+async fn an_application_needs_a_signing_connector() {
+    let (store, engine, _, alice) = setup().await;
+    let input = NewApplicationInput {
+        connector_id: CONNECTOR.to_owned(),
+        name: "Family application".to_owned(),
+        credential: SecretString::new(r#"{"password":"not-a-real-password"}"#.to_owned()),
+    };
+    assert_eq!(
+        engine.create_application(alice, input).await,
+        Err(FacadeError::Invalid)
+    );
+    assert!(
+        store
+            .list_bank_applications(alice.household, alice.user)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+}
+
 #[tokio::test]
 async fn creating_a_connection_seals_and_schedules_it() {
     let (store, engine, _, alice) = setup().await;
@@ -194,10 +218,12 @@ async fn creating_a_connection_seals_and_schedules_it() {
         NewConnectionInput {
             connector_id: CONNECTOR.to_owned(),
             credential: SecretString::new(r#"{"login":"x"}"#.to_owned()),
+            application: None,
         },
         NewConnectionInput {
             connector_id: "no-such-bank".to_owned(),
             credential: SecretString::new(r#"{"password":"x"}"#.to_owned()),
+            application: None,
         },
     ] {
         assert_eq!(

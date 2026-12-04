@@ -36,21 +36,21 @@ use solde_connector_sdk::{
     RsaSigner, SecretString, SessionBlob, Stability, Tz,
 };
 use solde_core_domain::{
-    AccountId, Action, Connection, ConnectionId, Permission, SourceState, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, normalize_iban, permission_on,
+    AccountId, Action, BankApplicationId, Connection, ConnectionId, Permission, SourceState,
+    SyncJobStatus, SyncSourceKind, SyncTriggerKind, normalize_iban, permission_on,
 };
 use solde_secrets::{MasterKey, Sealed, Vault};
 use solde_services::{
-    AccountChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState, NewAccount,
-    NewAccountClaim, NewAccountSource, NewConnection, NewSyncJob, Store, StoreError, SyncJob,
-    SyncJobLease, SyncJobOutcome, Timestamp,
+    AccountChanges, BankApplication, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
+    NewAccount, NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, NewSyncJob,
+    Store, StoreError, SyncJob, SyncJobLease, SyncJobOutcome, Timestamp,
 };
 use solde_sync_facade::{
     ActionReason, AspspInfo, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo,
     ConnectorStability, CredentialFieldInfo, CredentialFieldKind, CredentialInput,
     CredentialIntake, EnableBankingOffer as FacadeOffer, EventStream, FacadeError, InteractiveSync,
-    NewConnectionInput, Requester, SourceChoiceError, SourceKind, SourceStatus, SyncEvent,
-    SyncEvents, SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
+    NewApplicationInput, NewConnectionInput, Requester, SourceChoiceError, SourceKind,
+    SourceStatus, SyncEvent, SyncEvents, SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
 };
 use zeroize::Zeroizing;
 
@@ -69,6 +69,8 @@ const VAULT_SCHEMA: u32 = 1;
 const CREDENTIALS_DOMAIN: &[u8] = b"credentials";
 /// AAD domain for the saved bank session.
 const SESSION_DOMAIN: &[u8] = b"session";
+/// AAD domain for a shared bank application's credentials.
+const APPLICATION_DOMAIN: &[u8] = b"application";
 /// The longest a `RateLimited` delay is honoured before a retry.
 const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -1090,6 +1092,39 @@ impl SyncEngine {
         }
     }
 
+    fn seal_application(
+        &self,
+        application: BankApplicationId,
+        plaintext: &[u8],
+    ) -> Result<String, SyncError> {
+        let sealed = self
+            .vault
+            .seal(
+                application.to_string().as_bytes(),
+                APPLICATION_DOMAIN,
+                VAULT_SCHEMA,
+                plaintext,
+            )
+            .map_err(|_| SyncError::Vault)?;
+        serde_json::to_string(&sealed).map_err(|_| SyncError::Vault)
+    }
+
+    fn open_application(
+        &self,
+        application: BankApplicationId,
+        sealed: &str,
+    ) -> Result<Zeroizing<Vec<u8>>, SyncError> {
+        let parsed: Sealed = serde_json::from_str(sealed).map_err(|_| SyncError::Vault)?;
+        self.vault
+            .unseal(
+                &parsed,
+                application.to_string().as_bytes(),
+                APPLICATION_DOMAIN,
+                VAULT_SCHEMA,
+            )
+            .map_err(|_| SyncError::Vault)
+    }
+
     fn open_credentials(
         &self,
         connection: ConnectionId,
@@ -1164,6 +1199,58 @@ impl SyncEngine {
             Ok(false) => Ok(()),
             Ok(true) | Err(_) => Err(FacadeError::Conflict),
         }
+    }
+
+    /// The application, if `requester` owns it in their household. Another
+    /// member learns nothing: the answer is the same as an unknown id.
+    async fn owned_application(
+        &self,
+        requester: Requester,
+        id: BankApplicationId,
+    ) -> Result<BankApplication, FacadeError> {
+        let application = self
+            .store
+            .get_bank_application(id)
+            .await
+            .map_err(|_| FacadeError::NotFound)?
+            .ok_or(FacadeError::NotFound)?;
+        if application.household_id != requester.household
+            || application.owner_user_id != requester.user
+        {
+            return Err(FacadeError::NotFound);
+        }
+        Ok(application)
+    }
+
+    /// The member `requester` names, if they still belong to their household.
+    async fn member(&self, requester: Requester) -> Result<solde_core_domain::User, FacadeError> {
+        self.store
+            .get_user(requester.user)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+            .filter(|user| user.household_id == requester.household)
+            .ok_or(FacadeError::NotFound)
+    }
+
+    /// The application's fields, opened from its sealed credentials.
+    fn open_application_fields(
+        &self,
+        application: BankApplicationId,
+        sealed: &str,
+    ) -> Result<credentials::Fields, SyncError> {
+        let bytes = self.open_application(application, sealed)?;
+        let blob = std::str::from_utf8(&bytes)
+            .map_err(|_| SyncError::Invalid("application credentials"))?;
+        credentials::parse(blob).map_err(|_| SyncError::Invalid("application credentials"))
+    }
+
+    async fn application_secrets(&self, id: BankApplicationId) -> Result<String, SyncError> {
+        Ok(self
+            .store
+            .bank_application_secrets(id)
+            .await?
+            .ok_or(SyncError::Gone)?
+            .sealed_credentials)
     }
 
     async fn connection(&self, id: ConnectionId) -> Result<Connection, SyncError> {
@@ -1396,25 +1483,232 @@ impl ConnectionDirectory for SyncEngine {
             .collect())
     }
 
-    async fn create_connection(
+    async fn aspsps_for_application(
         &self,
         requester: Requester,
-        input: NewConnectionInput,
-    ) -> Result<ConnectionId, FacadeError> {
-        // The requester must still be a member of their household.
-        let owner = self
-            .store
-            .get_user(requester.user)
+        application: BankApplicationId,
+        country: Option<String>,
+    ) -> Result<Vec<AspspInfo>, FacadeError> {
+        let application = self.owned_application(requester, application).await?;
+        let manifest = self
+            .connectors
+            .manifest(&application.connector_id)
+            .filter(|manifest| manifest.stability != Stability::Planned)
+            .ok_or(FacadeError::Invalid)?;
+        let sealed = self
+            .application_secrets(application.id)
             .await
-            .map_err(|_| FacadeError::Conflict)?
-            .filter(|user| user.household_id == requester.household)
-            .ok_or(FacadeError::NotFound)?;
+            .map_err(|_| FacadeError::Conflict)?;
+        let fields = self
+            .open_application_fields(application.id, &sealed)
+            .map_err(|_| FacadeError::Conflict)?;
+        let signer = signing_key(&fields, &manifest)?;
+        let built = self
+            .connectors
+            .build(&application.connector_id, Some(Arc::new(signer)))
+            .map_err(|_| FacadeError::Invalid)?;
+        let set = credentials::into_set(fields, &manifest);
+        let banks = built
+            .connector
+            .aspsps(&set, country.as_deref())
+            .await
+            .map_err(|error| match error {
+                ConnectorError::AuthFailed | ConnectorError::Unsupported => FacadeError::Invalid,
+                _ => FacadeError::Unavailable,
+            })?;
+        Ok(banks
+            .into_iter()
+            .map(|bank| AspspInfo {
+                name: bank.name,
+                country: bank.country,
+            })
+            .collect())
+    }
+
+    async fn create_application(
+        &self,
+        requester: Requester,
+        input: NewApplicationInput,
+    ) -> Result<BankApplicationId, FacadeError> {
+        let owner = self.member(requester).await?;
+        if input.name.trim().is_empty() {
+            return Err(FacadeError::Invalid);
+        }
         let manifest = self
             .connectors
             .manifest(&input.connector_id)
             .filter(|manifest| manifest.stability != Stability::Planned)
             .ok_or(FacadeError::Invalid)?;
-        check_credential(input.credential.as_str(), &manifest)?;
+        // Only a connector that signs its requests has shared application
+        // credentials to reuse.
+        if !manifest
+            .credential_fields
+            .iter()
+            .any(|field| field.kind == CredentialKind::SigningKey)
+        {
+            return Err(FacadeError::Invalid);
+        }
+        let fields =
+            credentials::parse(input.credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        credentials::check_application(&fields, &manifest).map_err(|_| FacadeError::Invalid)?;
+        let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
+        // The seal binds the application id, which the store assigns: create
+        // the row first with no credential, then seal and store it.
+        let application = self
+            .store
+            .create_bank_application(NewBankApplication {
+                household_id: requester.household,
+                owner_user_id: owner.id,
+                connector_id: manifest.id.to_owned(),
+                name: input.name.trim().to_owned(),
+                sealed_credentials: String::new(),
+            })
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        let stored = async {
+            let sealed = self
+                .seal_application(application.id, blob.as_bytes())
+                .map_err(|_| FacadeError::Conflict)?;
+            let updated = self
+                .store
+                .set_bank_application_credentials(application.id, sealed)
+                .await
+                .map_err(|_| FacadeError::Conflict)?;
+            if updated {
+                Ok(())
+            } else {
+                Err(FacadeError::NotFound)
+            }
+        }
+        .await;
+        if let Err(err) = stored {
+            // Never leave an application without its credential behind.
+            let _ = self
+                .store
+                .delete_bank_application(owner.id, application.id)
+                .await;
+            return Err(err);
+        }
+        Ok(application.id)
+    }
+
+    async fn replace_application_credential(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        credential: solde_sync_facade::SecretString,
+    ) -> Result<(), FacadeError> {
+        let application = self.owned_application(requester, application).await?;
+        let manifest = self
+            .connectors
+            .manifest(&application.connector_id)
+            .ok_or(FacadeError::Invalid)?;
+        if !manifest
+            .credential_fields
+            .iter()
+            .any(|field| field.kind == CredentialKind::SigningKey)
+        {
+            return Err(FacadeError::Invalid);
+        }
+        let fields = credentials::parse(credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        credentials::check_application(&fields, &manifest).map_err(|_| FacadeError::Invalid)?;
+        let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
+        let sealed = self
+            .seal_application(application.id, blob.as_bytes())
+            .map_err(|_| FacadeError::Conflict)?;
+        if !self
+            .store
+            .set_bank_application_credentials(application.id, sealed)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+        {
+            return Err(FacadeError::NotFound);
+        }
+        // The new application fields replace the ones sealed in each linked
+        // connection, so its next sync signs with the new key. Nothing else
+        // changes: no sync, no consent renewal.
+        let mut failed = false;
+        for connection in self
+            .store
+            .connections_for_application(application.id)
+            .await
+            .map_err(|_| FacadeError::Conflict)?
+        {
+            let attempt = async {
+                let secrets = self.secrets(connection.id).await?;
+                let connection_fields = {
+                    let bytes = self.open(
+                        connection.id,
+                        CREDENTIALS_DOMAIN,
+                        &secrets.sealed_credentials,
+                    )?;
+                    let blob = std::str::from_utf8(&bytes)
+                        .map_err(|_| SyncError::Invalid("credentials"))?;
+                    credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?
+                };
+                let merged = credentials::merge_application(connection_fields, fields.clone());
+                let blob =
+                    credentials::to_blob(&merged).map_err(|_| SyncError::Invalid("credentials"))?;
+                let sealed = self.seal(connection.id, CREDENTIALS_DOMAIN, blob.as_bytes())?;
+                self.store
+                    .set_connection_credentials(connection.id, sealed)
+                    .await
+                    .map_err(SyncError::Store)?;
+                Ok::<(), SyncError>(())
+            }
+            .await;
+            if let Err(error) = attempt {
+                failed = true;
+                tracing::warn!(
+                    application = %application.id,
+                    connection = %connection.id,
+                    error = %error,
+                    "cannot re-seal the application's new credentials into a connection"
+                );
+            }
+        }
+        if failed {
+            return Err(FacadeError::Conflict);
+        }
+        Ok(())
+    }
+
+    async fn create_connection(
+        &self,
+        requester: Requester,
+        input: NewConnectionInput,
+    ) -> Result<ConnectionId, FacadeError> {
+        let owner = self.member(requester).await?;
+        let manifest = self
+            .connectors
+            .manifest(&input.connector_id)
+            .filter(|manifest| manifest.stability != Stability::Planned)
+            .ok_or(FacadeError::Invalid)?;
+        // The connection's own fields first; the stored application's fields
+        // then win, so a stale copy sent by a client never overrides the
+        // application secret.
+        let mut fields =
+            credentials::parse(input.credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        let application = match input.application {
+            Some(id) => {
+                let application = self.owned_application(requester, id).await?;
+                if application.connector_id != manifest.id {
+                    return Err(FacadeError::Invalid);
+                }
+                let sealed = self
+                    .application_secrets(id)
+                    .await
+                    .map_err(|_| FacadeError::Conflict)?;
+                let application_fields = self
+                    .open_application_fields(id, &sealed)
+                    .map_err(|_| FacadeError::Conflict)?;
+                fields = credentials::merge_application(fields, application_fields);
+                Some(application)
+            }
+            None => None,
+        };
+        check_fields(&fields, &manifest)?;
+        let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
         // The seal binds the connection id, which the store assigns: create
         // the row first with no credential, then seal and store it. No job
         // can run in between (none exists yet).
@@ -1431,16 +1725,18 @@ impl ConnectionDirectory for SyncEngine {
             .map_err(|_| FacadeError::Conflict)?;
         let stored = async {
             let sealed = self
-                .seal(
-                    connection.id,
-                    CREDENTIALS_DOMAIN,
-                    input.credential.as_str().as_bytes(),
-                )
+                .seal(connection.id, CREDENTIALS_DOMAIN, blob.as_bytes())
                 .map_err(|_| FacadeError::Conflict)?;
             self.store
                 .set_connection_credentials(connection.id, sealed)
                 .await
                 .map_err(|_| FacadeError::Conflict)?;
+            if let Some(application) = &application {
+                self.store
+                    .set_connection_application(connection.id, Some(application.id))
+                    .await
+                    .map_err(|_| FacadeError::Conflict)?;
+            }
             self.store
                 .set_sync_schedule(solde_services::default_schedule(connection.id, Utc::now()))
                 .await
@@ -1559,6 +1855,31 @@ fn check_credential(blob: &str, manifest: &ConnectorManifest) -> Result<(), Faca
     // Owned values: wipe them as soon as the blob is checked.
     drop(fields);
     Ok(())
+}
+
+/// Checks already-parsed fields against the connector's manifest.
+fn check_fields(
+    fields: &credentials::Fields,
+    manifest: &ConnectorManifest,
+) -> Result<(), FacadeError> {
+    credentials::check(fields, manifest)
+        .and_then(|()| credentials::check_signing_keys(fields, manifest))
+        .map_err(|_| FacadeError::Invalid)
+}
+
+/// The RSA signer of a parsed credential or application: the connector never
+/// receives the key as text.
+fn signing_key(
+    fields: &credentials::Fields,
+    manifest: &ConnectorManifest,
+) -> Result<RsaSigner, FacadeError> {
+    let key_field = manifest
+        .credential_fields
+        .iter()
+        .find(|field| field.kind == CredentialKind::SigningKey)
+        .ok_or(FacadeError::Invalid)?;
+    let pem = fields.get(key_field.name).ok_or(FacadeError::Invalid)?;
+    RsaSigner::from_pkcs8_pem(pem).map_err(|_| FacadeError::Invalid)
 }
 
 /// A manifest as the API offers it; planned connectors are not offered.

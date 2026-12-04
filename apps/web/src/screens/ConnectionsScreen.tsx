@@ -11,7 +11,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, call, type Connection } from '../api/client';
 import { errorMessage } from '../api/errors';
-import { connectionsQuery } from '../api/queries';
+import { connectionsQuery, bankApplicationsQuery } from '../api/queries';
 import { Button } from '../components/Button';
 import { ConfirmDialog } from '../components/Dialog';
 import { Badge, Card, Notice } from '../components/Display';
@@ -28,6 +28,7 @@ import {
 } from '../sync/connections';
 import { isRunning, useSyncEvents } from '../sync/SyncEvents';
 import { AddConnectionDialog, type Method } from './AddConnectionDialog';
+import { ApplicationsDialog } from './ApplicationsDialog';
 import {
   ConnectionSettingsDialog,
   intervalLabel,
@@ -40,8 +41,10 @@ export function ConnectionsScreen() {
   const toast = useToast();
   const bankName = useConnectorName();
   const connections = useQuery(connectionsQuery);
+  const applications = useQuery(bankApplicationsQuery);
   const syncNow = useSyncNow();
   const [adding, setAdding] = useState<Method | null>(null);
+  const [managing, setManaging] = useState(false);
   const [editing, setEditing] = useState<Connection | null>(null);
   const [removing, setRemoving] = useState<Connection | null>(null);
 
@@ -63,18 +66,67 @@ export function ConnectionsScreen() {
 
   const list = connections.data;
   const empty = list?.length === 0;
+  const applicationName = (id: string | null | undefined) =>
+    id
+      ? (applications.data?.find((application) => application.id === id)
+          ?.name ?? undefined)
+      : undefined;
+  const groups = (() => {
+    if (!list) return [];
+    const byApplication = new Map<string, Connection[]>();
+    for (const connection of list) {
+      const key = connection.application_id ?? '';
+      byApplication.set(key, [...(byApplication.get(key) ?? []), connection]);
+    }
+    const ordered: {
+      key: string;
+      name?: string;
+      connections: Connection[];
+    }[] = [];
+    const linked = [...byApplication.keys()].filter((key) => key !== '');
+    linked.sort((a, b) =>
+      (applicationName(a) ?? '').localeCompare(applicationName(b) ?? ''),
+    );
+    for (const key of linked) {
+      ordered.push({
+        key,
+        name: applicationName(key),
+        connections: byApplication.get(key) ?? [],
+      });
+    }
+    const ungrouped = byApplication.get('');
+    if (ungrouped) ordered.push({ key: '', connections: ungrouped });
+    return ordered;
+  })();
   const addButton = (
     <Button icon="plus" onClick={() => setAdding('direct')}>
       {t('connections.add.title')}
     </Button>
   );
+  const manageButton = (
+    <Button
+      icon="key"
+      variant="secondary"
+      onClick={() => setManaging(true)}
+    >
+      {t('connections.applications.open')}
+    </Button>
+  );
+  const hasApplications = (applications.data?.length ?? 0) > 0;
 
   return (
     <>
       <PageHeader
         title={t('connections.title')}
         subtitle={t('connections.subtitle')}
-        actions={list && !empty ? addButton : undefined}
+        actions={
+          (list && !empty) || hasApplications ? (
+            <>
+              {hasApplications && manageButton}
+              {list && !empty && addButton}
+            </>
+          ) : undefined
+        }
       />
       {connections.isPending ? (
         <LoadingState />
@@ -96,28 +148,44 @@ export function ConnectionsScreen() {
           {t('connections.emptyBody')}
         </EmptyState>
       ) : (
-        <ul className="sd-connections" aria-label={t('connections.listLabel')}>
-          {list.map((connection) => (
-            <li key={connection.id}>
-              <ConnectionCard
-                connection={connection}
-                bank={bankName(connection.connector_id)}
-                onEdit={() => setEditing(connection)}
-                onRemove={() => {
-                  remove.reset();
-                  setRemoving(connection);
-                }}
-                onSetUpEnableBanking={() => setAdding('enable_banking')}
-              />
-            </li>
+        <div className="sd-stack">
+          {groups.map((group) => (
+            <section key={group.key || 'ungrouped'}>
+              {group.name && (
+                <h2 className="caption sd-muted">{group.name}</h2>
+              )}
+              <ul
+                className="sd-connections"
+                aria-label={t('connections.listLabel')}
+              >
+                {group.connections.map((connection) => (
+                  <li key={connection.id}>
+                    <ConnectionCard
+                      connection={connection}
+                      bank={bankName(connection.connector_id)}
+                      onEdit={() => setEditing(connection)}
+                      onRemove={() => {
+                        remove.reset();
+                        setRemoving(connection);
+                      }}
+                      onSetUpEnableBanking={() => setAdding('enable_banking')}
+                    />
+                  </li>
+                ))}
+              </ul>
+            </section>
           ))}
-        </ul>
+        </div>
       )}
       <AddConnectionDialog
         open={adding !== null}
         initialMethod={adding ?? 'direct'}
         onClose={() => setAdding(null)}
         onConnected={(id) => syncNow.mutate(id)}
+      />
+      <ApplicationsDialog
+        open={managing}
+        onClose={() => setManaging(false)}
       />
       <ConnectionSettingsDialog
         connection={editing}

@@ -119,8 +119,45 @@ pub struct CreateConnectionBody {
     pub connector_id: String,
     /// The credential, as one string: a JSON object of the connector's
     /// `credential_fields` (every field filled, nothing else), serialized.
-    /// Sealed at once and never sent back.
+    /// When `application` is set, only the per-connection fields (the bank
+    /// choice) are needed: the application's stored fields are used. Sealed
+    /// at once and never sent back.
     pub credential: String,
+    /// A bank application to reuse, from `GET /api/v1/bank-applications`.
+    pub application: Option<String>,
+}
+
+/// A new bank application (OpenAPI description only).
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct CreateApplicationBody {
+    /// A connector id from `GET /api/v1/connectors` that signs its requests.
+    pub connector_id: String,
+    /// A label to tell applications apart.
+    pub name: String,
+    /// The application-only fields, as one string: a JSON object with the
+    /// fields shared by every connection (in Enable Banking: `application_id`
+    /// and `private_key`). Sealed at once and never sent back.
+    pub credential: String,
+}
+
+/// New credentials for a bank application (OpenAPI description only).
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct ReplaceApplicationCredentialBody {
+    /// The application-only fields, as when creating the application. Sealed
+    /// at once and never sent back. Every connection reusing the application
+    /// is re-sealed with the new fields.
+    pub credential: String,
+}
+
+/// The banks a stored application can request consent from (OpenAPI
+/// description only).
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct ListApplicationAspspsBody {
+    /// Optional ISO 3166-1 alpha-2 country code, to narrow the list.
+    pub country: Option<String>,
 }
 
 /// New credentials for an existing connection (OpenAPI description only).
@@ -137,6 +174,20 @@ pub struct CredentialBody {
 #[serde(deny_unknown_fields)]
 pub(crate) struct CredentialRequest {
     pub(crate) credential: SecretString,
+}
+
+/// The wire form of [`ReplaceApplicationCredentialBody`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplicationCredentialRequest {
+    pub(crate) credential: SecretString,
+}
+
+/// The wire form of [`ListApplicationAspspsBody`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplicationAspspsRequest {
+    pub(crate) country: Option<String>,
 }
 
 /// The banks an aggregator application can request consent from (OpenAPI
@@ -401,6 +452,31 @@ pub struct ProposalDto {
     pub broken_since: String,
 }
 
+/// One bank application the caller owns. Only metadata: its credentials never
+/// leave the server.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ApplicationDto {
+    #[schema(format = Uuid)]
+    pub id: String,
+    /// The connector it belongs to (see `GET /api/v1/connectors`).
+    pub connector_id: String,
+    /// Label chosen by the owner.
+    pub name: String,
+    #[schema(format = DateTime)]
+    pub created_at: String,
+}
+
+impl From<solde_services::BankApplication> for ApplicationDto {
+    fn from(application: solde_services::BankApplication) -> Self {
+        ApplicationDto {
+            id: application.id.to_string(),
+            connector_id: application.connector_id,
+            name: application.name,
+            created_at: timestamp(application.created_at),
+        }
+    }
+}
+
 /// One of the caller's bank connections. Only its owner ever sees it.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ConnectionDto {
@@ -408,6 +484,9 @@ pub struct ConnectionDto {
     pub id: String,
     /// The connector it uses (see `GET /api/v1/connectors`).
     pub connector_id: String,
+    /// The bank application it reuses, if any.
+    #[schema(format = Uuid)]
+    pub application_id: Option<String>,
     /// The source the owner chose for this bank. Only that one imports.
     pub source: SourceDto,
     pub schedule: Option<ScheduleDto>,
@@ -449,6 +528,7 @@ impl ConnectionDto {
         ConnectionDto {
             id: summary.connection.id.to_string(),
             connector_id: summary.connection.connector_id,
+            application_id: summary.application.map(|id| id.to_string()),
             source: source.active.into(),
             schedule: summary.schedule.map(ScheduleDto::from),
             active_job: summary.active_job.map(SyncJobDto::from),

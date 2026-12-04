@@ -92,6 +92,10 @@ define_id!(
     "Identifies a [`crate::Connection`] (bank credentials owned by one member)."
 );
 define_id!(
+    BankApplicationId,
+    "Identifies one bank application an owner reuses across several connections (for example one Enable Banking application)."
+);
+define_id!(
     AccountSourceId,
     "Identifies a [`crate::AccountSource`] (one connection feeding one account)."
 );

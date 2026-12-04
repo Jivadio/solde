@@ -111,7 +111,7 @@ fn build(
     config: ApiConfig,
     sync: Option<Arc<dyn SyncBackend>>,
 ) -> Result<Router, InitError> {
-    use routes::{accounts, connections, connectors, household, session, tokens};
+    use routes::{accounts, applications, connections, connectors, household, session, tokens};
 
     let api = Router::new()
         .route("/meta", get(session::meta))
@@ -148,6 +148,22 @@ fn build(
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{token_id}", axum::routing::delete(tokens::delete))
         .route("/connectors", get(connections::connectors))
+        .route(
+            "/bank-applications",
+            get(applications::list).post(applications::create),
+        )
+        .route(
+            "/bank-applications/{application_id}",
+            axum::routing::delete(applications::delete),
+        )
+        .route(
+            "/bank-applications/{application_id}/credential",
+            put(applications::replace_credential),
+        )
+        .route(
+            "/bank-applications/{application_id}/aspsps",
+            post(applications::aspsps),
+        )
         .route(
             "/connections",
             get(connections::list).post(connections::create),
@@ -284,6 +300,11 @@ async fn api_headers(mut response: Response) -> Response {
         routes::connections::answer_challenge,
         routes::connections::job,
         routes::connections::events,
+        routes::applications::list,
+        routes::applications::create,
+        routes::applications::delete,
+        routes::applications::replace_credential,
+        routes::applications::aspsps,
         routes::connectors::callback,
         routes::connectors::aspsps,
     ),

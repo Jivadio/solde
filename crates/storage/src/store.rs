@@ -10,18 +10,18 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use solde_core_domain::{
-    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, Connection, ConnectionId,
-    Date, Household, HouseholdId, Permission, SyncJobId, SyncSourceKind, Transaction,
-    TransactionId, User, UserId,
+    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId,
+    Connection, ConnectionId, Date, Household, HouseholdId, Permission, SyncJobId, SyncSourceKind,
+    Transaction, TransactionId, User, UserId,
 };
 
 use crate::StoreError;
 use crate::model::{
-    AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
-    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember,
-    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
+    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
+    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
+    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -302,7 +302,6 @@ pub trait Store: Send + Sync {
     /// [`StoreError::MissingReference`] when the household or owner is
     /// unknown.
     async fn create_connection(&self, connection: NewConnection) -> Result<Connection, StoreError>;
-
     async fn get_connection(&self, id: ConnectionId) -> Result<Option<Connection>, StoreError>;
 
     /// Every connection of the household, oldest first.
@@ -388,6 +387,72 @@ pub trait Store: Send + Sync {
         &self,
         id: ConnectionId,
     ) -> Result<Option<Timestamp>, StoreError>;
+
+    /// The application a connection belongs to, if any.
+    async fn connection_application(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<BankApplicationId>, StoreError>;
+
+    /// Records (or clears) the application a connection belongs to. Returns
+    /// whether the connection exists.
+    async fn set_connection_application(
+        &self,
+        id: ConnectionId,
+        application: Option<BankApplicationId>,
+    ) -> Result<bool, StoreError>;
+
+    // --- Bank applications -------------------------------------------
+
+    /// Records a bank application with its sealed credentials.
+    /// [`StoreError::MissingReference`] when the household or owner is
+    /// unknown.
+    async fn create_bank_application(
+        &self,
+        application: NewBankApplication,
+    ) -> Result<BankApplication, StoreError>;
+
+    async fn get_bank_application(
+        &self,
+        id: BankApplicationId,
+    ) -> Result<Option<BankApplication>, StoreError>;
+
+    /// One owner's applications, oldest first.
+    async fn list_bank_applications(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+    ) -> Result<Vec<BankApplication>, StoreError>;
+
+    /// The application's sealed credentials, for the sync engine only.
+    async fn bank_application_secrets(
+        &self,
+        id: BankApplicationId,
+    ) -> Result<Option<BankApplicationSecrets>, StoreError>;
+
+    /// Replaces an application's sealed credentials (the owner rotated the
+    /// key or changed the application). Returns whether the application
+    /// exists.
+    async fn set_bank_application_credentials(
+        &self,
+        id: BankApplicationId,
+        sealed_credentials: String,
+    ) -> Result<bool, StoreError>;
+
+    /// `owner` deletes one of their applications. Returns whether one was
+    /// deleted: an application another member owns, or one still used by a
+    /// connection, is never touched.
+    async fn delete_bank_application(
+        &self,
+        owner: UserId,
+        id: BankApplicationId,
+    ) -> Result<bool, StoreError>;
+
+    /// Every connection that reuses an application, oldest first.
+    async fn connections_for_application(
+        &self,
+        application: BankApplicationId,
+    ) -> Result<Vec<Connection>, StoreError>;
 
     // --- Account sources ---------------------------------------------
 

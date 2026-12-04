@@ -314,6 +314,7 @@
   },
   "errors": {
     "already_bootstrapped": "This Solde is already set up. Sign in instead.",
+    "application_in_use": "This application still has connections. Disconnect them first.",
     "bank_unavailable": "The bank couldn’t be reached. Try again in a moment.",
     "amount_out_of_range": "This amount is too large.",
     "currency_mismatch": "The amount’s currency must match the account’s.",
@@ -463,6 +464,12 @@
       "aspspNameHint": "The bank whose consent you grant, not the Enable Banking application: one application can connect several banks. Type its name exactly as Enable Banking lists it; regional brands are separate banks.",
       "aspspNameLink": "See the banks Enable Banking supports",
       "aspspCountryHint": "Two-letter country code, such as FR or DE.",
+      "application": "Application",
+      "applicationHint": "Reuse one Enable Banking application across several banks. Its key stays sealed on the server.",
+      "newApplication": "New application",
+      "applicationName": "Application name",
+      "applicationNameHint": "A label to tell your applications apart.",
+      "applicationBanksHint": "Load the banks this application can connect.",
       "banksHint": "Enter the Application ID and the key above, then load the banks Enable Banking can connect.",
       "loadBanks": "Load the bank list",
       "banksFailed": "The bank list couldn’t be loaded",
@@ -485,6 +492,27 @@
       "save": "Save",
       "saved": "Settings saved.",
       "failed": "The settings weren’t saved"
+    },
+    "applications": {
+      "open": "Manage applications",
+      "title": "Bank applications",
+      "intro": "One Enable Banking application can serve several banks. Its key stays sealed on the server; each bank keeps its own consent.",
+      "none": "No stored application.",
+      "connections": "{count, plural, one {# connection} other {# connections}}",
+      "created": "Created on {date}",
+      "rotate": "Replace key",
+      "rotateTitle": "Replace the key of {name}",
+      "rotateHint": "Every connection using this application is sealed again with the new key. Nothing is synced and no consent is renewed. A connection may need to authenticate again.",
+      "rotateSubmit": "Save the new key",
+      "rotated": "Application key replaced.",
+      "rotateFailed": "The key wasn’t replaced",
+      "delete": "Delete",
+      "deleteBlocked": "In use by {count, plural, one {# connection} other {# connections}}. Delete or disconnect them first.",
+      "deleteTitle": "Delete {name}?",
+      "deleteBody": "No connection uses this application. Its sealed key will be forgotten.",
+      "deleteConfirm": "Delete the application",
+      "deleted": "Application deleted.",
+      "deleteFailed": "The application wasn’t deleted"
     }
   },
   "challenge": {

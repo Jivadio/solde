@@ -173,6 +173,10 @@ describe('banks screen', () => {
       within(dialog).getByLabelText('Application ID'),
       'fake-application',
     );
+    await user.type(
+      within(dialog).getByLabelText('Application name'),
+      'Fake application',
+    );
 
     // The bank fields stay hidden until the list loads or the member asks
     // to type them.
@@ -232,6 +236,10 @@ describe('banks screen', () => {
       within(dialog).getByLabelText('Application ID'),
       'fake-application',
     );
+    await user.type(
+      within(dialog).getByLabelText('Application name'),
+      'Fake application',
+    );
     // The bank fields stay hidden, and Connect cannot submit without them.
     expect(
       within(dialog).queryByLabelText('Bank name'),
@@ -265,11 +273,13 @@ describe('banks screen', () => {
     await waitFor(() =>
       expect(state.connections[0]?.connector_id).toBe('enable-banking'),
     );
-    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
+    expect(JSON.parse(state.applicationCredentials[0] ?? '')).toEqual({
       application_id: 'fake-application',
+      private_key: 'not a real key',
+    });
+    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
       aspsp_name: 'Fake Regional Bank',
       aspsp_country: 'FR',
-      private_key: 'not a real key',
     });
     const lookup = requests.find(
       (request) => request.path === '/connectors/enable-banking/aspsps',
@@ -280,6 +290,211 @@ describe('banks screen', () => {
         private_key: 'not a real key',
       }),
     });
+  });
+
+  it('reuses a stored Enable Banking application', async () => {
+    const user = userEvent.setup();
+    const application = {
+      id: '00000000-0000-7000-8000-0000000000a1',
+      connector_id: 'enable-banking',
+      name: 'Family application',
+      created_at: '2026-01-01T00:00:00.000000Z',
+    };
+    const { state, requests } = installFakeApi(
+      signedIn({ applications: [application] }),
+    );
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+    );
+    // The stored key stays sealed: only its application is chosen.
+    await waitFor(() =>
+      expect(within(dialog).getByLabelText('Application')).toHaveValue(
+        application.id,
+      ),
+    );
+    expect(
+      within(dialog).queryByLabelText('Application ID'),
+    ).not.toBeInTheDocument();
+
+    const country = await within(dialog).findByLabelText('Bank country');
+    await user.selectOptions(country, 'FR');
+    await user.selectOptions(
+      within(dialog).getByLabelText('Bank name'),
+      'Fake Regional Bank',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() =>
+      expect(state.connections[0]?.connector_id).toBe('enable-banking'),
+    );
+    expect(state.connections[0]?.application_id).toBe(application.id);
+    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
+      aspsp_name: 'Fake Regional Bank',
+      aspsp_country: 'FR',
+    });
+    expect(
+      requests.some(
+        (request) =>
+          request.path === `/bank-applications/${application.id}/aspsps`,
+      ),
+    ).toBe(true);
+  });
+
+  it('groups connections that share an application', async () => {
+    const application = {
+      id: '00000000-0000-7000-8000-0000000000a1',
+      connector_id: 'enable-banking',
+      name: 'Family application',
+      created_at: '2026-01-01T00:00:00.000000Z',
+    };
+    installFakeApi(
+      signedIn({
+        applications: [application],
+        connections: [
+          fakeConnection({
+            id: '00000000-0000-7000-8000-0000000000c1',
+            connector_id: 'enable-banking',
+            application_id: application.id,
+            source: 'enable_banking',
+          }),
+          fakeConnection({
+            id: '00000000-0000-7000-8000-0000000000c2',
+            connector_id: 'enable-banking',
+            application_id: application.id,
+            source: 'enable_banking',
+          }),
+        ],
+      }),
+    );
+    renderApp('/connections');
+    expect(
+      await screen.findByRole('heading', { name: 'Family application' }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findAllByRole('region', { name: 'Enable Banking' }),
+    ).toHaveLength(2);
+  });
+
+  it('replaces an application key with its impact stated', async () => {
+    const user = userEvent.setup();
+    const application = {
+      id: '00000000-0000-7000-8000-0000000000a1',
+      connector_id: 'enable-banking',
+      name: 'Family application',
+      created_at: '2026-01-01T00:00:00.000000Z',
+    };
+    const { state } = installFakeApi(
+      signedIn({
+        applications: [application],
+        connections: [
+          fakeConnection({
+            connector_id: 'enable-banking',
+            application_id: application.id,
+            source: 'enable_banking',
+          }),
+        ],
+      }),
+    );
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Manage applications' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Bank applications',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Replace key' }),
+    );
+    expect(
+      within(dialog).getByText(
+        /Every connection using this application is sealed again/,
+      ),
+    ).toBeInTheDocument();
+    await user.type(
+      within(dialog).getByLabelText('Application ID'),
+      'rotated-application',
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Paste the key instead' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Private key'),
+      'new-not-a-real-key',
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Save the new key' }),
+    );
+    await waitFor(() =>
+      expect(state.applicationCredentials).toHaveLength(1),
+    );
+    expect(JSON.parse(state.applicationCredentials[0] ?? '')).toEqual({
+      application_id: 'rotated-application',
+      private_key: 'new-not-a-real-key',
+    });
+  });
+
+  it('blocks deleting an application that connections use', async () => {
+    const user = userEvent.setup();
+    const application = {
+      id: '00000000-0000-7000-8000-0000000000a1',
+      connector_id: 'enable-banking',
+      name: 'Family application',
+      created_at: '2026-01-01T00:00:00.000000Z',
+    };
+    installFakeApi(
+      signedIn({
+        applications: [application],
+        connections: [
+          fakeConnection({
+            connector_id: 'enable-banking',
+            application_id: application.id,
+            source: 'enable_banking',
+          }),
+        ],
+      }),
+    );
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Manage applications' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Bank applications',
+    });
+    expect(
+      within(dialog).getByRole('button', { name: 'Delete' }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByText(/In use by 1 connection/),
+    ).toBeInTheDocument();
+  });
+
+  it('deletes an application no connection uses', async () => {
+    const user = userEvent.setup();
+    const application = {
+      id: '00000000-0000-7000-8000-0000000000a1',
+      connector_id: 'enable-banking',
+      name: 'Family application',
+      created_at: '2026-01-01T00:00:00.000000Z',
+    };
+    const { state } = installFakeApi(signedIn({ applications: [application] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Manage applications' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Bank applications',
+    });
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }));
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Delete the application' }),
+    );
+    await waitFor(() => expect(state.applications).toHaveLength(0));
   });
 
   it('retries the bank list when the application changes after a failure', async () => {
@@ -359,7 +574,7 @@ describe('banks screen', () => {
     ).toBeInTheDocument();
   });
 
-  it('reads a chosen PEM file and forgets it when the dialog closes', async () => {
+  it('reads a chosen PEM file and reuses the stored application', async () => {
     const user = userEvent.setup();
     const { state } = installFakeApi(signedIn());
     renderApp('/connections');
@@ -375,6 +590,10 @@ describe('banks screen', () => {
     await user.type(
       within(dialog).getByLabelText('Application ID'),
       'fake-application',
+    );
+    await user.type(
+      within(dialog).getByLabelText('Application name'),
+      'Fake application',
     );
     await user.click(
       within(dialog).getByRole('button', { name: 'Enter the bank by hand' }),
@@ -404,23 +623,27 @@ describe('banks screen', () => {
     await waitFor(() =>
       expect(state.connections[0]?.connector_id).toBe('enable-banking'),
     );
-    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
+    expect(state.connections[0]?.application_id).toBeDefined();
+    expect(JSON.parse(state.applicationCredentials[0] ?? '')).toEqual({
       application_id: 'fake-application',
-      aspsp_name: 'Fake Regional Bank',
-      aspsp_country: 'FR',
       private_key: pem,
     });
+    expect(JSON.parse(state.credentials[0] ?? '')).toEqual({
+      aspsp_name: 'Fake Regional Bank',
+      aspsp_country: 'FR',
+    });
 
-    // A new dialog starts from an empty key and an empty picker.
+    // The stored application is reused: reopening hides its key, which stays
+    // sealed on the server.
     await user.click(screen.getByRole('button', { name: 'Connect a bank' }));
     dialog = await screen.findByRole('dialog', { name: 'Connect a bank' });
     await user.click(
       within(dialog).getByRole('radio', { name: 'Enable Banking' }),
     );
-    expect(within(dialog).getByLabelText('Private key')).toHaveValue('');
-    const reopened =
-      dialog.querySelector<HTMLInputElement>('input[type="file"]');
-    expect(reopened?.files?.length ?? -1).toBe(0);
+    expect(within(dialog).queryByLabelText('Private key')).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Application')).toHaveValue(
+      state.applications[0]?.id,
+    );
   });
 
   it('reports an empty or unreadable PEM file', async () => {

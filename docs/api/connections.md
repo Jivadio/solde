@@ -8,9 +8,10 @@ follows the rules of every other route (JSON errors with a stable `code`,
 `Cache-Control: no-store`, the CSRF rule for cookie sessions; see
 [security-model.md](../security-model.md)).
 
-Code: `crates/api/src/routes/connections.rs` (handlers),
+Code: `crates/api/src/routes/connections.rs` and
+`crates/api/src/routes/applications.rs` (handlers),
 `crates/api/src/sync_dto.rs` (wire types), `crates/services/src/connections.rs`
-(read, schedule, delete, dismiss) and the sync engine behind
+(read, schedule, delete, dismiss, applications) and the sync engine behind
 `solde-sync-facade` (create, source choice, syncs, challenges, events). How a
 sync runs is in [../sync/engine.md](../sync/engine.md).
 
@@ -40,8 +41,13 @@ connector, connection and event routes answer `503 sync_unavailable`.
 |---|---|
 | `GET /connectors` | The connectors this server offers, with the fields of their credential (`text`, `secret`, `signing_key`). |
 | `POST /connectors/{connector_id}/aspsps` | The banks an aggregator application can request consent from (session only). Body `{"credential", "country"?}`; `credential` is a JSON object **serialized into one string** holding the fields the lookup needs (the application id and its signing key). Used for this call only: never stored, never sent back. `country` narrows the list to one ISO 3166-1 alpha-2 code. `422 invalid_credential`, `502 bank_unavailable`. |
+| `GET /bank-applications` | The caller's bank applications, oldest first (metadata only, never their credentials). |
+| `POST /bank-applications` | Creates an application shared by several connections (session only). Body `{"connector_id", "name", "credential"}`; `credential` holds only the application fields (in Enable Banking: the application id and its signing key). Every connection reusing it keeps its own bank, consent and session. `422 unknown_connector`, `422 invalid_credential`. |
+| `DELETE /bank-applications/{id}` | Deletes an application (session only). `409 application_in_use` while a connection still reuses it; `404` for another member's or an unknown id. |
+| `PUT /bank-applications/{id}/credential` | Replaces the application's credentials (session only). Every linked connection is re-sealed with the new fields; nothing is synced and no consent is renewed. |
+| `POST /bank-applications/{id}/aspsps` | The banks a stored application can request consent from (session only). Body `{"country"?}`. The application's key is used server-side and never leaves the vault. |
 | `GET /connections` | The caller's connections, oldest first. |
-| `POST /connections` | Connects a bank (session only). Body `{"connector_id", "credential"}`; `credential` is the connector's fields as a JSON object **serialized into one string** (`"{\"username\":\"...\",\"password\":\"...\"}"`): one flat object of strings, at most 64 KiB, every field filled, nothing else. `422 unknown_connector`, `422 invalid_credential`. The connection starts with an automatic schedule (every six hours). |
+| `POST /connections` | Connects a bank (session only). Body `{"connector_id", "credential", "application"?}`; `credential` is the connector's fields as a JSON object **serialized into one string** (`"{\"username\":\"...\",\"password\":\"...\"}"`): one flat object of strings, at most 64 KiB, every field filled, nothing else. With `application`, `credential` holds only the per-connection fields (the bank choice) and the application supplies the rest. `422 unknown_connector`, `422 invalid_credential`, `404` for another member's application. The connection starts with an automatic schedule (every six hours). |
 | `GET /connections/{id}` | One connection (see "Connection view"). |
 | `DELETE /connections/{id}` | Disconnects: the credential, session, jobs and schedule go; the accounts it created and their transactions stay. |
 | `PUT /connections/{id}/credential` | Replaces the credential (session only), checked like at creation. |
@@ -59,7 +65,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
 
 ```json
 {
-  "id": "…", "connector_id": "fake-bank", "source": "direct",
+  "id": "…", "connector_id": "fake-bank", "application_id": null, "source": "direct",
   "schedule": { "interval_seconds": 21600, "enabled": true, "next_run_at": "…" },
   "active_job": { "id": "…", "connection_id": "…", "status": "needs_user_action",
                   "trigger": "scheduled", "attempts": 1, "created_at": "…", "finished_at": null },
@@ -85,6 +91,10 @@ connector, connection and event routes answer `503 sync_unavailable`.
   connection's owner sees it. The web app derives its renewal notices from it
   (D-14, D-3, D0); a past instant on a healthy session means "unknown", not
   "expired".
+- `application_id`: the bank application this connection reuses, or `null`.
+  The web groups connections that share one application, but each keeps its
+  own bank, consent, session, schedule and jobs: a failure on one never hides
+  the others.
 
 ## Sync events
 

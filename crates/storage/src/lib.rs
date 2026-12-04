@@ -43,14 +43,15 @@ use std::sync::Arc;
 pub use error::{StoreError, StoreErrorClass};
 pub use migrate::{Migration, SCHEMA_VERSION};
 pub use model::{
-    AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
-    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember,
-    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SessionId, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
+    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
+    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
+    Session, SessionId, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    UserCredentials,
 };
 pub use solde_core_domain::SyncJobId;
-pub use solde_core_domain::{AccountClaimId, ClaimStatus};
+pub use solde_core_domain::{AccountClaimId, BankApplicationId, ClaimStatus};
 pub use sql::SqlStore;
 pub use store::{Backend, Store};
 
