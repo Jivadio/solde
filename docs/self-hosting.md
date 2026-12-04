@@ -2,7 +2,7 @@
 
 Thanks for trying Solde! This page walks you through running your own instance with Docker Compose, keeping it safe, and upgrading it.
 
-A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections (Enable Banking, or the demo bank) work. Enable Banking is experimental: it has run against its sandbox and one restricted-production Trade Republic account (no labels, as that bank documents), and the direct bank connectors other than the demo bank are placeholders. Please don't rely on it as your only record of anything just yet.
+A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections (Enable Banking, or the demo bank) work. Enable Banking is experimental: it has run against its sandbox and restricted-production Trade Republic (which provides no labels) and La Banque Postale accounts; no joint account was tested, and the direct bank connectors other than the demo bank are placeholders. Please don't rely on it as your only record of anything just yet.
 
 ## Quickstart
 
