@@ -254,10 +254,19 @@ a {
 
 .sd-card__header {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--space-2);
+}
+
+/* A long title wraps; the action (a menu, a link) stays on its right. */
+.sd-card__header > h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sd-card__header > :last-child:not(h2) {
+  flex: none;
 }
 
 .sd-card--flush > .sd-card__header {
@@ -326,6 +335,11 @@ a {
   flex-direction: column;
   gap: var(--space-1);
   min-width: 0;
+}
+
+/* The short bold title leads; the sentence under it says what to do. */
+.sd-notice__title {
+  font-weight: 600;
 }
 
 .sd-notice--negative {
@@ -609,6 +623,31 @@ select.sd-input {
 
 .sd-connection > p {
   margin: 0;
+}
+
+/* Banks grouped by their Enable Banking application: groups sit further
+   apart than the cards inside them. */
+.sd-connection-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+@media (min-width: 768px) {
+  .sd-connection-groups {
+    gap: var(--space-8);
+  }
+}
+
+.sd-connection-groups > section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sd-application + .sd-application {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
 }
 
 .sd-textarea {
@@ -1140,6 +1179,11 @@ html.sd-modal-open {
 .sd-skeleton__block--title {
   width: 40%;
   height: var(--space-8);
+}
+
+.sd-skeleton__block--card {
+  height: calc(var(--space-12) * 4);
+  border-radius: var(--radius-lg);
 }
 
 .sd-skeleton__block--hero {

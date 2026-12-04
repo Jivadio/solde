@@ -374,7 +374,9 @@
     "pin": "PIN",
     "phone_number": "Phone number",
     "aspsp_name": "Bank name",
-    "aspsp_country": "Bank country"
+    "aspsp_country": "Bank country",
+    "application_id": "Application ID",
+    "private_key": "Private key"
   },
   "connections": {
     "title": "Banks",
@@ -410,7 +412,8 @@
       "off": "Automatic sync off",
       "everyHours": "{count, plural, one {Every hour} other {Every # hours}}",
       "everyDays": "{count, plural, one {Every day} other {Every # days}}",
-      "caption": "Automatic sync: {schedule}"
+      "caption": "Automatic sync: {schedule}",
+      "captionOff": "Automatic sync is off."
     },
     "consent": {
       "title": "Consent for {bank} expires on {date}",

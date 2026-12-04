@@ -15,6 +15,8 @@ const KNOWN_FIELDS = [
   'phone_number',
   'aspsp_name',
   'aspsp_country',
+  'application_id',
+  'private_key',
 ] as const;
 type KnownField = (typeof KNOWN_FIELDS)[number];
 

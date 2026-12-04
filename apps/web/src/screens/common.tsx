@@ -114,7 +114,7 @@ export function Gate({ title, intro, children, footer }: GateProps) {
 export function LoadingState({
   variant = 'rows',
 }: {
-  variant?: 'rows' | 'page';
+  variant?: 'rows' | 'page' | 'cards';
 }) {
   const { t } = useTranslation();
   return <Skeleton label={t('common.loading')} variant={variant} />;
