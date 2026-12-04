@@ -47,6 +47,36 @@ describe('banks screen', () => {
     ).toBeEnabled();
   });
 
+  it('says plainly when automatic sync is off', async () => {
+    const base = fakeConnection();
+    installFakeApi(
+      signedIn({
+        connections: [
+          fakeConnection({
+            schedule: base.schedule && { ...base.schedule, enabled: false },
+          }),
+        ],
+      }),
+    );
+    renderApp('/connections');
+    const card = await screen.findByRole('region', { name: 'Fake Bank' });
+    expect(
+      within(card).getByText('Automatic sync is off.'),
+    ).toBeInTheDocument();
+    expect(within(card).queryByText(/^Automatic sync:/)).toBeNull();
+  });
+
+  it('shows card-shaped placeholders while the banks load', async () => {
+    installFakeApi(signedIn({ connections: [fakeConnection()] }));
+    const { container } = renderApp('/connections');
+    await waitFor(() =>
+      expect(
+        container.querySelectorAll('.sd-skeleton__block--card').length,
+      ).toBeGreaterThan(0),
+    );
+    await screen.findByRole('region', { name: 'Fake Bank' });
+  });
+
   it('warns when the bank consent is about to expire', async () => {
     const soon = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
     installFakeApi(

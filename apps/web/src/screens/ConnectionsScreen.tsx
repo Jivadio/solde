@@ -129,7 +129,7 @@ export function ConnectionsScreen() {
         }
       />
       {connections.isPending ? (
-        <LoadingState />
+        <LoadingState variant="cards" />
       ) : connections.isError ? (
         <ErrorState
           error={connections.error}
@@ -148,11 +148,11 @@ export function ConnectionsScreen() {
           {t('connections.emptyBody')}
         </EmptyState>
       ) : (
-        <div className="sd-stack">
+        <div className="sd-connection-groups">
           {groups.map((group) => (
             <section key={group.key || 'ungrouped'}>
               {group.name && (
-                <h2 className="caption sd-muted">{group.name}</h2>
+                <h2 className="label sd-muted">{group.name}</h2>
               )}
               <ul
                 className="sd-connections"
@@ -281,8 +281,10 @@ function ConnectionCard({
   } else status = t('connections.status.never');
 
   const schedule = connection.schedule?.enabled
-    ? intervalLabel(t, connection.schedule.interval_seconds)
-    : t('connections.schedule.off');
+    ? t('connections.schedule.caption', {
+        schedule: intervalLabel(t, connection.schedule.interval_seconds),
+      })
+    : t('connections.schedule.captionOff');
 
   // The bank's consent runs out before the session does; the session's own
   // "action required" state stays the one that asks for a sync.
@@ -327,9 +329,7 @@ function ConnectionCard({
       <p className="body" aria-live="polite">
         {status}
       </p>
-      <p className="caption sd-muted">
-        {t('connections.schedule.caption', { schedule })}
-      </p>
+      <p className="caption sd-muted">{schedule}</p>
 
       {!connection.needs_user_action && consent && (
         <Notice

@@ -423,7 +423,7 @@ interface IconProps {
 
 A container for a single subject: `surface`, `border` outline, `radius-lg`, padding `space-4`.
 
-- Optional `title` (heading style) and `action` (a discreet "See all" link).
+- Optional `title` (heading style) and `action` (a discreet "See all" link, or a `Menu`). The header never wraps: a long title wraps on its own lines and the action keeps its place on the right.
 - `inverse`: `surface-inverse` background, for a single hero card per screen (current account, bank card).
 - Gap between cards: `space-4` on mobile, `space-6` on desktop. No card inside a card.
 
@@ -573,10 +573,11 @@ interface CategoryBarProps {
 A contextual message in the flow: upcoming direct debit, failed sync, goal reached.
 
 - `tone`: `info`, `warning`, `negative` (announced with `role="alert"`), `positive`.
-- A short bold title + one sentence saying what to do. `action` for a link.
+- A short bold title (`body`, weight 600, so it leads the sentence under it) + one sentence saying what to do. `action` for a link, or small buttons under the sentence (one `primary` at most, then `ghost`).
 - One notice per screen. No notice for a trivial confirmation (prefer a toast).
 - The one exception is the shell's own warning: when the server sends the session cookie over plain HTTP (`SOLDE_INSECURE_COOKIES=1`), a `warning` notice heads every screen, for every member, until the setting changes. It cannot be dismissed, it is not an alert, and it links to the self-hosting guide. Admins read which setting it is; members are told to ask their admin about HTTPS.
 - The second shell notice is the bank banner: while a bank waits for its owner ("action required") or offers to switch to Enable Banking, a `warning` notice on every other screen names the bank and links to Banks. The Banks screen shows the detailed banners on each bank's card instead.
+- Inside a card, a notice belongs to that card's subject (a bank's banners on its card): several can stack there, at most one per kind.
 
 ```ts
 interface NoticeProps {
@@ -661,7 +662,7 @@ Centred in its area, `space-12` above: an icon tile, a `heading`, one sentence t
 
 ## Skeleton
 
-While a screen loads, grey `surface-sunken` blocks the shape of the content replace it (a balance, rows), with a visually hidden "Loading…" status. They pulse gently, and stay still under `prefers-reduced-motion`.
+While a screen loads, grey `surface-sunken` blocks the shape of the content replace it (a balance, rows, or `radius-lg` card blocks for a column of cards such as Banks), with a visually hidden "Loading…" status. They pulse gently, and stay still under `prefers-reduced-motion`.
 
 ## Toast
 
@@ -712,10 +713,12 @@ The account screen follows the same frame: `PageHeader` (back to Accounts, badge
 The member's own bank connections, at `/connections` (nobody else in the household sees them).
 
 - `PageHeader`: "Banks", one sentence saying Solde reads and never moves money, and "Connect a bank" (primary) once a bank exists; with none, the `EmptyState` holds that action.
-- One `Card` per bank, in a single column: the brand name, a `Badge` for the source (Direct or Enable Banking), a `warning` "Action required" badge when it waits, one line of status ("Last synced on …", "Syncing now.", "The last sync failed on …"), the automatic schedule in `caption`, then "Sync now" (`secondary`, `primary` when action is required; `loading` while a job runs) and a `Menu` with Settings and Disconnect (confirmed).
-- Banners inside the card: `warning` "<bank> needs you" when a sync waits for its owner; `warning` with "Answer the check" when a 2FA dialog was put aside; `info` "<bank>'s direct connection is broken" with "Switch to Enable Banking" (or "Connect Enable Banking" when the member has none yet) and "Not now". The source never changes without the member's click.
-- "Connect a bank" is a `Dialog`: a `SegmentedControl` for the method (Direct or Enable Banking) with one `caption` line explaining it, the bank `Select` for direct connectors (with an "Experimental" hint), then the connector's own fields (secrets masked, a key that the member picks as a PEM file or pastes) and a `caption` saying the details are encrypted and never shown again. Enable Banking's "Bank name" and "Bank country" are the ASPSP, not the application: once the application and its key are filled, the form loads the banks that application can use and offers country and bank selects (the bank fields stay hidden and "Connect" is disabled while it loads), with manual entry as a fallback. Connecting starts the first sync at once.
+- One `Card` per bank, in a single column: the brand name, a `Badge` for the source (Direct or Enable Banking), a `warning` "Action required" badge when it waits, one line of status ("Last synced on …", "Syncing now.", "The last sync failed on …", "Not synced yet."), the automatic schedule in `caption` ("Automatic sync: Every 6 hours", or "Automatic sync is off."), then "Sync now" (`secondary`, `primary` when action is required; `loading` while a job runs) and a `Menu` with Settings and Disconnect (confirmed). A direct bank switched to Enable Banking has no "Sync now": a `caption` says it now syncs through Enable Banking and where to change it.
+- Banks that reuse an Enable Banking application are grouped under the application's name (`label`, `ink-muted`), the others follow without a title. Groups sit `space-6` apart (`space-8` from `md`), cards `space-4`. The header adds "Manage applications" (`secondary`) before "Connect a bank" once the member has an application.
+- Banners inside the card, in this order: the consent renewal notice, when the bank announced its consent or session ends within 14 days and nothing else waits (`info` "Consent for <bank> expires on <date>" from 14 days, `warning` from 3 days and on the last day, saying how much time is left); `warning` "<bank> needs you" when a sync waits for its owner; `warning` with "Answer the check" (`primary`, small) when a 2FA dialog was put aside; `info` "<bank>'s direct connection is broken" with "Switch to Enable Banking" (or "Connect Enable Banking" when the member has none yet) and "Not now". The source never changes without the member's click.
+- "Connect a bank" is a `Dialog`: a `SegmentedControl` for the method (Direct or Enable Banking) with one `caption` line explaining it, the bank `Select` for direct connectors (with an "Experimental" hint), then the connector's own fields (secrets masked, a key that the member picks as a PEM file or pastes) and a `caption` saying the details are encrypted and never shown again. Known field names (username, password, PIN, application ID, private key, bank name and country) take their label from the catalogue; any other keeps the connector's English label. With Enable Banking, a stored application is offered in a `Select` (with "New application" last); a new one asks for its name, ID and key. Enable Banking's "Bank name" and "Bank country" are the ASPSP, not the application: once the application and its key are filled, the form loads the banks that application can use and offers country and bank selects (the bank fields stay hidden and "Connect" is disabled while it loads), with manual entry as a fallback. Connecting starts the first sync at once.
 - Settings is a `Dialog`: the same method `SegmentedControl` as the bank's source (direct connections only) and the automatic schedule `Select` (off, every hour to every week).
+- "Manage applications" is a `Dialog` listing the member's bank applications, separated by a `border` line: the name, how many banks use it, its creation date, then "Replace key" (`secondary`, small) and "Delete" (`danger`, small). Deleting is disabled while banks use it, with a `caption` saying why; otherwise it asks in place, in a `warning` notice. Replacing the key opens its fields in place, under an `info` notice that states the impact.
 - The 2FA dialog opens over any screen as soon as the bank asks: the bank's name in the title, one sentence per kind (a code, an approval in the bank's app, or a consent page opened from a link, never on the member's behalf), a caption saying the bank waits five minutes, "Later" (ghost) and "Send" or "I approved it" (primary). After five minutes it closes by itself and the card asks for action.
 
 ---
@@ -725,4 +728,4 @@ The member's own bank connections, at `/connections` (nobody else in the househo
 - Transactions, Budgets, Savings and Profile screens.
 - Components: balance-over-time chart, language picker, discreet mode (eye) on the hero amounts.
 - Logo and final icon set (the current set is provisional).
-- Translation workflow: catalogue format, contributor tooling, and a German (or pseudo-locale, +40 %) screenshot pass in CI.
+- Translation workflow: catalogue format, contributor tooling, and a German screenshot pass in CI. A pseudo-German pass (+40 %) exists for the bank screens (`pnpm --dir apps/web design:m3`, results in `docs/design/m3/`); it is run by hand, not in CI.
