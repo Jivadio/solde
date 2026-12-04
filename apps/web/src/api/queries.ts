@@ -97,6 +97,21 @@ export const connectorsQuery = queryOptions({
   staleTime: 5 * 60_000,
 });
 
+/** The signed-in member's bank applications, or `null` without sync. */
+export const bankApplicationsQuery = queryOptions({
+  queryKey: ['bank-applications'],
+  queryFn: async () => {
+    try {
+      return await call(api.GET('/api/v1/bank-applications'));
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'sync_unavailable') {
+        return null;
+      }
+      throw err;
+    }
+  },
+});
+
 /**
  * The signed-in member's bank connections, or `null` when the server runs
  * without the sync engine (`503 sync_unavailable`): nothing to show then.

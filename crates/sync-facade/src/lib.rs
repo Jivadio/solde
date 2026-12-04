@@ -38,7 +38,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use solde_core_domain::{ConnectionId, HouseholdId, UserId};
+use solde_core_domain::{BankApplicationId, ConnectionId, HouseholdId, UserId};
 #[cfg(feature = "intake")]
 use zeroize::Zeroizing;
 
@@ -324,7 +324,8 @@ pub trait ChallengeIntake: Send + Sync {
 
 /// A new bank connection, supplied by the member who will own it.
 ///
-/// Deserializes from `{"connector_id": "<id>", "credential": "<secret>"}`.
+/// Deserializes from
+/// `{"connector_id": "<id>", "credential": "<secret>", "application": "<uuid>"?}`.
 /// Never serialized back. A malformed input fails with a fixed message that
 /// never quotes the input.
 ///
@@ -334,8 +335,12 @@ pub struct NewConnectionInput {
     /// The connector manifest id (`"fake-bank"`, ...).
     pub connector_id: String,
     /// The credential blob the connector's manifest describes (moved into
-    /// the call that seals it).
+    /// the call that seals it). When `application` is set, it holds only the
+    /// per-connection fields (the ASPSP choice); the application's fields are
+    /// read from the stored application.
     pub credential: SecretString,
+    /// A stored application whose credentials this connection reuses.
+    pub application: Option<BankApplicationId>,
 }
 
 #[cfg(feature = "intake")]
@@ -349,17 +354,72 @@ impl<'de> Deserialize<'de> for NewConnectionInput {
         struct Wire {
             connector_id: String,
             credential: SecretString,
+            #[serde(default)]
+            application: Option<String>,
         }
 
         // Same rule as `CredentialInput`: serde's messages may quote the
         // credential, so every failure gets one fixed text.
         let wire = Wire::deserialize(deserializer).map_err(|_| {
             de::Error::custom(
-                "expected an object with a `connector_id` string and a `credential` string",
+                "expected an object with a `connector_id` string, a `credential` string and an \
+                 optional `application` id",
+            )
+        })?;
+        let application = wire
+            .application
+            .map(|application| application.parse::<BankApplicationId>())
+            .transpose()
+            .map_err(de::Error::custom)?;
+        Ok(Self {
+            connector_id: wire.connector_id,
+            credential: wire.credential,
+            application,
+        })
+    }
+}
+
+/// A new bank application, supplied by the member who will own it.
+///
+/// Deserializes from `{"connector_id": "<id>", "name": "<label>",
+/// "credential": "<secret>"}`. Never serialized back. A malformed input fails
+/// with a fixed message that never quotes the input.
+///
+/// Only visible with the `intake` feature.
+#[cfg(feature = "intake")]
+pub struct NewApplicationInput {
+    /// The connector manifest id the application belongs to.
+    pub connector_id: String,
+    /// Label chosen by the owner, to tell applications apart.
+    pub name: String,
+    /// The application-only fields (in Enable Banking: the application id and
+    /// its signing key), moved into the call that seals them.
+    pub credential: SecretString,
+}
+
+#[cfg(feature = "intake")]
+impl<'de> Deserialize<'de> for NewApplicationInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            connector_id: String,
+            name: String,
+            credential: SecretString,
+        }
+
+        let wire = Wire::deserialize(deserializer).map_err(|_| {
+            de::Error::custom(
+                "expected an object with a `connector_id` string, a `name` string and a \
+                 `credential` string",
             )
         })?;
         Ok(Self {
             connector_id: wire.connector_id,
+            name: wire.name,
             credential: wire.credential,
         })
     }
@@ -504,10 +564,45 @@ pub trait ConnectionDirectory: Send + Sync {
         country: Option<String>,
     ) -> impl Future<Output = Result<Vec<AspspInfo>, FacadeError>> + Send;
 
+    /// The banks a stored application can request consent from. Uses the
+    /// application's sealed signing key server-side, so the key never leaves
+    /// the vault. `country` narrows the list to one ISO 3166-1 alpha-2 code.
+    fn aspsps_for_application(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        country: Option<String>,
+    ) -> impl Future<Output = Result<Vec<AspspInfo>, FacadeError>> + Send;
+
+    /// Creates an application owned by `requester`, sealing its credentials
+    /// at once. Only connectors that sign requests (a signing-key field) can
+    /// have one. A credential that does not hold exactly the application
+    /// fields, or an unknown connector, is [`FacadeError::Invalid`]; nothing
+    /// is stored.
+    fn create_application(
+        &self,
+        requester: Requester,
+        input: NewApplicationInput,
+    ) -> impl Future<Output = Result<BankApplicationId, FacadeError>> + Send;
+
+    /// Replaces an application's sealed credentials (a rotated key, a new
+    /// application). Every connection reusing it is re-sealed with the new
+    /// fields, so its next sync uses them. Never starts a sync or renews a
+    /// consent. Needs a browser session at the API layer.
+    fn replace_application_credential(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        credential: SecretString,
+    ) -> impl Future<Output = Result<(), FacadeError>> + Send;
+
     /// Creates a connection owned by `requester`, sealing its credential at
-    /// once, and gives it the default schedule (unattended syncs only). A
-    /// credential that does not match the connector's manifest, or an
-    /// unknown connector, is [`FacadeError::Invalid`]; nothing is stored.
+    /// once, and gives it the default schedule (unattended syncs only). When
+    /// `input.application` is set, the connection's own fields are merged
+    /// with that application's stored fields. A credential that does not
+    /// match the connector's manifest, an unknown connector, or an
+    /// application of another owner is [`FacadeError::Invalid`] /
+    /// [`FacadeError::NotFound`]; nothing is stored.
     fn create_connection(
         &self,
         requester: Requester,
@@ -718,6 +813,10 @@ mod tests {
         ConnectionId::from_u128(0x1234_5678_1234_5678_1234_5678_1234_5678)
     }
 
+    fn application() -> BankApplicationId {
+        BankApplicationId::from_u128(0x1234_5678_1234_5678_1234_5678_1234_5678)
+    }
+
     #[test]
     #[cfg(feature = "intake")]
     fn secret_string_deserializes_from_plain_string() {
@@ -878,6 +977,32 @@ mod tests {
                 .expect("malformed input is refused");
             assert!(!err.to_string().contains(CANARY), "{err}");
         }
+    }
+
+    #[test]
+    #[cfg(feature = "intake")]
+    fn new_connection_accepts_an_optional_application() {
+        let parsed: NewConnectionInput = serde_json::from_value(json!({
+            "connector_id": "enable-banking",
+            "credential": "{\"aspsp_name\":\"Fake Bank\"}",
+        }))
+        .expect("application is optional");
+        assert_eq!(parsed.application, None);
+
+        let parsed: NewConnectionInput = serde_json::from_value(json!({
+            "connector_id": "enable-banking",
+            "credential": "{\"aspsp_name\":\"Fake Bank\"}",
+            "application": "12345678-1234-5678-1234-567812345678",
+        }))
+        .expect("application parses");
+        assert_eq!(parsed.application, Some(application()));
+
+        let bad: Result<NewConnectionInput, _> = serde_json::from_value(json!({
+            "connector_id": "enable-banking",
+            "credential": "{}",
+            "application": "not-an-id",
+        }));
+        assert!(bad.is_err());
     }
 
     #[test]

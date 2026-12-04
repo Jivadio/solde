@@ -198,6 +198,21 @@ envelope, see `docs/adr/0002-crypto-rotation.md`):
 - `sealed_session`: the connector's `SessionBlob` bytes, sealed under the
   `session` domain.
 
+A **shared bank application** (`bank_applications`) holds the fields common to
+several connections (in Enable Banking the application id and its signing
+key), sealed under the `application` domain and bound to the application id.
+It belongs to one member and never replaces a connection's own secrets: when
+a connection is created with an application, the engine opens the application,
+merges its fields with the connection's own bank choice (the stored
+application wins over a stale client copy), and seals the complete blob under
+the new connection id as before. Each connection keeps its own bank, consent,
+session and schedule; rotating the application's credentials re-seals the new
+fields into each linked connection, without starting a sync or renewing a
+consent. Rotation is not one transaction across connections: a connection
+created with the application at the very same moment can keep the previous
+fields until the next rotation. That narrow race touches only the owner's own
+connections; existing connections are never attached by the migration.
+
 The session is persisted as soon as a login succeeds, so the next unattended
 run reuses it without any credential and without any 2FA. Credentials are
 opened only for an interactive run.

@@ -6,6 +6,7 @@ import type {
   Access,
   Account,
   ApiToken,
+  Application,
   Connection,
   Connector,
   Invitation,
@@ -53,8 +54,12 @@ export interface FakeState {
   connectors: Connector[];
   /** The signed-in member's bank connections. */
   connections: Connection[];
+  /** The signed-in member's bank applications. */
+  applications: Application[];
   /** Credentials received by `POST /connections`, for assertions. */
   credentials: string[];
+  /** Application credentials received by `POST /bank-applications`. */
+  applicationCredentials: string[];
   /** Answers received by `POST /challenges/{id}/answer`. */
   answers: string[];
 }
@@ -99,6 +104,7 @@ export function fakeConnection(
   return {
     id: '00000000-0000-7000-8000-0000000000c1',
     connector_id: 'fake-bank',
+    application_id: null,
     source: 'direct',
     schedule: {
       interval_seconds: 21600,
@@ -164,7 +170,9 @@ export function emptyState(): FakeState {
     tokens: [],
     connectors: [FAKE_BANK, ENABLE_BANKING_CONNECTOR],
     connections: [],
+    applications: [],
     credentials: [],
+    applicationCredentials: [],
     answers: [],
   };
 }
@@ -475,12 +483,68 @@ function handleConnections(
     path === '/connectors' ||
     path.startsWith('/connectors/') ||
     path.startsWith('/connections') ||
+    path.startsWith('/bank-applications') ||
     path.startsWith('/challenges/') ||
     path.startsWith('/sync-jobs/');
   if (!syncRoute) return null;
   if (state.syncUnavailable) return error(503, 'sync_unavailable');
   if (method === 'GET' && path === '/connectors') {
     return json(200, state.connectors);
+  }
+  if (method === 'GET' && path === '/bank-applications') {
+    return json(200, state.applications);
+  }
+  if (method === 'POST' && path === '/bank-applications') {
+    const connector = state.connectors.find((c) => c.id === b.connector_id);
+    if (!connector) return error(422, 'unknown_connector');
+    let credential: Record<string, string>;
+    try {
+      credential = JSON.parse(String(b.credential)) as Record<string, string>;
+    } catch {
+      return error(422, 'invalid_credential');
+    }
+    if (!credential.application_id || !credential.private_key) {
+      return error(422, 'invalid_credential');
+    }
+    const application: Application = {
+      id: newId(),
+      connector_id: connector.id,
+      name: String(b.name),
+      created_at: new Date().toISOString(),
+    };
+    state.applicationCredentials.push(String(b.credential));
+    state.applications.push(application);
+    return json(201, application);
+  }
+  const applicationAspsps = /^\/bank-applications\/([^/]+)\/aspsps$/.exec(
+    path,
+  );
+  if (method === 'POST' && applicationAspsps) {
+    const application = state.applications.find(
+      (candidate) => candidate.id === applicationAspsps[1],
+    );
+    if (!application) return error(404, 'not_found');
+    return json(200, ASPSPS);
+  }
+  const applicationCredential =
+    /^\/bank-applications\/([^/]+)\/credential$/.exec(path);
+  if (method === 'PUT' && applicationCredential) {
+    const application = state.applications.find(
+      (candidate) => candidate.id === applicationCredential[1],
+    );
+    if (!application) return error(404, 'not_found');
+    state.applicationCredentials.push(String(b.credential));
+    return json(204);
+  }
+  const applicationMatch = /^\/bank-applications\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && applicationMatch) {
+    const before = state.applications.length;
+    state.applications = state.applications.filter(
+      (candidate) => candidate.id !== applicationMatch[1],
+    );
+    return before === state.applications.length
+      ? error(404, 'not_found')
+      : json(204);
   }
   const aspspsMatch = /^\/connectors\/([^/]+)\/aspsps$/.exec(path);
   if (method === 'POST' && aspspsMatch) {
@@ -519,7 +583,23 @@ function handleConnections(
       string,
       string
     >;
-    const names = connector.credential_fields.map((f) => f.name).sort();
+    const application =
+      typeof b.application === 'string'
+        ? state.applications.find((candidate) => candidate.id === b.application)
+        : undefined;
+    if (typeof b.application === 'string' && !application) {
+      return error(404, 'not_found');
+    }
+    // With an application, the body carries only the bank choice; the
+    // application supplies the rest.
+    const names = connector.credential_fields
+      .map((field) => field.name)
+      .filter(
+        (name) =>
+          !application ||
+          (name !== 'application_id' && name !== 'private_key'),
+      )
+      .sort();
     if (
       JSON.stringify(Object.keys(credential).sort()) !==
         JSON.stringify(names) ||
@@ -532,6 +612,7 @@ function handleConnections(
     const connection = fakeConnection({
       id,
       connector_id: connector.id,
+      application_id: application?.id ?? null,
       source: connector.id === 'enable-banking' ? 'enable_banking' : 'direct',
       latest_job: null,
     });

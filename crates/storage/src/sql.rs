@@ -13,9 +13,10 @@ use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountKind, AccountSource, Action,
-    CategoryId, CategorySource, ClaimStatus, Connection, ConnectionId, Currency, Date, Household,
-    HouseholdId, Money, Permission, Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
-    SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId, normalize_iban,
+    BankApplicationId, CategoryId, CategorySource, ClaimStatus, Connection, ConnectionId, Currency,
+    Date, Household, HouseholdId, Money, Permission, Role, SourceState, SyncJobId, SyncJobStatus,
+    SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId,
+    normalize_iban,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
@@ -29,11 +30,11 @@ use crate::codec::{
 };
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
-    AccountChanges, AccountClaim, ApiToken, ApiTokenId, ClaimDisposition, ConnectionSecrets,
-    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewApiToken, NewConnection, NewInvitation, NewMember,
-    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
+    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
+    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
+    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
@@ -105,6 +106,11 @@ macro_rules! transaction_columns {
 macro_rules! connection_columns {
     () => {
         "id, household_id, owner_user_id, connector_id"
+    };
+}
+macro_rules! bank_application_columns {
+    () => {
+        "id, household_id, owner_user_id, connector_id, name, created_at"
     };
 }
 macro_rules! account_source_columns {
@@ -395,6 +401,17 @@ where
             household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
             owner_user_id: UserId::from_u128(Self::get_id(row, "owner_user_id")?),
             connector_id: row.try_get("connector_id")?,
+        })
+    }
+
+    fn decode_bank_application(row: &DB::Row) -> Result<BankApplication, StoreError> {
+        Ok(BankApplication {
+            id: BankApplicationId::from_u128(Self::get_id(row, "id")?),
+            household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
+            owner_user_id: UserId::from_u128(Self::get_id(row, "owner_user_id")?),
+            connector_id: row.try_get("connector_id")?,
+            name: row.try_get("name")?,
+            created_at: Self::get_ts(row, "created_at")?,
         })
     }
 
@@ -1632,6 +1649,169 @@ where
             Some(row) => Self::get_opt_ts(&row, "consent_valid_until"),
             None => Ok(None),
         }
+    }
+
+    async fn connection_application(
+        &self,
+        id: ConnectionId,
+    ) -> Result<Option<BankApplicationId>, StoreError> {
+        let row = sqlx::query("SELECT application_id FROM bank_connections WHERE id = $1")
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&self.reader)
+            .await?;
+        match row {
+            Some(row) => {
+                Ok(Self::get_opt_id(&row, "application_id")?.map(BankApplicationId::from_u128))
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn set_connection_application(
+        &self,
+        id: ConnectionId,
+        application: Option<BankApplicationId>,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE bank_connections SET application_id = $1 WHERE id = $2")
+            .bind(application.map(|application| Self::id(application.as_u128())))
+            .bind(Self::id(id.as_u128()))
+            .execute(&self.writer)
+            .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    // --- Bank applications -------------------------------------------
+
+    async fn create_bank_application(
+        &self,
+        application: NewBankApplication,
+    ) -> Result<BankApplication, StoreError> {
+        let created = BankApplication {
+            id: BankApplicationId::from_u128(new_id()),
+            household_id: application.household_id,
+            owner_user_id: application.owner_user_id,
+            connector_id: application.connector_id,
+            name: application.name,
+            created_at: now(),
+        };
+        // The owner must already belong to the household (the schema holds
+        // the two references separately).
+        let result = sqlx::query(
+            "INSERT INTO bank_applications \
+             (id, household_id, owner_user_id, connector_id, name, sealed_credentials, created_at) \
+             SELECT $1, $2, $3, $4, $5, $6, $7 FROM users u \
+             WHERE u.id = $3 AND u.household_id = $2",
+        )
+        .bind(Self::id(created.id.as_u128()))
+        .bind(Self::id(created.household_id.as_u128()))
+        .bind(Self::id(created.owner_user_id.as_u128()))
+        .bind(created.connector_id.clone())
+        .bind(created.name.clone())
+        .bind(application.sealed_credentials)
+        .bind(Self::ts(created.created_at))
+        .execute(&self.writer)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::MissingReference);
+        }
+        Ok(created)
+    }
+
+    async fn get_bank_application(
+        &self,
+        id: BankApplicationId,
+    ) -> Result<Option<BankApplication>, StoreError> {
+        sqlx::query(select!(
+            bank_application_columns,
+            "FROM bank_applications WHERE id = $1"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_bank_application)
+        .transpose()
+    }
+
+    async fn list_bank_applications(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+    ) -> Result<Vec<BankApplication>, StoreError> {
+        sqlx::query(select!(
+            bank_application_columns,
+            "FROM bank_applications WHERE household_id = $1 AND owner_user_id = $2 \
+             ORDER BY created_at, id"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .bind(Self::id(owner_user_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_bank_application)
+        .collect()
+    }
+
+    async fn bank_application_secrets(
+        &self,
+        id: BankApplicationId,
+    ) -> Result<Option<BankApplicationSecrets>, StoreError> {
+        let row = sqlx::query("SELECT sealed_credentials FROM bank_applications WHERE id = $1")
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&self.reader)
+            .await?;
+        row.map(|row| {
+            Ok(BankApplicationSecrets {
+                sealed_credentials: row.try_get("sealed_credentials")?,
+            })
+        })
+        .transpose()
+    }
+
+    async fn set_bank_application_credentials(
+        &self,
+        id: BankApplicationId,
+        sealed_credentials: String,
+    ) -> Result<bool, StoreError> {
+        let result =
+            sqlx::query("UPDATE bank_applications SET sealed_credentials = $1 WHERE id = $2")
+                .bind(sealed_credentials)
+                .bind(Self::id(id.as_u128()))
+                .execute(&self.writer)
+                .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn delete_bank_application(
+        &self,
+        owner: UserId,
+        id: BankApplicationId,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "DELETE FROM bank_applications WHERE id = $1 AND owner_user_id = $2 \
+             AND NOT EXISTS (SELECT 1 FROM bank_connections WHERE application_id = $1)",
+        )
+        .bind(Self::id(id.as_u128()))
+        .bind(Self::id(owner.as_u128()))
+        .execute(&self.writer)
+        .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn connections_for_application(
+        &self,
+        application: BankApplicationId,
+    ) -> Result<Vec<Connection>, StoreError> {
+        sqlx::query(select!(
+            connection_columns,
+            "FROM bank_connections WHERE application_id = $1 ORDER BY created_at, id"
+        ))
+        .bind(Self::id(application.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_connection)
+        .collect()
     }
 
     // --- Account sources ---------------------------------------------

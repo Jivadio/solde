@@ -16,14 +16,17 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountId, AccountKind, ClaimStatus, Currency, Date, Money, Permission, Role, SourceState,
-    TransactionStatus, UserId,
+    AccountId, AccountKind, BankApplicationId, ClaimStatus, Currency, Date, Money, Permission,
+    Role, SourceState, TransactionStatus, UserId,
 };
 use solde_services::{
     AccountUpdate, INVITATION_TTL, MAX_AMOUNT_MINOR, NewManualAccount, NewManualTransaction,
     NewMemberInput, ServiceError, ValidationError, Viewer,
 };
-use solde_storage::{NewAccountClaim, NewAccountSource, NewConnection, SqlStore, Store, Timestamp};
+use solde_storage::{
+    NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, SqlStore, Store,
+    Timestamp,
+};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
 const PG_URL_VAR: &str = "SOLDE_TEST_DATABASE_URL";
@@ -153,6 +156,7 @@ on_every_backend!(
     account_edits,
     revoking_invitations,
     connections_belong_to_their_owner,
+    bank_applications_belong_to_their_owner,
 );
 
 // --- Helpers ----------------------------------------------------------
@@ -381,6 +385,83 @@ async fn connections_belong_to_their_owner(store: &dyn Store) {
         .expect("delete");
     assert_not_found(
         solde_services::get_connection(store, &alice, connection.id).await,
+        "deleted",
+    );
+}
+
+/// A bank application is its owner's only: another member cannot list, read
+/// or delete it, and gets the same `NotFound` as for an unknown id. An
+/// application still used by a connection cannot be deleted silently.
+async fn bank_applications_belong_to_their_owner(store: &dyn Store) {
+    let (admin, members) =
+        household(store, &[("Alice Test", "alice@example.test", Role::Member)]).await;
+    let alice = members[0];
+    let application = store
+        .create_bank_application(NewBankApplication {
+            household_id: alice.household_id(),
+            owner_user_id: alice.user_id(),
+            connector_id: "enable-banking".to_owned(),
+            name: "Family application".to_owned(),
+            sealed_credentials: "sealed-fake-application".to_owned(),
+        })
+        .await
+        .expect("application");
+    let unknown = BankApplicationId::from_u128(0xdead);
+
+    let listed = solde_services::list_bank_applications(store, &alice)
+        .await
+        .expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, application.id);
+    assert!(
+        solde_services::list_bank_applications(store, &admin)
+            .await
+            .expect("admin list")
+            .is_empty(),
+        "the admin role grants no access to a member's application"
+    );
+
+    for (id, what) in [(application.id, "another member's"), (unknown, "unknown")] {
+        assert_not_found(
+            solde_services::get_bank_application(store, &admin, id).await,
+            what,
+        );
+        assert_not_found(
+            solde_services::delete_bank_application(store, &admin, id).await,
+            what,
+        );
+    }
+
+    // A connection reusing the application keeps it alive.
+    let connection = store
+        .create_connection(NewConnection {
+            household_id: alice.household_id(),
+            owner_user_id: alice.user_id(),
+            connector_id: "enable-banking".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    store
+        .set_connection_application(connection.id, Some(application.id))
+        .await
+        .expect("link");
+    expect_error(
+        solde_services::delete_bank_application(store, &alice, application.id).await,
+        |err| matches!(err, ServiceError::Conflict),
+        "an application still in use",
+    );
+
+    store
+        .set_connection_application(connection.id, None)
+        .await
+        .expect("unlink");
+    solde_services::delete_bank_application(store, &alice, application.id)
+        .await
+        .expect("delete");
+    assert_not_found(
+        solde_services::get_bank_application(store, &alice, application.id).await,
         "deleted",
     );
 }

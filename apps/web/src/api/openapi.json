@@ -643,6 +643,314 @@
         }
       }
     },
+    "/api/v1/bank-applications": {
+      "get": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The caller's own bank applications, oldest first. Other members'\napplications are never listed.",
+        "operationId": "listBankApplications",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ApplicationDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthorized`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Creates a bank application. Its credentials are checked, sealed at once\nand never sent back. Needs a browser session.",
+        "operationId": "createBankApplication",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateApplicationBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplicationDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`unknown_connector`, `invalid_credential` or `invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bank-applications/{application_id}": {
+      "delete": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Deletes a bank application. An application still used by a connection\nanswers `409`: delete or detach those connections first.",
+        "operationId": "deleteBankApplication",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`application_in_use`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bank-applications/{application_id}/aspsps": {
+      "post": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "The banks a stored application can request consent from, for the \"add a\nbank\" form. The application's signing key never leaves the server. Needs a\nbrowser session.",
+        "operationId": "listBankApplicationAspsps",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ListApplicationAspspsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AspspDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_credential`: the application's id or key was refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`bank_unavailable`: the bank could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`sync_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/bank-applications/{application_id}/credential": {
+      "put": {
+        "tags": [
+          "connections"
+        ],
+        "summary": "Replaces the application's credentials (a rotated key, a new\napplication). Every connection reusing it is re-sealed with the new\nfields; nothing is synced and no consent is renewed. Needs a browser\nsession.",
+        "operationId": "replaceBankApplicationCredential",
+        "parameters": [
+          {
+            "name": "application_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceApplicationCredentialBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Stored"
+          },
+          "403": {
+            "description": "`session_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`invalid_credential` or `invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/challenges/{challenge_id}/answer": {
       "post": {
         "tags": [
@@ -2191,6 +2499,34 @@
           }
         }
       },
+      "ApplicationDto": {
+        "type": "object",
+        "description": "One bank application the caller owns. Only metadata: its credentials never\nleave the server.",
+        "required": [
+          "id",
+          "connector_id",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "description": "The connector it belongs to (see `GET /api/v1/connectors`)."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Label chosen by the owner."
+          }
+        }
+      },
       "AspspDto": {
         "type": "object",
         "description": "A bank an aggregator can request consent from.",
@@ -2293,6 +2629,14 @@
                 "type": "null"
               }
             ]
+          },
+          "application_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The bank application it reuses, if any."
           },
           "challenge": {
             "oneOf": [
@@ -2470,6 +2814,29 @@
           }
         }
       },
+      "CreateApplicationBody": {
+        "type": "object",
+        "description": "A new bank application (OpenAPI description only).",
+        "required": [
+          "connector_id",
+          "name",
+          "credential"
+        ],
+        "properties": {
+          "connector_id": {
+            "type": "string",
+            "description": "A connector id from `GET /api/v1/connectors` that signs its requests."
+          },
+          "credential": {
+            "type": "string",
+            "description": "The application-only fields, as one string: a JSON object with the\nfields shared by every connection (in Enable Banking: `application_id`\nand `private_key`). Sealed at once and never sent back."
+          },
+          "name": {
+            "type": "string",
+            "description": "A label to tell applications apart."
+          }
+        }
+      },
       "CreateConnectionBody": {
         "type": "object",
         "description": "A new bank connection (OpenAPI description only).",
@@ -2478,13 +2845,20 @@
           "credential"
         ],
         "properties": {
+          "application": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A bank application to reuse, from `GET /api/v1/bank-applications`."
+          },
           "connector_id": {
             "type": "string",
             "description": "A connector id from `GET /api/v1/connectors`."
           },
           "credential": {
             "type": "string",
-            "description": "The credential, as one string: a JSON object of the connector's\n`credential_fields` (every field filled, nothing else), serialized.\nSealed at once and never sent back."
+            "description": "The credential, as one string: a JSON object of the connector's\n`credential_fields` (every field filled, nothing else), serialized.\nWhen `application` is set, only the per-connection fields (the bank\nchoice) are needed: the application's stored fields are used. Sealed\nat once and never sent back."
           }
         }
       },
@@ -2715,6 +3089,19 @@
           }
         }
       },
+      "ListApplicationAspspsBody": {
+        "type": "object",
+        "description": "The banks a stored application can request consent from (OpenAPI\ndescription only).",
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional ISO 3166-1 alpha-2 country code, to narrow the list."
+          }
+        }
+      },
       "ListAspspsBody": {
         "type": "object",
         "description": "The banks an aggregator application can request consent from (OpenAPI\ndescription only).",
@@ -2828,6 +3215,19 @@
           },
           "offer": {
             "$ref": "#/components/schemas/OfferDto"
+          }
+        }
+      },
+      "ReplaceApplicationCredentialBody": {
+        "type": "object",
+        "description": "New credentials for a bank application (OpenAPI description only).",
+        "required": [
+          "credential"
+        ],
+        "properties": {
+          "credential": {
+            "type": "string",
+            "description": "The application-only fields, as when creating the application. Sealed\nat once and never sent back. Every connection reusing the application\nis re-sealed with the new fields."
           }
         }
       },

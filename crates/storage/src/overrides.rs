@@ -111,6 +111,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "consent_expiry",
         sql: include_str!("../migrations/postgres/0005_consent_expiry.sql"),
     },
+    Migration {
+        version: 6,
+        name: "bank_applications",
+        sql: include_str!("../migrations/postgres/0006_bank_applications.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -138,6 +143,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 5,
         name: "consent_expiry",
         sql: include_str!("../migrations/sqlite/0005_consent_expiry.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "bank_applications",
+        sql: include_str!("../migrations/sqlite/0006_bank_applications.sql"),
     },
 ];
 

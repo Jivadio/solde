@@ -57,8 +57,10 @@ pub use claims::{
 };
 pub use connections::{
     ConnectionSummary, DEFAULT_SYNC_INTERVAL_SECONDS, MAX_SYNC_INTERVAL_SECONDS,
-    MIN_SYNC_INTERVAL_SECONDS, default_schedule, delete_connection, dismiss_source_proposal,
-    get_connection, get_sync_job, list_connections, owned_connection, set_connection_schedule,
+    MIN_SYNC_INTERVAL_SECONDS, default_schedule, delete_bank_application, delete_connection,
+    dismiss_source_proposal, get_bank_application, get_connection, get_sync_job,
+    list_bank_applications, list_connections, owned_bank_application, owned_connection,
+    set_connection_schedule,
 };
 pub use email::normalize_email;
 pub use error::{MAX_AMOUNT_MINOR, ServiceError, ValidationError};
@@ -77,9 +79,10 @@ pub use viewer::{Viewer, visible_account_ids};
 // The storage types callers need (the API, MCP, the server binary and the
 // sync engine), so they reach the store only through this crate.
 pub use solde_storage::{
-    AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, ClaimDisposition,
-    ClaimStatus, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewConnection, NewSyncJob,
+    AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, BankApplication,
+    BankApplicationId, BankApplicationSecrets, ClaimDisposition, ClaimStatus, ConnectionSecrets,
+    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
+    NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, NewSyncJob,
     SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
     SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
 };

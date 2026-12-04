@@ -137,6 +137,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bank-applications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's own bank applications, oldest first. Other members'
+         *     applications are never listed.
+         */
+        get: operations["listBankApplications"];
+        put?: never;
+        /**
+         * Creates a bank application. Its credentials are checked, sealed at once
+         *     and never sent back. Needs a browser session.
+         */
+        post: operations["createBankApplication"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank-applications/{application_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Deletes a bank application. An application still used by a connection
+         *     answers `409`: delete or detach those connections first.
+         */
+        delete: operations["deleteBankApplication"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank-applications/{application_id}/aspsps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * The banks a stored application can request consent from, for the "add a
+         *     bank" form. The application's signing key never leaves the server. Needs a
+         *     browser session.
+         */
+        post: operations["listBankApplicationAspsps"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/bank-applications/{application_id}/credential": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replaces the application's credentials (a rotated key, a new
+         *     application). Every connection reusing it is re-sealed with the new
+         *     fields; nothing is synced and no consent is renewed. Needs a browser
+         *     session.
+         */
+        put: operations["replaceBankApplicationCredential"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/challenges/{challenge_id}/answer": {
         parameters: {
             query?: never;
@@ -692,6 +779,20 @@ export interface components {
             last_used_at?: string | null;
             name: string;
         };
+        /**
+         * @description One bank application the caller owns. Only metadata: its credentials never
+         *     leave the server.
+         */
+        ApplicationDto: {
+            /** @description The connector it belongs to (see `GET /api/v1/connectors`). */
+            connector_id: string;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Label chosen by the owner. */
+            name: string;
+        };
         /** @description A bank an aggregator can request consent from. */
         AspspDto: {
             /** @description ISO 3166-1 alpha-2 country code, to send as `aspsp_country`. */
@@ -736,6 +837,11 @@ export interface components {
         /** @description One of the caller's bank connections. Only its owner ever sees it. */
         ConnectionDto: {
             active_job?: components["schemas"]["SyncJobDto"] | null;
+            /**
+             * Format: uuid
+             * @description The bank application it reuses, if any.
+             */
+            application_id?: string | null;
             challenge?: components["schemas"]["ChallengeDto"] | null;
             /** @description The connector it uses (see `GET /api/v1/connectors`). */
             connector_id: string;
@@ -798,14 +904,31 @@ export interface components {
             /** @description Label to recognize the token (`"Laptop"`). */
             name: string;
         };
+        /** @description A new bank application (OpenAPI description only). */
+        CreateApplicationBody: {
+            /** @description A connector id from `GET /api/v1/connectors` that signs its requests. */
+            connector_id: string;
+            /**
+             * @description The application-only fields, as one string: a JSON object with the
+             *     fields shared by every connection (in Enable Banking: `application_id`
+             *     and `private_key`). Sealed at once and never sent back.
+             */
+            credential: string;
+            /** @description A label to tell applications apart. */
+            name: string;
+        };
         /** @description A new bank connection (OpenAPI description only). */
         CreateConnectionBody: {
+            /** @description A bank application to reuse, from `GET /api/v1/bank-applications`. */
+            application?: string | null;
             /** @description A connector id from `GET /api/v1/connectors`. */
             connector_id: string;
             /**
              * @description The credential, as one string: a JSON object of the connector's
              *     `credential_fields` (every field filled, nothing else), serialized.
-             *     Sealed at once and never sent back.
+             *     When `application` is set, only the per-connection fields (the bank
+             *     choice) are needed: the application's stored fields are used. Sealed
+             *     at once and never sent back.
              */
             credential: string;
         };
@@ -908,6 +1031,14 @@ export interface components {
             role: components["schemas"]["RoleDto"];
         };
         /**
+         * @description The banks a stored application can request consent from (OpenAPI
+         *     description only).
+         */
+        ListApplicationAspspsBody: {
+            /** @description Optional ISO 3166-1 alpha-2 country code, to narrow the list. */
+            country?: string | null;
+        };
+        /**
          * @description The banks an aggregator application can request consent from (OpenAPI
          *     description only).
          */
@@ -969,6 +1100,15 @@ export interface components {
              */
             broken_since: string;
             offer: components["schemas"]["OfferDto"];
+        };
+        /** @description New credentials for a bank application (OpenAPI description only). */
+        ReplaceApplicationCredentialBody: {
+            /**
+             * @description The application-only fields, as when creating the application. Sealed
+             *     at once and never sent back. Every connection reusing the application
+             *     is re-sealed with the new fields.
+             */
+            credential: string;
         };
         /**
          * @description Instance role of a member.
@@ -1649,6 +1789,255 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    listBankApplications: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplicationDto"][];
+                };
+            };
+            /** @description `unauthorized` */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createBankApplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateApplicationBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplicationDto"];
+                };
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `unknown_connector`, `invalid_credential` or `invalid_body` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteBankApplication: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `application_in_use` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listBankApplicationAspsps: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListApplicationAspspsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AspspDto"][];
+                };
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid_credential`: the application's id or key was refused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `bank_unavailable`: the bank could not be reached */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sync_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    replaceBankApplicationCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                application_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReplaceApplicationCredentialBody"];
+            };
+        };
+        responses: {
+            /** @description Stored */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `session_required` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `invalid_credential` or `invalid_body` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
             };
         };
     };

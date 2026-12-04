@@ -21,6 +21,7 @@ interface Bank {
 
 export function AspspPicker({
   connectorId,
+  applicationId,
   credential,
   ready,
   nameField,
@@ -33,6 +34,8 @@ export function AspspPicker({
   onBusy,
 }: {
   connectorId: string;
+  /** A stored application: its server-side key lists the banks. */
+  applicationId?: string;
   /** The other form fields as one JSON blob, used for this lookup only. */
   credential: string;
   /** Every other field is filled: the lookup has what it needs. */
@@ -52,27 +55,35 @@ export function AspspPicker({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>();
   const [manual, setManual] = useState(false);
-  // The last credential a lookup ran for: editing the application or key
-  // fetches again, but rendering or typing a bank does not.
+  // What the last lookup ran for: a stored application, or the typed
+  // application fields. Editing either fetches again; typing a bank does not.
+  const key = applicationId ? `application:${applicationId}` : credential;
   const attempted = useRef<string>();
   // A newer lookup owns the form: an old response must not overwrite it.
   const generation = useRef(0);
 
   const load = async () => {
     const current = ++generation.current;
-    attempted.current = credential;
+    attempted.current = key;
     setLoading(true);
     onBusy(true);
     setError(undefined);
     // The list belongs to the previous application until the new one answers.
     setBanks(undefined);
     try {
-      const list = await call(
-        api.POST('/api/v1/connectors/{connector_id}/aspsps', {
-          params: { path: { connector_id: connectorId } },
-          body: { credential },
-        }),
-      );
+      const list = applicationId
+        ? await call(
+            api.POST('/api/v1/bank-applications/{application_id}/aspsps', {
+              params: { path: { application_id: applicationId } },
+              body: { country: null },
+            }),
+          )
+        : await call(
+            api.POST('/api/v1/connectors/{connector_id}/aspsps', {
+              params: { path: { connector_id: connectorId } },
+              body: { credential },
+            }),
+          );
       if (generation.current !== current) return;
       setBanks(list);
       setManual(list.length === 0);
@@ -114,23 +125,23 @@ export function AspspPicker({
   useEffect(() => {
     // A different application starts over, even after a failed lookup or a
     // detour through manual entry.
-    if (attempted.current === undefined || attempted.current === credential) {
+    if (attempted.current === undefined || attempted.current === key) {
       return;
     }
     setManual(false);
     setError(undefined);
-  }, [credential]);
+  }, [key]);
 
   useEffect(() => {
     if (!ready || manual || loading) return;
-    if (attempted.current === credential) return;
+    if (attempted.current === key) return;
     // A short pause: the member is usually still typing the application id
     // or pasting the key when the form first becomes ready.
     const timer = window.setTimeout(() => {
       void latestLoad.current();
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [credential, ready, manual, loading]);
+  }, [key, ready, manual, loading]);
 
   const countries = banks
     ? [...new Set(banks.map((bank) => bank.country))].sort()
@@ -144,7 +155,13 @@ export function AspspPicker({
 
   return (
     <>
-      <p className="caption sd-muted">{t('connections.add.banksHint')}</p>
+      <p className="caption sd-muted">
+        {t(
+          applicationId
+            ? 'connections.add.applicationBanksHint'
+            : 'connections.add.banksHint',
+        )}
+      </p>
       <div className="sd-row">
         <Button
           variant="secondary"

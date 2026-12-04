@@ -9,9 +9,9 @@
 
 use chrono::{DateTime, Utc};
 use solde_core_domain::{
-    AccountClaimId, AccountId, AccountKind, ClaimStatus, Currency, Date, HouseholdId, Money, Role,
-    SourceState, SyncJobId, SyncJobStatus, SyncSourceKind, SyncTriggerKind, TransactionStatus,
-    User, UserId,
+    AccountClaimId, AccountId, AccountKind, BankApplicationId, ClaimStatus, Currency, Date,
+    HouseholdId, Money, Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
+    SyncTriggerKind, TransactionStatus, User, UserId,
 };
 
 /// A UTC instant, as stored in `TIMESTAMPTZ` (Postgres) or fixed-width text
@@ -172,6 +172,37 @@ pub struct NewConnection {
 pub struct ConnectionSecrets {
     pub sealed_credentials: String,
     pub sealed_session: Option<String>,
+}
+
+/// A bank application to create: one set of application credentials an owner
+/// reuses across several connections (for example one Enable Banking
+/// application). `sealed_credentials` is the vault envelope of the
+/// application-only fields (no bank/ASPSP choice).
+pub struct NewBankApplication {
+    pub household_id: HouseholdId,
+    pub owner_user_id: UserId,
+    /// Connector manifest id the application belongs to.
+    pub connector_id: String,
+    /// Label chosen by the owner, to tell applications apart in the UI.
+    pub name: String,
+    pub sealed_credentials: String,
+}
+
+/// One bank application, minus its secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BankApplication {
+    pub id: BankApplicationId,
+    pub household_id: HouseholdId,
+    pub owner_user_id: UserId,
+    pub connector_id: String,
+    pub name: String,
+    pub created_at: Timestamp,
+}
+
+/// The sealed credentials of one bank application. No `Debug`: ciphertext
+/// only, but it must never reach a log by accident.
+pub struct BankApplicationSecrets {
+    pub sealed_credentials: String,
 }
 
 /// The source choice of one bank connection (ADR-0001), as stored.

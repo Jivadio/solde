@@ -12,7 +12,9 @@
 //! emails and passwords below are fake.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::str::FromStr as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -23,9 +25,15 @@ use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
-use solde_api::{ApiConfig, SetupCode, TrustedProxies};
-use solde_services::Store;
-use solde_sync_facade::{ConsentCallback, FacadeError};
+use solde_api::{ApiConfig, BoxFuture, SetupCode, SyncBackend, TrustedProxies};
+use solde_core_domain::{BankApplicationId, ConnectionId};
+use solde_services::{BankApplication, NewBankApplication, NewConnection, Store, default_schedule};
+use solde_sync_facade::{
+    AspspInfo, ChallengeView, ConnectorInfo, ConnectorStability, ConsentCallback,
+    CredentialFieldInfo, CredentialFieldKind, EventStream, FacadeError, NewApplicationInput,
+    NewConnectionInput, Requester, SourceChoiceError, SourceKind, SourceStatus, SyncEvent,
+    SyncJobView,
+};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use tower::ServiceExt as _;
 
@@ -48,6 +56,9 @@ enum Db {
     Sqlite,
     Postgres,
 }
+
+/// Builds the sync backend once the store exists.
+type SyncFactory = Box<dyn FnOnce(Arc<dyn Store>) -> Arc<dyn SyncBackend> + 'static>;
 
 /// One API on a fresh database, recording every response body.
 struct TestApi {
@@ -154,6 +165,18 @@ impl Res {
 
 impl TestApi {
     async fn open(db: Db, config: ApiConfig) -> Option<Self> {
+        Self::open_inner(db, config, None).await
+    }
+
+    async fn open_with_sync(
+        db: Db,
+        config: ApiConfig,
+        make_sync: impl FnOnce(Arc<dyn Store>) -> Arc<dyn SyncBackend> + 'static,
+    ) -> Option<Self> {
+        Self::open_inner(db, config, Some(Box::new(make_sync))).await
+    }
+
+    async fn open_inner(db: Db, config: ApiConfig, sync: Option<SyncFactory>) -> Option<Self> {
         let (store, pg) = match db {
             Db::Sqlite => (
                 solde_services::connect("sqlite::memory:")
@@ -186,8 +209,15 @@ impl TestApi {
             .setup_code
             .get_or_insert_with(|| SetupCode::generate().expect("random"));
         let setup_code = code.expose().to_owned();
+        let router = match sync {
+            Some(make_sync) => {
+                let sync = make_sync(Arc::clone(&store));
+                solde_api::router_with_sync(Arc::clone(&store), config, sync).expect("router")
+            }
+            None => solde_api::router(Arc::clone(&store), config).expect("router"),
+        };
         Some(TestApi {
-            router: solde_api::router(Arc::clone(&store), config).expect("router"),
+            router,
             store,
             setup_code,
             pg,
@@ -384,6 +414,256 @@ impl TestApi {
         )
         .await
     }
+
+    /// Mints an API token for the signed-in member and returns its secret.
+    async fn bearer_token(&self, cookie: &str) -> String {
+        let created = self
+            .send(Req::post("/api/v1/tokens", json!({"name": "Test token"})).cookie(cookie))
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+        let secret = created.body["secret"]
+            .as_str()
+            .expect("token secret")
+            .to_owned();
+        self.secret(&solde_services::hash_token(&secret));
+        secret
+    }
+}
+
+/// The smallest sync backend that lets the application routes run: it creates
+/// rows, checks ownership, and answers the source/challenge reads the
+/// connection view needs. The engine's own behaviour is tested in `solde-sync`.
+struct ApplicationsBackend {
+    store: Arc<dyn Store>,
+}
+
+impl ApplicationsBackend {
+    async fn owned_application(
+        &self,
+        requester: Requester,
+        id: BankApplicationId,
+    ) -> Result<BankApplication, FacadeError> {
+        self.store
+            .get_bank_application(id)
+            .await
+            .map_err(|_| FacadeError::NotFound)?
+            .filter(|application| {
+                application.household_id == requester.household
+                    && application.owner_user_id == requester.user
+            })
+            .ok_or(FacadeError::NotFound)
+    }
+}
+
+fn field(name: &str, label: &str, kind: CredentialFieldKind) -> CredentialFieldInfo {
+    CredentialFieldInfo {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        kind,
+    }
+}
+
+impl SyncBackend for ApplicationsBackend {
+    fn request_interactive_sync(
+        &self,
+        _requester: Requester,
+        _connection: ConnectionId,
+    ) -> BoxFuture<'_, Result<SyncJobView, FacadeError>> {
+        Box::pin(async { Err(FacadeError::Unavailable) })
+    }
+
+    fn trigger_background_sync(
+        &self,
+        _requester: Requester,
+        _connection: ConnectionId,
+    ) -> BoxFuture<'_, Result<SyncJobView, FacadeError>> {
+        Box::pin(async { Err(FacadeError::Unavailable) })
+    }
+
+    fn submit_credential(
+        &self,
+        _requester: Requester,
+        _input: solde_sync_facade::CredentialInput,
+    ) -> BoxFuture<'_, Result<(), FacadeError>> {
+        Box::pin(async { Err(FacadeError::Unavailable) })
+    }
+
+    fn get_challenge(
+        &self,
+        _requester: Requester,
+        _connection: ConnectionId,
+    ) -> BoxFuture<'_, Result<Option<ChallengeView>, FacadeError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn answer_challenge(
+        &self,
+        _requester: Requester,
+        _challenge_id: String,
+        _answer: solde_sync_facade::SecretString,
+    ) -> BoxFuture<'_, Result<(), FacadeError>> {
+        Box::pin(async { Err(FacadeError::Unavailable) })
+    }
+
+    fn connectors(&self) -> Vec<ConnectorInfo> {
+        vec![ConnectorInfo {
+            id: "enable-banking".to_owned(),
+            display_name: "Enable Banking".to_owned(),
+            stability: ConnectorStability::Experimental,
+            credential_fields: vec![
+                field(
+                    "application_id",
+                    "Application ID",
+                    CredentialFieldKind::Text,
+                ),
+                field("aspsp_name", "Bank name", CredentialFieldKind::Text),
+                field("aspsp_country", "Bank country", CredentialFieldKind::Text),
+                field(
+                    "private_key",
+                    "Private key",
+                    CredentialFieldKind::SigningKey,
+                ),
+            ],
+        }]
+    }
+
+    fn aspsps(
+        &self,
+        _connector_id: &str,
+        _credential: solde_sync_facade::SecretString,
+        _country: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>> {
+        Box::pin(async { Err(FacadeError::Unavailable) })
+    }
+
+    fn aspsps_for_application(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        _country: Option<String>,
+    ) -> BoxFuture<'_, Result<Vec<AspspInfo>, FacadeError>> {
+        Box::pin(async move {
+            self.owned_application(requester, application).await?;
+            Ok(vec![AspspInfo {
+                name: "Fake Bank".to_owned(),
+                country: "FR".to_owned(),
+            }])
+        })
+    }
+
+    fn create_application(
+        &self,
+        requester: Requester,
+        input: NewApplicationInput,
+    ) -> BoxFuture<'_, Result<BankApplicationId, FacadeError>> {
+        Box::pin(async move {
+            let application = self
+                .store
+                .create_bank_application(NewBankApplication {
+                    household_id: requester.household,
+                    owner_user_id: requester.user,
+                    connector_id: input.connector_id,
+                    name: input.name,
+                    sealed_credentials: "sealed-application".to_owned(),
+                })
+                .await
+                .map_err(|_| FacadeError::Conflict)?;
+            Ok(application.id)
+        })
+    }
+
+    fn replace_application_credential(
+        &self,
+        requester: Requester,
+        application: BankApplicationId,
+        _credential: solde_sync_facade::SecretString,
+    ) -> BoxFuture<'_, Result<(), FacadeError>> {
+        Box::pin(async move {
+            self.owned_application(requester, application).await?;
+            Ok(())
+        })
+    }
+
+    fn create_connection(
+        &self,
+        requester: Requester,
+        input: NewConnectionInput,
+    ) -> BoxFuture<'_, Result<ConnectionId, FacadeError>> {
+        Box::pin(async move {
+            let application = match input.application {
+                Some(id) => Some(self.owned_application(requester, id).await?),
+                None => None,
+            };
+            if let Some(application) = &application
+                && application.connector_id != input.connector_id
+            {
+                return Err(FacadeError::Invalid);
+            }
+            let owner = self
+                .store
+                .get_user(requester.user)
+                .await
+                .map_err(|_| FacadeError::Conflict)?
+                .filter(|user| user.household_id == requester.household)
+                .ok_or(FacadeError::NotFound)?;
+            let connection = self
+                .store
+                .create_connection(NewConnection {
+                    household_id: requester.household,
+                    owner_user_id: owner.id,
+                    connector_id: input.connector_id,
+                    sealed_credentials: "sealed-connection".to_owned(),
+                    sealed_session: None,
+                })
+                .await
+                .map_err(|_| FacadeError::Conflict)?;
+            if let Some(application) = application {
+                self.store
+                    .set_connection_application(connection.id, Some(application.id))
+                    .await
+                    .map_err(|_| FacadeError::Conflict)?;
+            }
+            self.store
+                .set_sync_schedule(default_schedule(connection.id, chrono::Utc::now()))
+                .await
+                .map_err(|_| FacadeError::Conflict)?;
+            Ok(connection.id)
+        })
+    }
+
+    fn source_status(
+        &self,
+        _requester: Requester,
+        _connection: ConnectionId,
+    ) -> BoxFuture<'_, Result<SourceStatus, FacadeError>> {
+        Box::pin(async {
+            Ok(SourceStatus {
+                active: SourceKind::EnableBanking,
+                proposal: None,
+            })
+        })
+    }
+
+    fn choose_source(
+        &self,
+        _requester: Requester,
+        _connection: ConnectionId,
+        _source: SourceKind,
+    ) -> BoxFuture<'_, Result<(), SourceChoiceError>> {
+        Box::pin(async { Err(SourceChoiceError::Facade(FacadeError::Unavailable)) })
+    }
+
+    fn subscribe(&self, _requester: Requester) -> Box<dyn EventStream> {
+        Box::new(NoEvents)
+    }
+}
+
+struct NoEvents;
+
+impl EventStream for NoEvents {
+    fn next(&mut self) -> Pin<Box<dyn Future<Output = Option<SyncEvent>> + Send + '_>> {
+        Box::pin(async { None })
+    }
 }
 
 async fn run_pg(options: &PgConnectOptions, sql: &str) {
@@ -431,6 +711,31 @@ async fn run(db: Db, config: ApiConfig, test: impl AsyncFnOnce(&TestApi)) {
     }
 }
 
+async fn run_with_sync(db: Db, config: ApiConfig, test: impl AsyncFnOnce(&TestApi)) {
+    if let Some(api) =
+        TestApi::open_with_sync(db, config, |store| Arc::new(ApplicationsBackend { store })).await
+    {
+        test(&api).await;
+        api.finish().await;
+    }
+}
+
+/// Runs each listed test on every backend, with the application stub backend.
+macro_rules! on_backends_sync {
+    ($($name:ident),* $(,)?) => {
+        mod sqlite_sync {
+            $(#[tokio::test] async fn $name() {
+                super::run_with_sync(super::Db::Sqlite, Default::default(), super::$name).await;
+            })*
+        }
+        mod postgres_sync {
+            $(#[tokio::test] async fn $name() {
+                super::run_with_sync(super::Db::Postgres, Default::default(), super::$name).await;
+            })*
+        }
+    };
+}
+
 on_backends!(
     setup_runs_once,
     login_logout,
@@ -449,7 +754,228 @@ on_backends!(
     setup_is_rate_limited,
 );
 
+on_backends_sync!(bank_applications_handler_rules);
+
 // --- Tests -------------------------------------------------------------
+
+/// The application routes: an owner's only, secrets never echoed, and an
+/// application still linked cannot be deleted. The stub backend checks
+/// ownership exactly like the engine's directory methods do.
+async fn bank_applications_handler_rules(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, _) = api.join_bob(&alice).await;
+    let bearer = api.bearer_token(&alice).await;
+
+    let created = api
+        .send(
+            Req::post(
+                "/api/v1/bank-applications",
+                json!({
+                    "connector_id": "enable-banking",
+                    "name": "Alice application",
+                    "credential": "{\"application_id\":\"app-1\",\"private_key\":\"not-a-real-key\"}",
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let application = created.body["id"]
+        .as_str()
+        .expect("application id")
+        .to_owned();
+    assert_eq!(created.body["name"], "Alice application");
+    let body = created.body.to_string();
+    for forbidden in ["credential", "private_key", "sealed"] {
+        assert!(
+            !body.contains(forbidden),
+            "the response must not echo an application credential"
+        );
+    }
+
+    // A bearer token proves who asks, but never submits an application secret.
+    let as_bearer = api
+        .send(
+            Req::post(
+                "/api/v1/bank-applications",
+                json!({
+                    "connector_id": "enable-banking",
+                    "name": "Token application",
+                    "credential": "{\"application_id\":\"app-2\",\"private_key\":\"not-a-real-key\"}",
+                }),
+            )
+            .bearer(&bearer),
+        )
+        .await;
+    assert_eq!(as_bearer.status, StatusCode::FORBIDDEN);
+    assert_eq!(as_bearer.code(), "session_required");
+    let rotate = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/bank-applications/{application}/credential"),
+            )
+            .json(json!({"credential": "{}"}))
+            .bearer(&bearer),
+        )
+        .await;
+    assert_eq!(rotate.status, StatusCode::FORBIDDEN);
+    assert_eq!(rotate.code(), "session_required");
+    let banks = api
+        .send(
+            Req::post(
+                &format!("/api/v1/bank-applications/{application}/aspsps"),
+                json!({}),
+            )
+            .bearer(&bearer),
+        )
+        .await;
+    assert_eq!(banks.status, StatusCode::FORBIDDEN);
+    assert_eq!(banks.code(), "session_required");
+
+    // Another member sees neither the application nor its banks, and cannot
+    // attach it to a connection.
+    let bob_list = api
+        .send(Req::get("/api/v1/bank-applications").cookie(&bob))
+        .await;
+    assert_eq!(bob_list.status, StatusCode::OK);
+    assert_eq!(bob_list.body, json!([]));
+    let alice_list = api
+        .send(Req::get("/api/v1/bank-applications").cookie(&alice))
+        .await;
+    assert_eq!(alice_list.status, StatusCode::OK);
+    assert_eq!(alice_list.body.as_array().map(Vec::len), Some(1));
+    assert!(!alice_list.body.to_string().contains("sealed"));
+
+    let bob_delete = format!("/api/v1/bank-applications/{application}");
+    let bob_delete = api
+        .send(
+            Req::new(Method::DELETE, &bob_delete)
+                .json(json!({}))
+                .cookie(&bob),
+        )
+        .await;
+    assert_eq!(
+        bob_delete.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        bob_delete.body
+    );
+    let bob_rotate = format!("/api/v1/bank-applications/{application}/credential");
+    let bob_rotate = api
+        .send(
+            Req::new(Method::PUT, &bob_rotate)
+                .json(json!({"credential": "{}"}))
+                .cookie(&bob),
+        )
+        .await;
+    assert_eq!(
+        bob_rotate.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        bob_rotate.body
+    );
+    let bob_banks = format!("/api/v1/bank-applications/{application}/aspsps");
+    let bob_banks = api
+        .send(Req::post(&bob_banks, json!({})).cookie(&bob))
+        .await;
+    assert_eq!(
+        bob_banks.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        bob_banks.body
+    );
+    let bob_connection = api
+        .send(
+            Req::post(
+                "/api/v1/connections",
+                json!({
+                    "connector_id": "enable-banking",
+                    "application": application,
+                    "credential": "{\"aspsp_name\":\"Fake Bank\",\"aspsp_country\":\"FR\"}",
+                }),
+            )
+            .cookie(&bob),
+        )
+        .await;
+    assert_eq!(
+        bob_connection.status,
+        StatusCode::NOT_FOUND,
+        "{:?}",
+        bob_connection.body
+    );
+
+    // The owner links a connection; the application is then in use.
+    let connection = api
+        .send(
+            Req::post(
+                "/api/v1/connections",
+                json!({
+                    "connector_id": "enable-banking",
+                    "application": application,
+                    "credential": "{\"aspsp_name\":\"Fake Bank\",\"aspsp_country\":\"FR\"}",
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        connection.status,
+        StatusCode::CREATED,
+        "{:?}",
+        connection.body
+    );
+    assert_eq!(
+        connection.body["application_id"].as_str(),
+        Some(application.as_str())
+    );
+    let connection_id = connection.body["id"].as_str().expect("connection id");
+
+    let in_use = api
+        .send(
+            Req::new(
+                Method::DELETE,
+                &format!("/api/v1/bank-applications/{application}"),
+            )
+            .json(json!({}))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(in_use.status, StatusCode::CONFLICT);
+    assert_eq!(in_use.code(), "application_in_use");
+
+    // Disconnecting it frees the application for deletion.
+    let disconnected = api
+        .send(
+            Req::new(
+                Method::DELETE,
+                &format!("/api/v1/connections/{connection_id}"),
+            )
+            .json(json!({}))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(disconnected.status, StatusCode::NO_CONTENT);
+    let deleted = api
+        .send(
+            Req::new(
+                Method::DELETE,
+                &format!("/api/v1/bank-applications/{application}"),
+            )
+            .json(json!({}))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let unknown = api
+        .send(
+            Req::new(Method::DELETE, "/api/v1/bank-applications/not-an-id")
+                .json(json!({}))
+                .cookie(&alice),
+        )
+        .await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+}
 
 /// A desktop host runs the router in its own process and keeps the session
 /// token on the Rust side: it injects a request extension instead of a cookie.

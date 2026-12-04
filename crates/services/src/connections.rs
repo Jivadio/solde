@@ -12,8 +12,8 @@
 //! `solde-sync-facade`; everything here only reads and writes the store.
 
 use chrono::Utc;
-use solde_core_domain::{Connection, ConnectionId, SyncJobId};
-use solde_storage::{ConnectionSourceState, Store, SyncJob, SyncSchedule};
+use solde_core_domain::{BankApplicationId, Connection, ConnectionId, SyncJobId};
+use solde_storage::{BankApplication, ConnectionSourceState, Store, SyncJob, SyncSchedule};
 
 use crate::{ServiceError, Timestamp, ValidationError, Viewer};
 
@@ -44,6 +44,8 @@ pub struct ConnectionSummary {
     /// it announced it. The UI derives its renewal notices from this; a past
     /// instant on a healthy session means "unknown", not "expired".
     pub consent_valid_until: Option<Timestamp>,
+    /// The bank application this connection reuses, if any.
+    pub application: Option<BankApplicationId>,
 }
 
 /// The connection, if the viewer owns it in their household.
@@ -200,6 +202,63 @@ async fn summary(
             .await?
             .ok_or(ServiceError::NotFound)?,
         consent_valid_until: store.connection_consent_expiry(id).await?,
+        application: store.connection_application(id).await?,
         connection,
     })
+}
+
+/// The application, if the viewer owns it in their household.
+/// [`ServiceError::NotFound`] otherwise, the same as an unknown id.
+pub async fn owned_bank_application(
+    store: &dyn Store,
+    viewer: &Viewer,
+    id: BankApplicationId,
+) -> Result<BankApplication, ServiceError> {
+    store
+        .get_bank_application(id)
+        .await?
+        .filter(|application| {
+            application.household_id == viewer.household_id()
+                && application.owner_user_id == viewer.user_id()
+        })
+        .ok_or(ServiceError::NotFound)
+}
+
+/// The viewer's own applications, oldest first. Other members' applications
+/// are never listed.
+pub async fn list_bank_applications(
+    store: &dyn Store,
+    viewer: &Viewer,
+) -> Result<Vec<BankApplication>, ServiceError> {
+    Ok(store
+        .list_bank_applications(viewer.household_id(), viewer.user_id())
+        .await?)
+}
+
+/// One of the viewer's applications, without its secret.
+pub async fn get_bank_application(
+    store: &dyn Store,
+    viewer: &Viewer,
+    id: BankApplicationId,
+) -> Result<BankApplication, ServiceError> {
+    owned_bank_application(store, viewer, id).await
+}
+
+/// Deletes one of the viewer's applications. An application still used by a
+/// connection cannot be deleted: the owner must detach or delete those
+/// connections first, so nothing drops silently.
+pub async fn delete_bank_application(
+    store: &dyn Store,
+    viewer: &Viewer,
+    id: BankApplicationId,
+) -> Result<(), ServiceError> {
+    owned_bank_application(store, viewer, id).await?;
+    if !store.connections_for_application(id).await?.is_empty() {
+        return Err(ServiceError::Conflict);
+    }
+    if store.delete_bank_application(viewer.user_id(), id).await? {
+        Ok(())
+    } else {
+        Err(ServiceError::NotFound)
+    }
 }

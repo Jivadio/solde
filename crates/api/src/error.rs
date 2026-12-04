@@ -68,6 +68,8 @@ pub(crate) enum ApiError {
     EnableBankingRequired,
     /// An Enable Banking connection has no source to choose.
     NotADirectConnection,
+    /// A bank application still used by a connection.
+    ApplicationInUse,
     /// No switch proposal stands for this connection.
     NoProposal,
     /// This server runs without the sync engine.
@@ -234,6 +236,11 @@ impl ApiError {
                 S::CONFLICT,
                 "not_a_direct_connection",
                 "an Enable Banking connection has no source to choose",
+            ),
+            ApiError::ApplicationInUse => (
+                S::CONFLICT,
+                "application_in_use",
+                "connections still use this application",
             ),
             ApiError::NoProposal => (
                 S::CONFLICT,
