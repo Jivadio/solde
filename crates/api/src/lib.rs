@@ -47,7 +47,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::http::{HeaderValue, header};
 use axum::response::Response;
-use axum::routing::{any, get, post, put};
+use axum::routing::{any, get, patch, post, put};
 use solde_services::Store;
 use solde_sync_facade::ConsentCallback;
 use utoipa::OpenApi;
@@ -111,7 +111,9 @@ fn build(
     config: ApiConfig,
     sync: Option<Arc<dyn SyncBackend>>,
 ) -> Result<Router, InitError> {
-    use routes::{accounts, applications, connections, connectors, household, session, tokens};
+    use routes::{
+        accounts, applications, categories, connections, connectors, household, session, tokens,
+    };
 
     let api = Router::new()
         .route("/meta", get(session::meta))
@@ -144,6 +146,28 @@ fn build(
         .route(
             "/accounts/{account_id}/transactions",
             get(accounts::transactions).post(accounts::create_transaction_handler),
+        )
+        .route(
+            "/transactions/{transaction_id}",
+            patch(accounts::categorize_transaction_handler),
+        )
+        .route(
+            "/categories",
+            get(categories::list).post(categories::create),
+        )
+        .route("/categories/manage", get(categories::manage))
+        .route("/categories/{category_id}", patch(categories::update))
+        .route(
+            "/categories/{category_id}/archive",
+            post(categories::archive),
+        )
+        .route(
+            "/categories/{category_id}/restore",
+            post(categories::restore),
+        )
+        .route(
+            "/categories/{category_id}/promote",
+            post(categories::promote),
         )
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{token_id}", axum::routing::delete(tokens::delete))
@@ -282,6 +306,14 @@ async fn api_headers(mut response: Response) -> Response {
         routes::accounts::revoke,
         routes::accounts::transactions,
         routes::accounts::create_transaction_handler,
+        routes::accounts::categorize_transaction_handler,
+        routes::categories::list,
+        routes::categories::manage,
+        routes::categories::create,
+        routes::categories::update,
+        routes::categories::archive,
+        routes::categories::restore,
+        routes::categories::promote,
         routes::tokens::list,
         routes::tokens::create,
         routes::tokens::delete,
@@ -308,7 +340,15 @@ async fn api_headers(mut response: Response) -> Response {
         routes::connectors::callback,
         routes::connectors::aspsps,
     ),
-    components(schemas(sync_dto::SyncEventDto)),
+    components(schemas(
+        sync_dto::SyncEventDto,
+        dto::CategoryDto,
+        dto::TransactionCategoryDto,
+        dto::TransactionDto,
+        dto::CreateCategoryRequest,
+        dto::UpdateCategoryRequest,
+        dto::CategorizeTransactionRequest,
+    )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = [])),
     tags(
@@ -318,6 +358,7 @@ async fn api_headers(mut response: Response) -> Response {
         (name = "accounts", description = "Manual accounts"),
         (name = "sharing", description = "Who may see and change an account"),
         (name = "transactions", description = "Manual transactions"),
+        (name = "categories", description = "Flat budget categories: household-wide or personal"),
         (name = "tokens", description = "API tokens for bearer authentication"),
         (name = "connections", description = "Bank connections, sync jobs, 2FA challenges and sync events"),
         (name = "connectors", description = "Bank consent callbacks and bank lists"),

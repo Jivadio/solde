@@ -33,6 +33,7 @@
 
 mod accounts;
 mod auth;
+mod categories;
 mod claims;
 mod connections;
 mod email;
@@ -50,6 +51,12 @@ pub use accounts::{
 pub use auth::{
     CreatedApiToken, OpenedSession, SESSION_TTL, api_token_viewer, close_session, create_api_token,
     delete_api_token, find_credentials, list_api_tokens, open_session, session_viewer,
+};
+pub use categories::{
+    CategoryUpdate, ColorChoice, NewCategoryInput, archive_category, categorize_transaction,
+    create_household_category, create_personal_category, list_all_categories, list_categories,
+    promote_category, renderable_categories, renderable_category, restore_category,
+    update_category,
 };
 pub use claims::{
     OwnedClaim, PendingClaim, accept_claim, list_claims_for_owner, list_claims_for_requester,

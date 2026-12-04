@@ -322,6 +322,104 @@ describe('accounts and transactions', () => {
     await waitFor(() => expect(balance).toHaveTextContent('€1,228.00'));
   });
 
+  it('opens a transaction to show its details and change its category', async () => {
+    const user = userEvent.setup();
+    const { requests } = installFakeApi(sharedHousehold(JANE.user.id));
+    renderApp(`/accounts/${JOINT.id}`);
+
+    await user.click(await screen.findByRole('button', { name: /Groceries/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Transaction' });
+    expect(within(dialog).getByText('−€42.90')).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('Category')).toHaveDisplayValue(
+      'No category',
+    );
+
+    const salary = '00000000-0000-7000-8000-0000000000c2';
+    await user.selectOptions(
+      within(dialog).getByLabelText('Category'),
+      salary,
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Save the category' }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+    expect(
+      requests.find(
+        (r) =>
+          r.method === 'PATCH' &&
+          r.path === '/transactions/00000000-0000-7000-8000-0000000000t1',
+      ),
+    ).toMatchObject({ body: { category_id: salary } });
+    expect(await screen.findByText('Salary')).toBeInTheDocument();
+  });
+
+  it('shows the category but not the picker to a read-only viewer', async () => {
+    const user = userEvent.setup();
+    installFakeApi(sharedHousehold(JOHN.user.id));
+    renderApp(`/accounts/${JOINT.id}`);
+
+    await user.click(await screen.findByRole('button', { name: /Groceries/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Transaction' });
+    expect(
+      within(dialog).queryByLabelText('Category'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/only someone with edit access/),
+    ).toBeInTheDocument();
+  });
+
+  it('lets an admin share a personal category from its transaction', async () => {
+    const user = userEvent.setup();
+    const state = sharedHousehold(JANE.user.id);
+    const personal = {
+      id: '00000000-0000-7000-8000-0000000000c3',
+      scope: 'personal' as const,
+      owner_user_id: JOHN.user.id,
+      key: null,
+      name: 'Vinted',
+      kind: 'income' as const,
+      color: 'teal',
+      archived: false,
+    };
+    state.categories.push(personal);
+    const row = state.transactions[JOINT.id]?.[0];
+    if (!row) throw new Error('fixture row');
+    row.category = {
+      id: personal.id,
+      key: null,
+      name: personal.name,
+      kind: personal.kind,
+      color: personal.color,
+      archived: false,
+      scope: 'personal',
+      owner_user_id: JOHN.user.id,
+    };
+    const { requests } = installFakeApi(state);
+    renderApp(`/accounts/${JOINT.id}`);
+
+    await user.click(await screen.findByRole('button', { name: /Groceries/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Transaction' });
+    await user.click(
+      within(dialog).getByRole('button', {
+        name: 'Share with the household',
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+    expect(
+      requests.find(
+        (r) =>
+          r.method === 'POST' &&
+          r.path === `/categories/${personal.id}/promote`,
+      ),
+    ).toBeDefined();
+  });
+
   it('refuses a balance it cannot read, inside the dialog', async () => {
     const user = userEvent.setup();
     const { requests } = installFakeApi(

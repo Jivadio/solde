@@ -10,18 +10,19 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use solde_core_domain::{
-    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId,
-    Connection, ConnectionId, Date, Household, HouseholdId, Permission, SyncJobId, SyncSourceKind,
-    Transaction, TransactionId, User, UserId,
+    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId, Category,
+    CategoryId, Connection, ConnectionId, Date, Household, HouseholdId, Permission, SyncJobId,
+    SyncSourceKind, Transaction, TransactionId, User, UserId,
 };
 
 use crate::StoreError;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
-    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
-    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
+    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewBankApplication, NewCategory, NewConnection, NewInvitation, NewMember,
+    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -295,6 +296,58 @@ pub trait Store: Send + Sync {
         &self,
         household_id: HouseholdId,
     ) -> Result<HashMap<AccountId, i128>, StoreError>;
+
+    // --- Categories ---------------------------------------------------
+
+    /// Records a category. [`StoreError::Conflict`] when the household
+    /// already has a default category with the same key.
+    async fn create_category(&self, category: NewCategory) -> Result<Category, StoreError>;
+
+    /// One category, archived or not, whatever its scope.
+    async fn get_category(&self, id: CategoryId) -> Result<Option<Category>, StoreError>;
+
+    /// Every category of the household, whatever its scope and archived
+    /// state, oldest first. `services` filters what the viewer may pick or
+    /// manage.
+    async fn list_categories(&self, household_id: HouseholdId)
+    -> Result<Vec<Category>, StoreError>;
+
+    /// Renames, retypes or recolours a category. [`StoreError::NotFound`] for
+    /// an unknown id.
+    async fn update_category(
+        &self,
+        id: CategoryId,
+        changes: CategoryChanges,
+    ) -> Result<Category, StoreError>;
+
+    /// Hides a category from the pickers. Never deletes it: transactions keep
+    /// pointing at it. Idempotent. [`StoreError::NotFound`] for an unknown id.
+    async fn archive_category(&self, id: CategoryId) -> Result<Category, StoreError>;
+
+    /// Shows an archived category in the pickers again. Idempotent.
+    /// [`StoreError::NotFound`] for an unknown id.
+    async fn unarchive_category(&self, id: CategoryId) -> Result<Category, StoreError>;
+
+    /// Makes a personal category household-wide, in place: the id and every
+    /// transaction already pointing at it are unchanged. Idempotent on a
+    /// household category. [`StoreError::NotFound`] for an unknown id.
+    async fn promote_category(&self, id: CategoryId) -> Result<Category, StoreError>;
+
+    /// Sets (or clears) the category of a transaction and marks it as set by
+    /// hand. `actor`'s grant is checked inside the write transaction
+    /// ([`StoreError::NotFound`] when the account is invisible to them,
+    /// [`StoreError::Forbidden`] without
+    /// [`Recategorize`](solde_core_domain::Action::Recategorize)), and so is
+    /// the category itself (same household, live, household-wide or the
+    /// actor's own): another member's personal category answers
+    /// [`StoreError::NotFound`]. [`StoreError::NotFound`] for an unknown
+    /// transaction too.
+    async fn set_transaction_category(
+        &self,
+        actor: UserId,
+        id: TransactionId,
+        category: Option<CategoryId>,
+    ) -> Result<Transaction, StoreError>;
 
     // --- Bank connections --------------------------------------------
 

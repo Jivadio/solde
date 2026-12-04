@@ -4,7 +4,7 @@
 
 Solde **reads** your accounts and never moves money: no transfers, no payments. Its job is to show you, in three seconds, where you stand.
 
-> **Early days, come build it with us!** The project has just started: the repository skeleton, CI, the connector SDK (with a fake demo bank), the household model, the PostgreSQL/SQLite storage layer, the household use cases (accounts, sharing, manual transactions), the REST API behind them (sign-in, invitations, accounts, sharing, and the bank connection routes) and the web app, with its Banks page, are in place, and you can run them with `docker compose up` (see [docs/self-hosting.md](docs/self-hosting.md)). Bank connections and the other features below are plans, not things you can use yet. Please don't point it at real bank credentials for now.
+> **Early days, come build it with us!** The project has just started: the repository skeleton, CI, the connector SDK (with a fake demo bank), the household model, the PostgreSQL/SQLite storage layer, the household use cases (accounts, sharing, manual transactions, flat categories), the REST API behind them (sign-in, invitations, accounts, sharing, categories, and the bank connection routes) and the web app, with its Banks and Categories pages, are in place, and you can run them with `docker compose up` (see [docs/self-hosting.md](docs/self-hosting.md)). Bank connections and the other features below are plans, not things you can use yet. Please don't point it at real bank credentials for now.
 
 <!-- Screenshots: none yet. Placeholder until the first usable release (0.1.0). -->
 *Screenshots: not available yet.*
@@ -24,7 +24,7 @@ Solde **reads** your accounts and never moves money: no transfers, no payments. 
 - Household with multiple users; private and joint accounts; no leakage between members.
 - Direct bank connectors with daily sync and 2FA/SCA relayed in the UI.
 - Enable Banking as a user-selectable alternative source.
-- Monthly budgets, categorisation rules, manual recategorisation.
+- Monthly budgets, categorisation rules.
 - Net worth history, unrealised gains, TWR/IRR, dividends, asset allocation, daily quotes, manual assets.
 - MCP server with scoped tokens (read-only presets, audit log).
 - Desktop app (Tauri): remote client mode, or local mode with SQLite and the same connectors.

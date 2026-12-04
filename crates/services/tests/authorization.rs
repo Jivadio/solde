@@ -16,12 +16,12 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountId, AccountKind, BankApplicationId, ClaimStatus, Currency, Date, Money, Permission,
-    Role, SourceState, TransactionStatus, UserId,
+    AccountId, AccountKind, BankApplicationId, CategoryColor, CategoryKind, ClaimStatus, Currency,
+    Date, Money, Permission, Role, SourceState, TransactionStatus, UserId,
 };
 use solde_services::{
-    AccountUpdate, INVITATION_TTL, MAX_AMOUNT_MINOR, NewManualAccount, NewManualTransaction,
-    NewMemberInput, ServiceError, ValidationError, Viewer,
+    AccountUpdate, CategoryUpdate, ColorChoice, INVITATION_TTL, MAX_AMOUNT_MINOR, NewCategoryInput,
+    NewManualAccount, NewManualTransaction, NewMemberInput, ServiceError, ValidationError, Viewer,
 };
 use solde_storage::{
     NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, SqlStore, Store,
@@ -141,6 +141,7 @@ macro_rules! on_every_backend {
 }
 
 on_every_backend!(
+    categories_are_shared_or_personal,
     ac2_private_and_joint_accounts,
     sharing_rules,
     bootstrap_and_invitations,
@@ -192,6 +193,7 @@ fn spending(minor: i64, label: &str) -> NewManualTransaction {
         amount: Money::from_minor(minor, Currency::EUR),
         label: label.to_owned(),
         status: TransactionStatus::Booked,
+        category: None,
     }
 }
 
@@ -253,6 +255,208 @@ fn expect_error<T>(
 }
 
 // --- Scenarios --------------------------------------------------------
+
+/// Categories: the default catalog, personal ones private to their owner,
+/// the household ones shared, and a promotion that keeps the id.
+async fn categories_are_shared_or_personal(store: &dyn Store) {
+    let (admin, members) = household(
+        store,
+        &[
+            ("Alice Test", "alice@example.test", Role::Member),
+            ("Bob Test", "bob@example.test", Role::Member),
+        ],
+    )
+    .await;
+    let alice = members[0];
+    let bob = members[1];
+
+    // Every member starts with the default catalog, seeded once.
+    let alice_list = solde_services::list_categories(store, &alice)
+        .await
+        .expect("list");
+    assert_eq!(
+        alice_list.len(),
+        solde_categorization::default_categories().len(),
+        "the default catalog is seeded"
+    );
+    assert!(
+        alice_list
+            .iter()
+            .any(|c| c.key.as_deref() == Some("groceries"))
+    );
+    assert_eq!(
+        solde_services::list_categories(store, &bob)
+            .await
+            .expect("list")
+            .len(),
+        alice_list.len(),
+        "seeding is idempotent"
+    );
+
+    // Alice creates a personal category; Bob never sees it in his picker.
+    let personal = solde_services::create_personal_category(
+        store,
+        &alice,
+        NewCategoryInput {
+            name: "Vinted sale".to_owned(),
+            kind: CategoryKind::Income,
+            color: ColorChoice::Palette(CategoryColor::Teal),
+        },
+    )
+    .await
+    .expect("personal category");
+    assert!(
+        solde_services::list_categories(store, &bob)
+            .await
+            .expect("bob list")
+            .iter()
+            .all(|category| category.id != personal.id)
+    );
+    assert_not_found(
+        solde_services::update_category(
+            store,
+            &bob,
+            personal.id,
+            CategoryUpdate {
+                name: Some("Hijacked".to_owned()),
+                ..CategoryUpdate::default()
+            },
+        )
+        .await,
+        "another member's personal category never leaks",
+    );
+
+    // Alice shares an account with Bob (write) and categorizes one entry.
+    let account =
+        solde_services::create_account(store, &alice, account("Joint account", Currency::EUR))
+            .await
+            .expect("account")
+            .account;
+    solde_services::share_account(store, &alice, account.id, bob.user_id(), Permission::Write)
+        .await
+        .expect("share");
+    let transaction = solde_services::create_transaction(
+        store,
+        &alice,
+        account.id,
+        NewManualTransaction {
+            category: Some(personal.id),
+            ..spending(-1_000, "Fake sale")
+        },
+    )
+    .await
+    .expect("categorize on creation");
+    assert_eq!(transaction.category, Some(personal.id));
+
+    // Bob sees the same category on the shared transaction, but cannot pick it.
+    let seen = solde_services::list_transactions(store, &bob, account.id, 10)
+        .await
+        .expect("bob reads the shared account");
+    assert_eq!(seen[0].category, Some(personal.id));
+    assert_not_found(
+        solde_services::create_transaction(
+            store,
+            &bob,
+            account.id,
+            NewManualTransaction {
+                category: Some(personal.id),
+                ..spending(-1_000, "Fake copy")
+            },
+        )
+        .await,
+        "Bob cannot pick Alice's personal category",
+    );
+    assert_not_found(
+        solde_services::categorize_transaction(store, &bob, transaction.id, Some(personal.id))
+            .await,
+        "Bob cannot reclassify with Alice's personal category",
+    );
+
+    // Only an admin promotes, and the id does not change.
+    assert_forbidden(
+        solde_services::create_household_category(
+            store,
+            &alice,
+            NewCategoryInput {
+                name: "Shared".to_owned(),
+                kind: CategoryKind::Expense,
+                color: ColorChoice::Palette(CategoryColor::Pine),
+            },
+        )
+        .await,
+        "a member cannot create a household category",
+    );
+    assert_forbidden(
+        solde_services::promote_category(store, &alice, personal.id).await,
+        "a member cannot promote",
+    );
+    let promoted = solde_services::promote_category(store, &admin, personal.id)
+        .await
+        .expect("promote");
+    assert_eq!(promoted.id, personal.id);
+    assert!(
+        solde_services::list_categories(store, &bob)
+            .await
+            .expect("bob list")
+            .iter()
+            .any(|category| category.id == personal.id)
+    );
+
+    // Archiving hides it from the pickers but keeps it on the transaction.
+    solde_services::archive_category(store, &admin, personal.id)
+        .await
+        .expect("archive");
+    assert!(
+        solde_services::list_categories(store, &bob)
+            .await
+            .expect("bob list")
+            .iter()
+            .all(|category| category.id != personal.id)
+    );
+    assert_eq!(
+        store
+            .get_transaction(transaction.id)
+            .await
+            .expect("get")
+            .expect("exists")
+            .category,
+        Some(personal.id)
+    );
+    assert_eq!(
+        solde_services::list_all_categories(store, &admin)
+            .await
+            .expect("admin view")
+            .iter()
+            .filter(|category| category.id == personal.id && category.archived)
+            .count(),
+        1,
+        "the admin view still shows archived categories"
+    );
+    // Restoring offers it again, same id.
+    let restored = solde_services::restore_category(store, &admin, personal.id)
+        .await
+        .expect("restore");
+    assert!(!restored.archived);
+    assert_eq!(restored.id, personal.id);
+    assert!(
+        solde_services::list_categories(store, &bob)
+            .await
+            .expect("bob list")
+            .iter()
+            .any(|category| category.id == personal.id)
+    );
+    assert_forbidden(
+        solde_services::list_all_categories(store, &bob).await,
+        "members have no management view",
+    );
+
+    // Clearing the shared categorization needs Write only, even though the
+    // category was Alice's personal one.
+    let cleared = solde_services::categorize_transaction(store, &bob, transaction.id, None)
+        .await
+        .expect("a writer may clear the shared category");
+    assert_eq!(cleared.category, None);
+}
 
 /// A bank connection is its owner's only: another member, the admin
 /// included, cannot list, read, schedule, dismiss or delete it, and gets the

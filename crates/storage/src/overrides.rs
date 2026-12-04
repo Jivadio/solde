@@ -116,6 +116,16 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "bank_applications",
         sql: include_str!("../migrations/postgres/0006_bank_applications.sql"),
     },
+    Migration {
+        version: 7,
+        name: "categories",
+        sql: include_str!("../migrations/postgres/0007_categories.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "category_custom_color",
+        sql: include_str!("../migrations/postgres/0008_category_custom_color.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -148,6 +158,16 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 6,
         name: "bank_applications",
         sql: include_str!("../migrations/sqlite/0006_bank_applications.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "categories",
+        sql: include_str!("../migrations/sqlite/0007_categories.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "category_custom_color",
+        sql: include_str!("../migrations/sqlite/0008_category_custom_color.sql"),
     },
 ];
 

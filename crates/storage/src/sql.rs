@@ -13,28 +13,30 @@ use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountKind, AccountSource, Action,
-    BankApplicationId, CategoryId, CategorySource, ClaimStatus, Connection, ConnectionId, Currency,
-    Date, Household, HouseholdId, Money, Permission, Role, SourceState, SyncJobId, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId,
-    normalize_iban,
+    BankApplicationId, Category, CategoryId, CategoryScope, CategorySource, ClaimStatus,
+    Connection, ConnectionId, Currency, CustomColor, Date, Household, HouseholdId, Money,
+    Permission, Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind, SyncTriggerKind,
+    Transaction, TransactionId, TransactionStatus, User, UserId, normalize_iban,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
 use crate::StoreError;
 use crate::codec::{
-    category_source_from_text, category_source_to_text, claim_status_from_text,
-    claim_status_to_text, date_from_db, date_to_db, job_status_from_text, job_status_to_text,
-    permission_from_text, permission_to_text, role_from_text, role_to_text, source_state_from_text,
-    source_state_to_text, status_from_text, status_to_text, sync_source_from_text,
-    sync_source_to_text, trigger_kind_from_text, trigger_kind_to_text,
+    category_color_from_text, category_kind_from_text, category_source_from_text,
+    category_source_to_text, claim_status_from_text, claim_status_to_text, date_from_db,
+    date_to_db, job_status_from_text, job_status_to_text, permission_from_text, permission_to_text,
+    role_from_text, role_to_text, source_state_from_text, source_state_to_text, status_from_text,
+    status_to_text, sync_source_from_text, sync_source_to_text, trigger_kind_from_text,
+    trigger_kind_to_text,
 };
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
-    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
-    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
+    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewBankApplication, NewCategory, NewConnection, NewInvitation, NewMember,
+    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
@@ -106,6 +108,11 @@ macro_rules! transaction_columns {
 macro_rules! connection_columns {
     () => {
         "id, household_id, owner_user_id, connector_id"
+    };
+}
+macro_rules! category_columns {
+    () => {
+        "id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at"
     };
 }
 macro_rules! bank_application_columns {
@@ -404,6 +411,28 @@ where
         })
     }
 
+    fn decode_category(row: &DB::Row) -> Result<Category, StoreError> {
+        let owner = Self::get_opt_id(row, "owner_user_id")?;
+        Ok(Category {
+            id: CategoryId::from_u128(Self::get_id(row, "id")?),
+            household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
+            scope: match owner {
+                Some(owner) => CategoryScope::Personal(UserId::from_u128(owner)),
+                None => CategoryScope::Household,
+            },
+            key: row.try_get("key")?,
+            name: row.try_get("name")?,
+            kind: category_kind_from_text(&row.try_get::<String, _>("kind")?)?,
+            color: category_color_from_text(&row.try_get::<String, _>("color")?)?,
+            custom_color: row
+                .try_get::<Option<String>, _>("custom_color")?
+                .map(|text| CustomColor::parse(&text))
+                .transpose()
+                .map_err(|_| StoreError::Corrupt("custom colour"))?,
+            archived: Self::get_opt_ts(row, "archived_at")?.is_some(),
+        })
+    }
+
     fn decode_bank_application(row: &DB::Row) -> Result<BankApplication, StoreError> {
         Ok(BankApplication {
             id: BankApplicationId::from_u128(Self::get_id(row, "id")?),
@@ -517,6 +546,40 @@ where
         .execute(executor)
         .await?;
         Ok(DB::rows_affected(&result) > 0)
+    }
+
+    /// Fails unless `actor` may assign `category` to a transaction of
+    /// `account_id`, right now: the category must belong to the account's
+    /// household, be live (not archived), and be either household-wide or the
+    /// actor's own. [`StoreError::NotFound`] in every other case, so another
+    /// member's personal category never leaks. Run inside the same exclusive
+    /// transaction as the write, so an archive or a household change cannot
+    /// slip in between.
+    async fn ensure_category_pickable(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        actor: UserId,
+        account_id: AccountId,
+        category: CategoryId,
+    ) -> Result<(), StoreError> {
+        let row = sqlx::query(
+            "SELECT c.household_id AS household_id, c.owner_user_id AS owner_user_id, \
+                    c.archived_at AS archived_at \
+             FROM categories c JOIN accounts a ON a.id = $2 AND a.household_id = c.household_id \
+             WHERE c.id = $1",
+        )
+        .bind(Self::id(category.as_u128()))
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        if Self::get_opt_ts(&row, "archived_at")?.is_some() {
+            return Err(StoreError::NotFound);
+        }
+        match Self::get_opt_id(&row, "owner_user_id")? {
+            None => Ok(()),
+            Some(owner) if owner == actor.as_u128() => Ok(()),
+            Some(_) => Err(StoreError::NotFound),
+        }
     }
 
     /// Fails unless `actor`'s grant on the account allows `action` right
@@ -1346,8 +1409,10 @@ where
             status: transaction.status,
             remote_id: None,
             occurrence_index: None,
-            category: None,
-            category_source: CategorySource::None,
+            category: transaction.category,
+            category_source: transaction
+                .category
+                .map_or(CategorySource::None, |_| CategorySource::Manual),
         };
         let mut tx = self.begin_exclusive().await?;
         Self::ensure_actor_allows(
@@ -1357,11 +1422,14 @@ where
             Action::AddManualTransaction,
         )
         .await?;
+        if let Some(category) = created.category {
+            Self::ensure_category_pickable(&mut tx, actor, created.account_id, category).await?;
+        }
         sqlx::query(
             "INSERT INTO transactions (id, account_id, booking_date, value_date, amount_minor, \
              currency, label, status, remote_id, occurrence_index, category_id, category_source, \
              created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, NULL, $9, $10)",
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, NULL, $9, $10, $11)",
         )
         .bind(Self::id(created.id.as_u128()))
         .bind(Self::id(created.account_id.as_u128()))
@@ -1371,6 +1439,11 @@ where
         .bind(created.amount.currency().as_str().to_owned())
         .bind(created.label.clone())
         .bind(status_to_text(created.status).to_owned())
+        .bind(
+            created
+                .category
+                .map(|category| Self::id(category.as_u128())),
+        )
         .bind(category_source_to_text(created.category_source).to_owned())
         .bind(Self::ts(now()))
         .execute(&mut *tx)
@@ -1442,6 +1515,180 @@ where
             Ok((account_id, (i128::from(high) << 32) + i128::from(low)))
         })
         .collect()
+    }
+
+    // --- Categories ---------------------------------------------------
+
+    async fn create_category(&self, category: NewCategory) -> Result<Category, StoreError> {
+        let created = Category {
+            id: CategoryId::from_u128(new_id()),
+            household_id: category.household_id,
+            scope: category.scope,
+            key: category.key,
+            name: category.name,
+            kind: category.kind,
+            color: category.color,
+            custom_color: category.custom_color,
+            archived: false,
+        };
+        sqlx::query(
+            "INSERT INTO categories \
+             (id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at, \
+              created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)",
+        )
+        .bind(Self::id(created.id.as_u128()))
+        .bind(Self::id(created.household_id.as_u128()))
+        .bind(created.scope.owner().map(|owner| Self::id(owner.as_u128())))
+        .bind(created.key.clone())
+        .bind(created.name.clone())
+        .bind(created.kind.as_str().to_owned())
+        .bind(created.color.as_str().to_owned())
+        .bind(
+            created
+                .custom_color
+                .as_ref()
+                .map(|color| color.as_str().to_owned()),
+        )
+        .bind(Self::ts(now()))
+        .execute(&self.writer)
+        .await?;
+        Ok(created)
+    }
+
+    async fn get_category(&self, id: CategoryId) -> Result<Option<Category>, StoreError> {
+        sqlx::query(select!(category_columns, "FROM categories WHERE id = $1"))
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&self.reader)
+            .await?
+            .as_ref()
+            .map(Self::decode_category)
+            .transpose()
+    }
+
+    async fn list_categories(
+        &self,
+        household_id: HouseholdId,
+    ) -> Result<Vec<Category>, StoreError> {
+        sqlx::query(select!(
+            category_columns,
+            "FROM categories WHERE household_id = $1 \
+             ORDER BY (owner_user_id IS NOT NULL), created_at, id"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_category)
+        .collect()
+    }
+
+    async fn update_category(
+        &self,
+        id: CategoryId,
+        changes: CategoryChanges,
+    ) -> Result<Category, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let row = sqlx::query(select!(category_columns, "FROM categories WHERE id = $1"))
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let current = Self::decode_category(&row)?;
+        let updated = Category {
+            name: changes.name.unwrap_or(current.name),
+            kind: changes.kind.unwrap_or(current.kind),
+            color: changes.color.unwrap_or(current.color),
+            custom_color: changes.custom_color.unwrap_or(current.custom_color),
+            ..current
+        };
+        sqlx::query(
+            "UPDATE categories SET name = $1, kind = $2, color = $3, custom_color = $4 \
+             WHERE id = $5",
+        )
+        .bind(updated.name.clone())
+        .bind(updated.kind.as_str().to_owned())
+        .bind(updated.color.as_str().to_owned())
+        .bind(
+            updated
+                .custom_color
+                .as_ref()
+                .map(|color| color.as_str().to_owned()),
+        )
+        .bind(Self::id(updated.id.as_u128()))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    async fn archive_category(&self, id: CategoryId) -> Result<Category, StoreError> {
+        let row = sqlx::query(
+            "UPDATE categories SET archived_at = COALESCE(archived_at, $1) WHERE id = $2 \
+             RETURNING id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at",
+        )
+        .bind(Self::ts(now()))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.writer)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Self::decode_category(&row)
+    }
+
+    async fn promote_category(&self, id: CategoryId) -> Result<Category, StoreError> {
+        let row = sqlx::query(
+            "UPDATE categories SET owner_user_id = NULL WHERE id = $1 \
+             RETURNING id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at",
+        )
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.writer)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Self::decode_category(&row)
+    }
+
+    async fn unarchive_category(&self, id: CategoryId) -> Result<Category, StoreError> {
+        let row = sqlx::query(
+            "UPDATE categories SET archived_at = NULL WHERE id = $1 \
+             RETURNING id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at",
+        )
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.writer)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Self::decode_category(&row)
+    }
+
+    async fn set_transaction_category(
+        &self,
+        actor: UserId,
+        id: TransactionId,
+        category: Option<CategoryId>,
+    ) -> Result<Transaction, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let row = sqlx::query("SELECT account_id FROM transactions WHERE id = $1")
+            .bind(Self::id(id.as_u128()))
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::NotFound)?;
+        let account_id = AccountId::from_u128(Self::get_id(&row, "account_id")?);
+        Self::ensure_actor_allows(&mut tx, actor, account_id, Action::Recategorize).await?;
+        if let Some(category) = category {
+            Self::ensure_category_pickable(&mut tx, actor, account_id, category).await?;
+        }
+        let row = sqlx::query(
+            "UPDATE transactions SET category_id = $1, category_source = $2 WHERE id = $3 \
+             RETURNING id, account_id, booking_date, value_date, amount_minor, currency, label, \
+             status, remote_id, occurrence_index, category_id, category_source",
+        )
+        .bind(category.map(|category| Self::id(category.as_u128())))
+        .bind(category.map_or("none", |_| "manual").to_owned())
+        .bind(Self::id(id.as_u128()))
+        .fetch_one(&mut *tx)
+        .await?;
+        let updated = Self::decode_transaction(&row)?;
+        tx.commit().await?;
+        Ok(updated)
     }
 
     // --- Bank connections --------------------------------------------

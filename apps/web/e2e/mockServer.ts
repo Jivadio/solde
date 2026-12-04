@@ -293,6 +293,8 @@ export class MockSolde {
     }
     if (method === 'GET' && api === '/me') return send(200, ME);
     if (method === 'GET' && api === '/accounts') return send(200, []);
+    if (method === 'GET' && api === '/categories') return send(200, []);
+    if (method === 'GET' && api === '/categories/manage') return send(200, []);
     if (method === 'GET' && api === '/connectors') return send(200, CONNECTORS);
     if (method === 'GET' && api === '/connections') {
       this.reads += 1;

@@ -313,6 +313,118 @@ a {
   color: var(--on-inverse);
 }
 
+/* --- Category chip -------------------------------------------------- */
+
+/* The palette token feeds --category-swatch; the dot always sits next to the
+   label, so colour is never the only carrier of meaning. */
+.sd-category--pine { --category-swatch: var(--category-pine); }
+.sd-category--slate { --category-swatch: var(--category-slate); }
+.sd-category--ochre { --category-swatch: var(--category-ochre); }
+.sd-category--violet { --category-swatch: var(--category-violet); }
+.sd-category--teal { --category-swatch: var(--category-teal); }
+.sd-category--mauve { --category-swatch: var(--category-mauve); }
+
+.sd-category {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--ink-muted);
+  min-width: 0;
+}
+
+.sd-category__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--category-swatch, var(--ink-muted));
+}
+
+.sd-inline-check {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.sd-inline-check .caption {
+  flex-basis: 100%;
+}
+
+/* --- Colour swatches ------------------------------------------------ */
+
+.sd-fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.sd-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.sd-swatch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+
+.sd-swatch input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.sd-swatch__dot {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background: var(--category-swatch, var(--ink-muted));
+}
+
+.sd-swatch:has(input:checked) {
+  border-color: var(--ink);
+}
+
+.sd-swatch--selected {
+  border-color: var(--ink);
+}
+
+.sd-swatch--custom input {
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+
+.sd-category__svg {
+  display: block;
+  flex: none;
+  border-radius: var(--radius-pill);
+}
+
+/* A custom colour may be invisible on one background: give it an edge that
+   follows the theme. The label always accompanies it. */
+.sd-category__svg circle {
+  stroke: var(--border-strong);
+  stroke-width: 1;
+}
+
+.sd-swatch:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
 /* --- Notice --------------------------------------------------------- */
 
 .sd-notice {
@@ -948,7 +1060,6 @@ html.sd-modal-open {
 .sd-table__row--link {
   position: relative;
 }
-
 .sd-table__link::after {
   content: '';
   position: absolute;
@@ -966,6 +1077,48 @@ html.sd-modal-open {
 
 .sd-table__row--link:hover {
   background: var(--surface-sunken);
+}
+
+/* The whole row opens the transaction. */
+.sd-table__row--clickable {
+  position: relative;
+  cursor: pointer;
+}
+
+.sd-table__row--clickable:hover {
+  background: var(--surface-sunken);
+}
+
+.sd-table__open {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--space-1) / 2);
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* Stretch the button over the whole row, so a click anywhere opens it. */
+.sd-table__open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.sd-table__open:focus-visible {
+  outline: none;
+}
+
+.sd-table__row--clickable:has(.sd-table__open:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
 }
 
 /* Sticky day headings of the transactions. */

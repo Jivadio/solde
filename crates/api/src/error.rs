@@ -279,6 +279,10 @@ fn validation(err: ValidationError) -> (&'static str, &'static str) {
             "invalid_interval",
             "the interval must be between 3600 and 604800 seconds",
         ),
+        ValidationError::InvalidColor => (
+            "invalid_color",
+            "a colour must be a palette token or #rrggbb",
+        ),
         _ => ("invalid_input", "invalid input"),
     }
 }

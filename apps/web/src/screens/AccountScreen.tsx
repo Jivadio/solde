@@ -23,18 +23,23 @@ import {
   TRANSACTIONS_PAGE,
   accountQuery,
   accountsQuery,
+  allCategoriesQuery,
+  categoriesQuery,
+  meQuery,
   transactionsKey,
   transactionsQuery,
 } from '../api/queries';
 import { Button } from '../components/Button';
+import { CategoryChip } from '../components/Category';
 import { Dialog, DialogFooter } from '../components/Dialog';
 import { Amount, Badge, Card, Notice } from '../components/Display';
-import { AmountField, SegmentedControl, TextField } from '../components/Fields';
+import { AmountField, SegmentedControl, SelectField, TextField } from '../components/Fields';
 import { Menu } from '../components/Menu';
 import { EmptyState } from '../components/States';
 import { useToast } from '../components/Toast';
+import { useCategoryLabel } from '../lib/categories';
 import { currencySymbol } from '../lib/currencies';
-import { todayIso } from '../lib/dates';
+import { formatDay, todayIso } from '../lib/dates';
 import { useFormatLocale } from '../lib/locale';
 import { formatAmount, parseAmount } from '../lib/money';
 import { EditAccountDialog } from './EditAccountDialog';
@@ -180,6 +185,7 @@ interface TransactionValues extends Record<string, string> {
   amount: string;
   label: string;
   booking_date: string;
+  category: string;
 }
 
 function AddTransactionDialog({
@@ -219,6 +225,7 @@ function AddTransactionDialog({
             amount_minor: direction === 'out' ? -magnitude : magnitude,
             currency: account.currency,
             label: values.label.trim(),
+            ...(values.category ? { category_id: values.category } : {}),
           },
         }),
       );
@@ -283,9 +290,11 @@ function TransactionForm({
   const locale = useFormatLocale();
   const [direction, setDirection] = useState<Direction>('out');
   const digits = account.minor_digits;
+  const categories = useQuery(categoriesQuery);
+  const categoryLabel = useCategoryLabel();
 
   const form = useForm<TransactionValues>(
-    { amount: '', label: '', booking_date: todayIso() },
+    { amount: '', label: '', booking_date: todayIso(), category: '' },
     (v) => {
       const errors: Partial<TransactionValues> = {};
       const parsed = parseAmount(v.amount, { locale, digits });
@@ -338,6 +347,18 @@ function TransactionForm({
         type="date"
         {...form.bind('booking_date')}
       />
+      <SelectField
+        label={t('transactions.category')}
+        hint={t('transactions.categoryHint')}
+        {...form.bind('category')}
+      >
+        <option value="">{t('categories.none')}</option>
+        {(categories.data ?? []).map((category) => (
+          <option key={category.id} value={category.id}>
+            {categoryLabel(category)}
+          </option>
+        ))}
+      </SelectField>
       <DialogFooter>
         <Button variant="ghost" onClick={onCancel} disabled={pending}>
           {t('common.cancel')}
@@ -428,6 +449,7 @@ function TransactionsCard({
   canWrite,
   onAdd,
   highlightId,
+  onSelect,
 }: {
   account: Account;
   transactions: ReturnType<typeof useAccountTransactions>;
@@ -436,6 +458,7 @@ function TransactionsCard({
   canWrite: boolean;
   onAdd: () => void;
   highlightId: string | null;
+  onSelect: (transaction: Transaction) => void;
 }) {
   const { t } = useTranslation();
   // A full page means there may be older ones.
@@ -476,6 +499,7 @@ function TransactionsCard({
             transactions={transactions.data}
             caption={t('transactions.caption', { account: account.name })}
             highlightId={highlightId}
+            onSelect={onSelect}
           />
           {full && (
             <div className="sd-list-footer">
@@ -499,6 +523,191 @@ function TransactionsCard({
   );
 }
 
+/**
+ * One transaction in full: what it was, when, how much, and its category.
+ * Anyone who can see the account may open it; changing the category needs
+ * Write or Owner.
+ */
+function TransactionDialog({
+  account,
+  transaction,
+  canWrite,
+  onClose,
+}: {
+  account: Account;
+  transaction: Transaction;
+  canWrite: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const locale = useFormatLocale();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const categories = useQuery(categoriesQuery);
+  const me = useQuery(meQuery);
+  const categoryLabel = useCategoryLabel();
+  const [category, setCategory] = useState(transaction.category?.id ?? '');
+  const personalCategory =
+    transaction.category?.scope === 'personal' ? transaction.category : null;
+  const canPromote =
+    me.data?.user.role === 'admin' && personalCategory !== null;
+
+  const save = useMutation({
+    mutationFn: () =>
+      call(
+        api.PATCH('/api/v1/transactions/{transaction_id}', {
+          params: { path: { transaction_id: transaction.id } },
+          body: { category_id: category === '' ? null : category },
+        }),
+      ),
+    onSuccess: async () => {
+      toast(t('transactions.categorySaved'));
+      onClose();
+      await queryClient.invalidateQueries({
+        queryKey: transactionsKey(account.id),
+      });
+    },
+  });
+
+  const promote = useMutation({
+    mutationFn: () => {
+      if (!personalCategory) throw new Error('no personal category');
+      return call(
+        api.POST('/api/v1/categories/{category_id}/promote', {
+          params: { path: { category_id: personalCategory.id } },
+        }),
+      );
+    },
+    onSuccess: async () => {
+      toast(t('categories.promoted'));
+      onClose();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: categoriesQuery.queryKey }),
+        queryClient.invalidateQueries({
+          queryKey: allCategoriesQuery.queryKey,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: transactionsKey(account.id),
+        }),
+      ]);
+    },
+  });
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      busy={save.isPending || promote.isPending}
+      title={t('transactions.detailsTitle')}
+      description={transaction.label}
+    >
+      <div className="sd-dialog__body sd-form">
+        {save.isError && (
+          <Notice tone="negative" title={t('transactions.categoryFailed')}>
+            {errorMessage(t, save.error)}
+          </Notice>
+        )}
+        <dl className="sd-details">
+          <div>
+            <dt className="caption sd-muted">{t('transactions.amount')}</dt>
+            <dd>
+              <Amount
+                value={transaction.amount_minor}
+                currency={transaction.currency}
+                digits={transaction.minor_digits}
+                signed
+              />
+            </dd>
+          </div>
+          <div>
+            <dt className="caption sd-muted">{t('transactions.date')}</dt>
+            <dd>{formatDay(transaction.booking_date, locale)}</dd>
+          </div>
+          <div>
+            <dt className="caption sd-muted">
+              {t('transactions.columns.status')}
+            </dt>
+            <dd>
+              {transaction.status === 'pending'
+                ? t('transactions.pending')
+                : t('transactions.booked')}
+            </dd>
+          </div>
+          <div>
+            <dt className="caption sd-muted">{t('transactions.account')}</dt>
+            <dd>{account.name}</dd>
+          </div>
+        </dl>
+        {canPromote && (
+          <div className="sd-stack">
+            {promote.isError && (
+              <Notice tone="negative" title={t('categories.promoteFailed')}>
+                {errorMessage(t, promote.error)}
+              </Notice>
+            )}
+            <Button
+              variant="secondary"
+              icon="users"
+              loading={promote.isPending}
+              onClick={() => promote.mutate()}
+            >
+              {t('categories.promote')}
+            </Button>
+          </div>
+        )}
+        {canWrite ? (
+          <>
+            <SelectField
+              label={t('transactions.category')}
+              hint={t('transactions.categoryHint')}
+              value={category}
+              onChange={(event) => setCategory(event.target.value)}
+            >
+              <option value="">{t('categories.none')}</option>
+              {(categories.data ?? []).map((option) => (
+                <option key={option.id} value={option.id}>
+                  {categoryLabel(option)}
+                </option>
+              ))}
+            </SelectField>
+            <DialogFooter>
+              <Button variant="ghost" onClick={onClose} disabled={save.isPending}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="button"
+                loading={save.isPending}
+                onClick={() => save.mutate()}
+              >
+                {t('transactions.saveCategory')}
+              </Button>
+            </DialogFooter>
+          </>
+        ) : (
+          <>
+            <p className="caption sd-muted">{t('transactions.readOnlyCategory')}</p>
+            <div className="sd-field">
+              <span className="sd-field__label label">
+                {t('transactions.category')}
+              </span>
+              {transaction.category ? (
+                <CategoryChip category={transaction.category} withArchived />
+              ) : (
+                <span className="body">{t('categories.none')}</span>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="secondary" onClick={onClose}>
+                {t('common.close')}
+              </Button>
+            </DialogFooter>
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 function useAccountTransactions(accountId: string, limit: number) {
   return useQuery({
     ...transactionsQuery(accountId, limit),
@@ -515,6 +724,7 @@ function AccountView({ account }: { account: Account }) {
     'add' | 'details' | 'edit' | 'balance' | null
   >(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Transaction | null>(null);
   const transactions = useAccountTransactions(account.id, limit);
 
   const isOwner = account.permission === 'owner';
@@ -598,7 +808,17 @@ function AccountView({ account }: { account: Account }) {
         canWrite={canWrite}
         onAdd={() => setDialog('add')}
         highlightId={highlightId}
+        onSelect={setSelected}
       />
+      {selected && (
+        <TransactionDialog
+          key={selected.id}
+          account={account}
+          transaction={selected}
+          canWrite={canWrite}
+          onClose={() => setSelected(null)}
+        />
+      )}
       {canWrite && (
         <AddTransactionDialog
           account={account}

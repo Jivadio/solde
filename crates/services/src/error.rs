@@ -63,8 +63,11 @@ pub enum ValidationError {
     /// An amount or balance beyond ±(2^53 − 1) minor units, which clients
     /// cannot represent exactly.
     AmountOutOfRange,
-    /// A sync schedule interval outside the allowed range.
+    /// Invalid page size or interval; a colour that is neither a palette token
+    /// nor `#rrggbb`.
     InvalidInterval,
+    /// A colour that is neither a palette token nor `#rrggbb`.
+    InvalidColor,
 }
 
 impl fmt::Display for ServiceError {
@@ -101,6 +104,7 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidIban => "not a valid IBAN",
             ValidationError::AmountOutOfRange => "amount out of range",
             ValidationError::InvalidInterval => "sync interval out of range",
+            ValidationError::InvalidColor => "not a palette colour or #rrggbb",
         })
     }
 }

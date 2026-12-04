@@ -951,6 +951,341 @@
         }
       }
     },
+    "/api/v1/categories": {
+      "get": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Categories the caller may pick: the household's and their own personal\nones, archived left out.",
+        "operationId": "listCategories",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Creates a personal category, or a household one with `shared`.",
+        "operationId": "createCategory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCategoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`shared` needs an admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/categories/manage": {
+      "get": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Every category of the household, archived and personal ones included.\nAdmins only.",
+        "operationId": "listAllCategories",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CategoryDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/categories/{category_id}": {
+      "patch": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Renames, retypes or recolours a category the caller manages.",
+        "operationId": "updateCategory",
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCategoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/categories/{category_id}/archive": {
+      "post": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Hides a category from the pickers. Its past transactions keep it.",
+        "operationId": "archiveCategory",
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Archived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/categories/{category_id}/promote": {
+      "post": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Makes a personal category household-wide, keeping its id. Admins only.",
+        "operationId": "promoteCategory",
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Shared with the household",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an admin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/categories/{category_id}/restore": {
+      "post": {
+        "tags": [
+          "categories"
+        ],
+        "summary": "Shows an archived category in the pickers again.",
+        "operationId": "restoreCategory",
+        "parameters": [
+          {
+            "name": "category_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Restored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/challenges/{challenge_id}/answer": {
       "post": {
         "tags": [
@@ -2301,6 +2636,78 @@
         }
       }
     },
+    "/api/v1/transactions/{transaction_id}": {
+      "patch": {
+        "tags": [
+          "transactions"
+        ],
+        "summary": "Sets or clears a transaction's category. Needs Write or Owner on its\naccount; a category the caller may not pick answers 404.",
+        "operationId": "categorizeTransaction",
+        "parameters": [
+          {
+            "name": "transaction_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategorizeTransactionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Read-only access",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, not visible, or category not yours to pick",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/users": {
       "get": {
         "tags": [
@@ -2544,6 +2951,87 @@
             "description": "The exact bank name to send as `aspsp_name`."
           }
         }
+      },
+      "CategorizeTransactionRequest": {
+        "type": "object",
+        "description": "Sets or clears the category of a transaction.",
+        "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "`null` clears the category."
+          }
+        }
+      },
+      "CategoryDto": {
+        "type": "object",
+        "description": "A flat budget category.",
+        "required": [
+          "id",
+          "scope",
+          "name",
+          "kind",
+          "color",
+          "archived"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean",
+            "description": "Hidden from the pickers; past transactions still point at it."
+          },
+          "color": {
+            "type": "string",
+            "description": "The value clients show: a palette token, or `#rrggbb` for a custom\ncolour."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Stable key of a default category, which clients translate."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CategoryKindDto"
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name: translated through `key` when there is one, otherwise a\nlabel typed by a member (untrusted text, display it as-is)."
+          },
+          "owner_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The member a personal category belongs to."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CategoryScopeDto"
+          }
+        }
+      },
+      "CategoryKindDto": {
+        "type": "string",
+        "description": "Whether a category groups money in or money out.",
+        "enum": [
+          "expense",
+          "income"
+        ]
+      },
+      "CategoryScopeDto": {
+        "type": "string",
+        "description": "Who a category belongs to.",
+        "enum": [
+          "household",
+          "personal"
+        ]
       },
       "ChallengeAnswerBody": {
         "type": "object",
@@ -2837,6 +3325,31 @@
           }
         }
       },
+      "CreateCategoryRequest": {
+        "type": "object",
+        "description": "A category to create: personal unless `shared` asks for a household one.",
+        "required": [
+          "name",
+          "kind",
+          "color"
+        ],
+        "properties": {
+          "color": {
+            "type": "string",
+            "description": "A palette token (`pine`, `slate`, ...) or `#rrggbb`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CategoryKindDto"
+          },
+          "name": {
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Household-wide (admins only). Defaults to the caller's own category."
+          }
+        }
+      },
       "CreateConnectionBody": {
         "type": "object",
         "description": "A new bank connection (OpenAPI description only).",
@@ -2893,6 +3406,14 @@
             "type": "string",
             "format": "date",
             "description": "`YYYY-MM-DD`."
+          },
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Category to assign at creation, if any. Must be a household category\nor one of the caller's own."
           },
           "currency": {
             "type": "string",
@@ -3598,6 +4119,55 @@
           "user_interactive"
         ]
       },
+      "TransactionCategoryDto": {
+        "type": "object",
+        "description": "The category of a transaction, included so any reader who may see the\ntransaction can render it without a second request.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "color",
+          "archived",
+          "scope"
+        ],
+        "properties": {
+          "archived": {
+            "type": "boolean"
+          },
+          "color": {
+            "type": "string",
+            "description": "A palette token, or `#rrggbb` for a custom colour."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CategoryKindDto"
+          },
+          "name": {
+            "type": "string"
+          },
+          "owner_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The member a personal category belongs to."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/CategoryScopeDto",
+            "description": "Household-wide or personal: an admin may promote a personal one."
+          }
+        }
+      },
       "TransactionDto": {
         "type": "object",
         "required": [
@@ -3622,6 +4192,17 @@
           "booking_date": {
             "type": "string",
             "format": "date"
+          },
+          "category": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TransactionCategoryDto",
+                "description": "The category, whoever may pick it: everyone who sees the transaction\nsees the same one. `null` when uncategorized."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "currency": {
             "type": "string"
@@ -3678,6 +4259,35 @@
           }
         },
         "additionalProperties": false
+      },
+      "UpdateCategoryRequest": {
+        "type": "object",
+        "description": "Renames, retypes or recolours a category. Omitted fields stay as they are.",
+        "properties": {
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omitted: unchanged. A palette token clears a custom colour; `#rrggbb`\nsets one."
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/CategoryKindDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "UserDto": {
         "type": "object",
@@ -3747,6 +4357,10 @@
     {
       "name": "transactions",
       "description": "Manual transactions"
+    },
+    {
+      "name": "categories",
+      "description": "Flat budget categories: household-wide or personal"
     },
     {
       "name": "tokens",

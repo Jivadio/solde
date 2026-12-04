@@ -30,6 +30,12 @@
   --chart-3: #7f93a8;
   --chart-4: #c99a3c;
   --chart-5: #c9c9c1;
+  --category-pine: #2c4a3e;
+  --category-slate: #7f93a8;
+  --category-ochre: #8f6418;
+  --category-violet: #7a5ea8;
+  --category-teal: #4e8a8a;
+  --category-mauve: #a8637f;
   --scrim: rgba(18,20,23,0.4);
   --shadow-card: 0 1px 2px rgba(18,20,23,0.05);
   --shadow-pop: 0 8px 24px rgba(18,20,23,0.12), 0 2px 6px rgba(18,20,23,0.06);
@@ -64,6 +70,12 @@
   --chart-3: #8fa6be;
   --chart-4: #d9ad55;
   --chart-5: #4a4e55;
+  --category-pine: #7fb59c;
+  --category-slate: #8fa6be;
+  --category-ochre: #d9ad55;
+  --category-violet: #b49bd8;
+  --category-teal: #79c2bd;
+  --category-mauve: #d496ad;
   --scrim: rgba(0,0,0,0.6);
   --shadow-card: none;
   --shadow-pop: 0 8px 24px rgba(0,0,0,0.5);
