@@ -26,8 +26,7 @@
           "path": "apps/web/package.json",
           "jsonpath": "$.version"
         }
-      ],
-      "release-as": "0.3.0"
+      ]
     }
   }
 }
