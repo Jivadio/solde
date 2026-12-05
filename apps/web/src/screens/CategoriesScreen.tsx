@@ -10,12 +10,14 @@ import {
   call,
   type Category,
   type CategoryKind,
+  type Rule,
 } from '../api/client';
 import { errorMessage } from '../api/errors';
 import {
   allCategoriesQuery,
   categoriesQuery,
   meQuery,
+  rulesQuery,
 } from '../api/queries';
 import { Button } from '../components/Button';
 import { CategoryDot } from '../components/Category';
@@ -327,6 +329,227 @@ function CategorySection({
   );
 }
 
+/**
+ * Applies a rule to the uncategorized transactions matching it, after showing
+ * exactly what would change. Manual categorizations are never listed.
+ */
+function ApplyRuleDialog({
+  rule,
+  onClose,
+}: {
+  rule: Rule;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const preview = useQuery({
+    queryKey: ['rules', rule.id, 'preview'],
+    queryFn: () =>
+      call(
+        api.GET('/api/v1/rules/{rule_id}/preview', {
+          params: { path: { rule_id: rule.id } },
+        }),
+      ),
+  });
+
+  const apply = useMutation({
+    mutationFn: () =>
+      call(
+        api.POST('/api/v1/rules/{rule_id}/apply', {
+          params: { path: { rule_id: rule.id } },
+        }),
+      ),
+    onSuccess: async (result) => {
+      toast(t('rules.applied', { count: result.updated }));
+      onClose();
+      await queryClient.invalidateQueries({ queryKey: rulesQuery.queryKey });
+    },
+  });
+
+  const transactions = preview.data?.transactions ?? [];
+
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      busy={apply.isPending}
+      title={t('rules.applyTitle')}
+      description={t('rules.applyHint')}
+    >
+      <div className="sd-dialog__body sd-stack">
+        {preview.isError && (
+          <Notice tone="negative" title={t('rules.previewFailed')}>
+            {errorMessage(t, preview.error)}
+          </Notice>
+        )}
+        {apply.isError && (
+          <Notice tone="negative" title={t('rules.applyFailed')}>
+            {errorMessage(t, apply.error)}
+          </Notice>
+        )}
+        {preview.isPending ? (
+          <LoadingState />
+        ) : transactions.length === 0 ? (
+          <p className="body">{t('rules.previewEmpty')}</p>
+        ) : (
+          <>
+            <p className="body">
+              {t('rules.previewCount', { count: transactions.length })}
+            </p>
+            <ul className="sd-stack">
+              {transactions.slice(0, 10).map((transaction) => (
+                <li key={transaction.id} className="caption">
+                  {transaction.label}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} disabled={apply.isPending}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            type="button"
+            loading={apply.isPending}
+            disabled={preview.isPending || transactions.length === 0}
+            onClick={() => apply.mutate()}
+          >
+            {t('rules.apply')}
+          </Button>
+        </DialogFooter>
+      </div>
+    </Dialog>
+  );
+}
+
+/** The rules the member manages: their own and the shared accounts' ones. */
+function RulesSection() {
+  const { t } = useTranslation();
+  const rules = useQuery(rulesQuery);
+  const categories = useQuery(categoriesQuery);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const label = useCategoryLabel();
+  const [applying, setApplying] = useState<Rule | null>(null);
+  const [deleting, setDeleting] = useState<Rule | null>(null);
+
+  const remove = useMutation({
+    mutationFn: (rule: Rule) =>
+      call(
+        api.DELETE('/api/v1/rules/{rule_id}', {
+          params: { path: { rule_id: rule.id } },
+        }),
+      ),
+    onSuccess: async () => {
+      setDeleting(null);
+      toast(t('rules.deleted'));
+      await queryClient.invalidateQueries({ queryKey: rulesQuery.queryKey });
+    },
+  });
+
+  const categoryOf = (id: string) =>
+    (categories.data ?? []).find((category) => category.id === id);
+
+  return (
+    <section className="sd-stack">
+      <h2 className="heading">{t('rules.title')}</h2>
+      <p className="caption sd-muted">{t('rules.subtitle')}</p>
+      {rules.isPending ? (
+        <LoadingState />
+      ) : rules.isError ? (
+        <ErrorState error={rules.error} onRetry={() => void rules.refetch()} />
+      ) : rules.data.length === 0 ? (
+        <EmptyState icon="tag" title={t('rules.empty')}>
+          {t('rules.emptyBody')}
+        </EmptyState>
+      ) : (
+        <div className="sd-card sd-card--flush">
+          <table className="sd-table">
+            <caption className="sd-visually-hidden">{t('rules.title')}</caption>
+            <thead>
+              <tr>
+                <th scope="col" className="caption">
+                  {t('rules.words')}
+                </th>
+                <th scope="col" className="caption">
+                  {t('rules.category')}
+                </th>
+                <th scope="col" className="caption">
+                  <span className="sd-visually-hidden">{t('common.actions')}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {rules.data.map((rule) => {
+                const category = categoryOf(rule.category_id);
+                return (
+                  <tr key={rule.id} className="sd-table__row">
+                    <td className="sd-table__main">
+                      <span className="sd-table__stack">
+                        <span className="body">{rule.terms.join(' + ')}</span>
+                        <span className="caption sd-muted">
+                          {rule.match_mode === 'all'
+                            ? t('rules.matchAll')
+                            : t('rules.matchAny')}
+                          {' · '}
+                          {rule.scope === 'account'
+                            ? t('rules.scopeAccount')
+                            : t('rules.scopePersonal')}
+                          {' · '}
+                          {t('rules.priorityShort', { priority: rule.priority })}
+                        </span>
+                      </span>
+                    </td>
+                    <td>
+                      <span className="body">
+                        {category ? label(category) : t('categories.none')}
+                      </span>
+                    </td>
+                    <td className="sd-table__actions">
+                      <Menu
+                        label={t('common.actions')}
+                        items={[
+                          {
+                            label: t('rules.apply'),
+                            icon: 'refresh' as const,
+                            onSelect: () => setApplying(rule),
+                          },
+                          {
+                            label: t('common.delete'),
+                            icon: 'close' as const,
+                            danger: true,
+                            onSelect: () => setDeleting(rule),
+                          },
+                        ]}
+                      />
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {applying && (
+        <ApplyRuleDialog rule={applying} onClose={() => setApplying(null)} />
+      )}
+      <ConfirmDialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title={t('rules.deleteTitle')}
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        busy={remove.isPending}
+        onConfirm={() => deleting && remove.mutate(deleting)}
+      >
+        {t('rules.deleteBody')}
+      </ConfirmDialog>
+    </section>
+  );
+}
+
 export function CategoriesScreen() {
   const { t } = useTranslation();
   const me = useQuery(meQuery);
@@ -419,6 +642,7 @@ export function CategoriesScreen() {
           />
         </div>
       )}
+      <RulesSection />
       <CategoryDialog
         open={adding}
         onClose={() => setAdding(false)}

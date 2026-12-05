@@ -723,6 +723,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The rules the caller manages: their personal ones, and the rules of the
+         *     shared accounts where they can categorize.
+         */
+        get: operations["listRules"];
+        put?: never;
+        /**
+         * Creates a rule from a transaction the caller sees. The scope follows the
+         *     account: personal for a private account, bound to the account when shared.
+         */
+        post: operations["createRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a rule the caller manages. */
+        delete: operations["deleteRule"];
+        options?: never;
+        head?: never;
+        /** Changes a rule the caller manages. */
+        patch: operations["updateRule"];
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applies a rule to the transactions its preview lists. A manual
+         *     categorization is never overwritten.
+         */
+        post: operations["applyRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The uncategorized transactions applying a rule would categorize, newest
+         *     first, on the caller's writable accounts only.
+         */
+        get: operations["previewRule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -925,6 +1007,11 @@ export interface components {
             /** @description Label chosen by the owner. */
             name: string;
         };
+        /** @description How many transactions an apply call changed. */
+        ApplyRuleResponse: {
+            /** Format: int64 */
+            updated: number;
+        };
         /** @description A bank an aggregator can request consent from. */
         AspspDto: {
             /** @description ISO 3166-1 alpha-2 country code, to send as `aspsp_country`. */
@@ -1120,6 +1207,27 @@ export interface components {
         CreateInvitationRequest: {
             /** @description Role the new member gets. */
             role: components["schemas"]["RoleDto"];
+        };
+        /** @description Creates a rule from a transaction the caller sees. */
+        CreateRuleRequest: {
+            /** Format: uuid */
+            category_id: string;
+            match_mode: components["schemas"]["RuleMatchDto"];
+            /**
+             * Format: int32
+             * @description Higher wins; ties go to the oldest rule. 0 to 1000.
+             */
+            priority: number;
+            /**
+             * @description Selected words. Each must appear in the transaction's label; case,
+             *     accents and punctuation are ignored.
+             */
+            terms: string[];
+            /**
+             * Format: uuid
+             * @description The transaction whose label supplies the words.
+             */
+            transaction_id: string;
         };
         /** @description A transaction entered by hand. */
         CreateTransactionRequest: {
@@ -1317,6 +1425,48 @@ export interface components {
          * @enum {string}
          */
         RoleDto: "admin" | "member";
+        /** @description A categorization rule. */
+        RuleDto: {
+            /**
+             * Format: uuid
+             * @description The shared account an account rule belongs to.
+             */
+            account_id?: string | null;
+            /** Format: uuid */
+            category_id: string;
+            /** Format: uuid */
+            id: string;
+            match_mode: components["schemas"]["RuleMatchDto"];
+            /**
+             * Format: uuid
+             * @description The member a personal rule belongs to.
+             */
+            owner_user_id?: string | null;
+            /** Format: int32 */
+            priority: number;
+            scope: components["schemas"]["RuleScopeDto"];
+            /** @description Normalized words the rule matches, whole-word and accent-folded. */
+            terms: string[];
+        };
+        /**
+         * @description Whether a rule requires every selected word or any one of them.
+         * @enum {string}
+         */
+        RuleMatchDto: "all" | "any";
+        /** @description A rule and the uncategorized transactions applying it would change. */
+        RulePreviewDto: {
+            rule: components["schemas"]["RuleDto"];
+            /**
+             * @description Uncategorized transactions matching the rule on the caller's writable
+             *     accounts, newest first.
+             */
+            transactions: components["schemas"]["TransactionDto"][];
+        };
+        /**
+         * @description Who a rule belongs to.
+         * @enum {string}
+         */
+        RuleScopeDto: "personal" | "account";
         /** @description The automatic sync schedule (unattended syncs: never 2FA). */
         ScheduleDto: {
             enabled: boolean;
@@ -1520,6 +1670,15 @@ export interface components {
             color?: string | null;
             kind?: components["schemas"]["CategoryKindDto"] | null;
             name?: string | null;
+        };
+        /** @description Changes a rule. Omitted fields stay as they are. */
+        UpdateRuleRequest: {
+            /** Format: uuid */
+            category_id?: string | null;
+            match_mode?: components["schemas"]["RuleMatchDto"] | null;
+            /** Format: int32 */
+            priority?: number | null;
+            terms?: string[] | null;
         };
         /** @description A household member, as other members see them. */
         UserDto: {
@@ -3421,6 +3580,212 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetaResponse"];
+                };
+            };
+        };
+    };
+    listRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDto"][];
+                };
+            };
+        };
+    };
+    createRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDto"];
+                };
+            };
+            /** @description Not allowed on that account */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Transaction or category not found, or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDto"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    applyRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyRuleResponse"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    previewRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RulePreviewDto"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

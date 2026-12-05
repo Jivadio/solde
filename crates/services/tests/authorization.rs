@@ -142,6 +142,7 @@ macro_rules! on_every_backend {
 
 on_every_backend!(
     categories_are_shared_or_personal,
+    rules_follow_their_scope_and_never_leak,
     ac2_private_and_joint_accounts,
     sharing_rules,
     bootstrap_and_invitations,
@@ -255,6 +256,269 @@ fn expect_error<T>(
 }
 
 // --- Scenarios --------------------------------------------------------
+
+/// Rules follow their scope: a personal rule never leaks onto a shared
+/// account, a shared rule belongs to its account and is manageable by every
+/// writer, and a read-only member cannot preview it.
+async fn rules_follow_their_scope_and_never_leak(store: &dyn Store) {
+    let (_admin, members) = household(
+        store,
+        &[
+            ("Alice Test", "alice@example.test", Role::Member),
+            ("Bob Test", "bob@example.test", Role::Member),
+        ],
+    )
+    .await;
+    let alice = members[0];
+    let bob = members[1];
+
+    let household_category = solde_services::list_categories(store, &alice)
+        .await
+        .expect("categories")
+        .into_iter()
+        .find(|category| category.key.as_deref() == Some("groceries"))
+        .expect("default groceries");
+    let personal_category = solde_services::create_personal_category(
+        store,
+        &alice,
+        NewCategoryInput {
+            name: "Alice treats".to_owned(),
+            kind: CategoryKind::Expense,
+            color: ColorChoice::Palette(CategoryColor::Mauve),
+        },
+    )
+    .await
+    .expect("personal category");
+
+    // Alice's private account: her rule is personal to her.
+    let private_account =
+        solde_services::create_account(store, &alice, account("Alice checking", Currency::EUR))
+            .await
+            .expect("private account")
+            .account;
+    let source = solde_services::create_transaction(
+        store,
+        &alice,
+        private_account.id,
+        spending(-1_200, "CB CARREFOUR MARKET"),
+    )
+    .await
+    .expect("source transaction");
+    let rule = solde_services::create_rule(
+        store,
+        &alice,
+        solde_services::NewRuleInput {
+            transaction_id: source.id,
+            category: personal_category.id,
+            terms: vec!["carrefour".to_owned()],
+            match_mode: solde_core_domain::RuleMatch::Any,
+            priority: 10,
+        },
+    )
+    .await
+    .expect("personal rule");
+    assert_eq!(
+        rule.scope,
+        solde_core_domain::RuleScope::Personal(alice.user_id())
+    );
+    assert!(
+        solde_services::list_rules(store, &alice)
+            .await
+            .expect("list")
+            .iter()
+            .any(|listed| listed.id == rule.id)
+    );
+    assert!(
+        solde_services::list_rules(store, &bob)
+            .await
+            .expect("list")
+            .iter()
+            .all(|listed| listed.id != rule.id),
+        "Bob never sees Alice's personal rule"
+    );
+    assert_not_found(
+        solde_services::preview_rule(store, &bob, rule.id).await,
+        "Bob previewing Alice's personal rule",
+    );
+    // A word absent from the label is refused: no probing.
+    let refused = solde_services::create_rule(
+        store,
+        &alice,
+        solde_services::NewRuleInput {
+            transaction_id: source.id,
+            category: personal_category.id,
+            terms: vec!["inconnu".to_owned()],
+            match_mode: solde_core_domain::RuleMatch::Any,
+            priority: 10,
+        },
+    )
+    .await;
+    expect_error(
+        refused,
+        |err| matches!(err, ServiceError::Invalid(ValidationError::InvalidRuleTerm)),
+        "a word absent from the label",
+    );
+
+    // A shared account: the rule belongs to the account, and Bob (Write) can
+    // manage it.
+    let shared =
+        solde_services::create_account(store, &alice, account("Joint account", Currency::EUR))
+            .await
+            .expect("shared account")
+            .account;
+    solde_services::share_account(store, &alice, shared.id, bob.user_id(), Permission::Write)
+        .await
+        .expect("share");
+    let shared_source = solde_services::create_transaction(
+        store,
+        &alice,
+        shared.id,
+        spending(-2_000, "CB CARREFOUR CITY"),
+    )
+    .await
+    .expect("shared source");
+    let shared_rule = solde_services::create_rule(
+        store,
+        &alice,
+        solde_services::NewRuleInput {
+            transaction_id: shared_source.id,
+            category: household_category.id,
+            terms: vec!["carrefour".to_owned()],
+            match_mode: solde_core_domain::RuleMatch::Any,
+            priority: 10,
+        },
+    )
+    .await
+    .expect("shared rule");
+    assert_eq!(
+        shared_rule.scope,
+        solde_core_domain::RuleScope::Account(shared.id)
+    );
+    // Bob sees it and can change it.
+    assert!(
+        solde_services::list_rules(store, &bob)
+            .await
+            .expect("list")
+            .iter()
+            .any(|listed| listed.id == shared_rule.id)
+    );
+    let renamed = solde_services::update_rule(
+        store,
+        &bob,
+        shared_rule.id,
+        solde_services::RuleUpdate {
+            priority: Some(20),
+            ..solde_services::RuleUpdate::default()
+        },
+    )
+    .await
+    .expect("Bob updates the shared rule");
+    assert_eq!(renamed.priority, 20);
+
+    // Preview and apply only touch uncategorized transactions.
+    let uncategorized = solde_services::create_transaction(
+        store,
+        &alice,
+        shared.id,
+        spending(-1_000, "CARREFOUR MARKET"),
+    )
+    .await
+    .expect("uncategorized");
+    let manual = solde_services::create_transaction(
+        store,
+        &alice,
+        shared.id,
+        solde_services::NewManualTransaction {
+            category: Some(household_category.id),
+            ..spending(-500, "CARREFOUR MANUAL")
+        },
+    )
+    .await
+    .expect("manual");
+    let preview = solde_services::preview_rule(store, &bob, shared_rule.id)
+        .await
+        .expect("preview");
+    // The source transaction is still uncategorized and matches too; the
+    // manually categorized one is never listed.
+    assert_eq!(preview.transactions.len(), 2);
+    assert!(
+        preview
+            .transactions
+            .iter()
+            .any(|transaction| transaction.id == uncategorized.id)
+    );
+    assert!(
+        preview
+            .transactions
+            .iter()
+            .all(|transaction| transaction.id != manual.id)
+    );
+    assert_eq!(
+        solde_services::apply_rule(store, &bob, shared_rule.id)
+            .await
+            .expect("apply"),
+        2
+    );
+    assert_eq!(
+        solde_services::list_transactions(store, &alice, shared.id, 10)
+            .await
+            .expect("list")
+            .into_iter()
+            .find(|transaction| transaction.id == uncategorized.id)
+            .expect("transaction")
+            .category_source,
+        solde_core_domain::CategorySource::Rule
+    );
+    assert_eq!(
+        solde_services::list_transactions(store, &alice, shared.id, 10)
+            .await
+            .expect("list")
+            .into_iter()
+            .find(|transaction| transaction.id == manual.id)
+            .expect("transaction")
+            .category_source,
+        solde_core_domain::CategorySource::Manual
+    );
+
+    // A read-only member cannot manage a shared rule.
+    let read_only =
+        solde_services::create_account(store, &alice, account("Read-only shared", Currency::EUR))
+            .await
+            .expect("account")
+            .account;
+    solde_services::share_account(store, &alice, read_only.id, bob.user_id(), Permission::Read)
+        .await
+        .expect("share read-only");
+    let read_only_source = solde_services::create_transaction(
+        store,
+        &alice,
+        read_only.id,
+        spending(-300, "CARREFOUR SHARED"),
+    )
+    .await
+    .expect("source");
+    let read_only_rule = solde_services::create_rule(
+        store,
+        &alice,
+        solde_services::NewRuleInput {
+            transaction_id: read_only_source.id,
+            category: household_category.id,
+            terms: vec!["carrefour".to_owned()],
+            match_mode: solde_core_domain::RuleMatch::Any,
+            priority: 10,
+        },
+    )
+    .await
+    .expect("rule");
+    assert_not_found(
+        solde_services::preview_rule(store, &bob, read_only_rule.id).await,
+        "Bob previewing a read-only account rule",
+    );
+    assert_not_found(
+        solde_services::delete_rule(store, &bob, read_only_rule.id).await,
+        "Bob deleting a read-only account rule",
+    );
+}
 
 /// Categories: the default catalog, personal ones private to their owner,
 /// the household ones shared, and a promotion that keeps the id.

@@ -356,6 +356,52 @@ describe('accounts and transactions', () => {
     expect(await screen.findByText('Salary')).toBeInTheDocument();
   });
 
+  it('creates a rule from a real transaction label', async () => {
+    const user = userEvent.setup();
+    const { requests } = installFakeApi(sharedHousehold(JANE.user.id));
+    renderApp(`/accounts/${JOINT.id}`);
+
+    await user.click(await screen.findByRole('button', { name: /Groceries/ }));
+    const transactionDialog = await screen.findByRole('dialog', {
+      name: 'Transaction',
+    });
+    await user.click(
+      within(transactionDialog).getByRole('button', {
+        name: 'Create a rule',
+      }),
+    );
+    const ruleDialog = await screen.findByRole('dialog', {
+      name: 'Create a rule',
+    });
+    await user.click(
+      within(ruleDialog).getByRole('checkbox', { name: 'Groceries' }),
+    );
+    await user.selectOptions(
+      within(ruleDialog).getByLabelText('Category'),
+      '00000000-0000-7000-8000-0000000000c1',
+    );
+    await user.click(
+      within(ruleDialog).getByRole('button', { name: 'Create the rule' }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Create a rule' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      requests.find((r) => r.method === 'POST' && r.path === '/rules'),
+    ).toMatchObject({
+      body: {
+        transaction_id: '00000000-0000-7000-8000-0000000000t1',
+        category_id: '00000000-0000-7000-8000-0000000000c1',
+        terms: ['Groceries'],
+        match_mode: 'any',
+        priority: 10,
+      },
+    });
+  });
+
   it('shows the category but not the picker to a read-only viewer', async () => {
     const user = userEvent.setup();
     installFakeApi(sharedHousehold(JOHN.user.id));

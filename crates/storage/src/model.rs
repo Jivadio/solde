@@ -11,8 +11,8 @@ use chrono::{DateTime, Utc};
 use solde_core_domain::{
     AccountClaimId, AccountId, AccountKind, BankApplicationId, CategoryColor, CategoryId,
     CategoryKind, CategoryScope, ClaimStatus, Currency, CustomColor, Date, HouseholdId, Money,
-    Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind, SyncTriggerKind,
-    TransactionStatus, User, UserId,
+    Role, RuleMatch, RuleScope, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
+    SyncTriggerKind, TransactionStatus, User, UserId,
 };
 
 /// A UTC instant, as stored in `TIMESTAMPTZ` (Postgres) or fixed-width text
@@ -185,6 +185,29 @@ pub struct CategoryChanges {
     /// `Some(Some(c))` sets a custom colour, `Some(None)` clears it back to
     /// the palette token.
     pub custom_color: Option<Option<CustomColor>>,
+}
+
+// --- Categorization rules ---------------------------------------------
+
+/// A categorization rule to create. `terms` are already normalized single
+/// words; `services` validates them against a real transaction label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCategorizationRule {
+    pub household_id: HouseholdId,
+    pub scope: RuleScope,
+    pub category: CategoryId,
+    pub terms: Vec<String>,
+    pub match_mode: RuleMatch,
+    pub priority: i32,
+}
+
+/// Changes to a rule. `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleChanges {
+    pub category: Option<CategoryId>,
+    pub terms: Option<Vec<String>>,
+    pub match_mode: Option<RuleMatch>,
+    pub priority: Option<i32>,
 }
 
 // --- Bank connections and their account sources ----------------------

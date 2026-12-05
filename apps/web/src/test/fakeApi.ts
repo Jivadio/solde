@@ -12,6 +12,7 @@ import type {
   Connector,
   Invitation,
   Me,
+  Rule,
   Transaction,
   User,
 } from '../api/client';
@@ -44,6 +45,8 @@ export interface FakeState {
   transactions: Record<string, Transaction[]>;
   /** Household (owner_user_id null) and personal categories. */
   categories: Category[];
+  /** Categorization rules the signed-in member manages. */
+  rules: Rule[];
   invitations: Invitation[];
   /** Invitation tokens that `/invitations/accept` takes (once each). */
   inviteTokens: string[];
@@ -196,6 +199,7 @@ export function emptyState(): FakeState {
         archived: false,
       },
     ],
+    rules: [],
     invitations: [],
     inviteTokens: [],
     tokens: [],
@@ -442,6 +446,104 @@ export function installFakeApi(state: FakeState) {
           }
         }
         return json(200, category);
+      }
+    }
+    if (method === 'GET' && path === '/rules') {
+      return json(200, state.rules);
+    }
+    if (method === 'POST' && path === '/rules') {
+      const terms = (Array.isArray(b.terms) ? b.terms : []).map((term) =>
+        String(term).toLocaleLowerCase(),
+      );
+      if (terms.length === 0) return error(422, 'empty_rule_terms');
+      const transactionId = String(b.transaction_id);
+      const accountId = Object.keys(state.transactions).find((id) =>
+        state.transactions[id]?.some((row) => row.id === transactionId),
+      );
+      const account = state.accounts.find((a) => a.id === accountId);
+      if (!account) return error(404, 'not_found');
+      const shared = (state.access[account.id]?.length ?? 0) > 1;
+      const category = state.categories.find(
+        (c) => c.id === String(b.category_id),
+      );
+      if (!category) return error(404, 'not_found');
+      if (shared && category.scope !== 'household') {
+        return error(404, 'not_found');
+      }
+      const rule: Rule = {
+        id: newId(),
+        scope: shared ? 'account' : 'personal',
+        owner_user_id: shared ? null : current.user.id,
+        account_id: shared ? account.id : null,
+        category_id: category.id,
+        terms,
+        match_mode: (b.match_mode as Rule['match_mode']) ?? 'any',
+        priority: Number(b.priority ?? 0),
+      };
+      state.rules.push(rule);
+      return json(201, rule);
+    }
+    const ruleMatch =
+      /^\/rules\/([^/]+)(\/preview|\/apply)?$/.exec(path);
+    if (ruleMatch) {
+      const [, ruleId = '', action = ''] = ruleMatch;
+      const rule = state.rules.find((r) => r.id === ruleId);
+      if (!rule) return error(404, 'not_found');
+      const words = (label: string) =>
+        label
+          .split(/[^\p{L}\p{N}]+/u)
+          .filter(Boolean)
+          .map((word) => word.toLocaleLowerCase());
+      const matches = (label: string) => {
+        const found = words(label);
+        return rule.match_mode === 'all'
+          ? rule.terms.every((term) => found.includes(term))
+          : rule.terms.some((term) => found.includes(term));
+      };
+      const candidates = () => {
+        const accountIds = Object.keys(state.transactions).filter((id) => {
+          const visibleHere = state.access[id]?.some(
+            (entry) => entry.user_id === current.user.id,
+          );
+          if (!visibleHere) return false;
+          if (rule.scope === 'account') return id === rule.account_id;
+          return (state.access[id]?.length ?? 0) === 1;
+        });
+        return accountIds.flatMap((id) =>
+          (state.transactions[id] ?? []).filter(
+            (row) => !row.category && matches(row.label),
+          ),
+        );
+      };
+      if (method === 'GET' && action === '/preview') {
+        return json(200, { rule, transactions: candidates() });
+      }
+      if (method === 'POST' && action === '/apply') {
+        const category = state.categories.find(
+          (c) => c.id === rule.category_id,
+        );
+        const rows = candidates();
+        if (category) {
+          for (const row of rows) {
+            row.category = { ...category };
+          }
+        }
+        return json(200, { updated: rows.length });
+      }
+      if (method === 'PATCH' && action === '') {
+        if ('category_id' in b) rule.category_id = String(b.category_id);
+        if ('terms' in b)
+          rule.terms = (b.terms as string[]).map((term) =>
+            term.toLocaleLowerCase(),
+          );
+        if ('match_mode' in b)
+          rule.match_mode = b.match_mode as Rule['match_mode'];
+        if ('priority' in b) rule.priority = Number(b.priority);
+        return json(200, rule);
+      }
+      if (method === 'DELETE' && action === '') {
+        state.rules = state.rules.filter((r) => r.id !== rule.id);
+        return json(204);
       }
     }
     if (method === 'POST' && path === '/accounts') {

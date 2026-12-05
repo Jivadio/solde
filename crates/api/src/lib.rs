@@ -112,7 +112,8 @@ fn build(
     sync: Option<Arc<dyn SyncBackend>>,
 ) -> Result<Router, InitError> {
     use routes::{
-        accounts, applications, categories, connections, connectors, household, session, tokens,
+        accounts, applications, categories, connections, connectors, household, rules, session,
+        tokens,
     };
 
     let api = Router::new()
@@ -169,6 +170,13 @@ fn build(
             "/categories/{category_id}/promote",
             post(categories::promote),
         )
+        .route("/rules", get(rules::list).post(rules::create))
+        .route(
+            "/rules/{rule_id}",
+            patch(rules::update).delete(rules::delete),
+        )
+        .route("/rules/{rule_id}/preview", get(rules::preview))
+        .route("/rules/{rule_id}/apply", post(rules::apply))
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{token_id}", axum::routing::delete(tokens::delete))
         .route("/connectors", get(connections::connectors))
@@ -314,6 +322,12 @@ async fn api_headers(mut response: Response) -> Response {
         routes::categories::archive,
         routes::categories::restore,
         routes::categories::promote,
+        routes::rules::list,
+        routes::rules::create,
+        routes::rules::update,
+        routes::rules::delete,
+        routes::rules::preview,
+        routes::rules::apply,
         routes::tokens::list,
         routes::tokens::create,
         routes::tokens::delete,
@@ -349,6 +363,13 @@ async fn api_headers(mut response: Response) -> Response {
         dto::UpdateCategoryRequest,
         dto::CategorizeTransactionRequest,
         dto::PromoteCategoryRequest,
+        dto::RuleDto,
+        dto::RuleMatchDto,
+        dto::RuleScopeDto,
+        dto::CreateRuleRequest,
+        dto::UpdateRuleRequest,
+        dto::RulePreviewDto,
+        dto::ApplyRuleResponse,
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = [])),
@@ -360,6 +381,7 @@ async fn api_headers(mut response: Response) -> Response {
         (name = "sharing", description = "Who may see and change an account"),
         (name = "transactions", description = "Manual transactions"),
         (name = "categories", description = "Flat budget categories: household-wide or personal"),
+        (name = "rules", description = "Categorization rules: label words, priority and retroactive application"),
         (name = "tokens", description = "API tokens for bearer authentication"),
         (name = "connections", description = "Bank connections, sync jobs, 2FA challenges and sync events"),
         (name = "connectors", description = "Bank consent callbacks and bank lists"),

@@ -13,10 +13,11 @@ use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountKind, AccountSource, Action,
-    BankApplicationId, Category, CategoryId, CategoryScope, CategorySource, ClaimStatus,
-    Connection, ConnectionId, Currency, CustomColor, Date, Household, HouseholdId, Money,
-    Permission, Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind, SyncTriggerKind,
-    Transaction, TransactionId, TransactionStatus, User, UserId, normalize_iban,
+    BankApplicationId, CategorizationRule, Category, CategoryId, CategoryScope, CategorySource,
+    ClaimStatus, Connection, ConnectionId, Currency, CustomColor, Date, Household, HouseholdId,
+    Money, Permission, Role, RuleId, RuleScope, SourceState, SyncJobId, SyncJobStatus,
+    SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId,
+    normalize_iban, select_rule,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
@@ -25,8 +26,9 @@ use crate::codec::{
     category_color_from_text, category_kind_from_text, category_source_from_text,
     category_source_to_text, claim_status_from_text, claim_status_to_text, date_from_db,
     date_to_db, job_status_from_text, job_status_to_text, permission_from_text, permission_to_text,
-    role_from_text, role_to_text, source_state_from_text, source_state_to_text, status_from_text,
-    status_to_text, sync_source_from_text, sync_source_to_text, trigger_kind_from_text,
+    role_from_text, role_to_text, rule_match_from_text, source_state_from_text,
+    source_state_to_text, status_from_text, status_to_text, sync_source_from_text,
+    sync_source_to_text, terms_from_text, terms_to_text, trigger_kind_from_text,
     trigger_kind_to_text,
 };
 use crate::migrate::SCHEMA_VERSION;
@@ -34,9 +36,9 @@ use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewCategory, NewConnection, NewInvitation, NewMember,
-    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
+    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
@@ -113,6 +115,12 @@ macro_rules! connection_columns {
 macro_rules! category_columns {
     () => {
         "id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at"
+    };
+}
+macro_rules! rule_columns {
+    () => {
+        "id, household_id, owner_user_id, account_id, category_id, terms, match_mode, \
+         CAST(priority AS BIGINT) AS priority"
     };
 }
 macro_rules! bank_application_columns {
@@ -430,6 +438,26 @@ where
                 .transpose()
                 .map_err(|_| StoreError::Corrupt("custom colour"))?,
             archived: Self::get_opt_ts(row, "archived_at")?.is_some(),
+        })
+    }
+
+    fn decode_rule(row: &DB::Row) -> Result<CategorizationRule, StoreError> {
+        let owner = Self::get_opt_id(row, "owner_user_id")?;
+        let account = Self::get_opt_id(row, "account_id")?;
+        let scope = match (owner, account) {
+            (Some(owner), None) => RuleScope::Personal(UserId::from_u128(owner)),
+            (None, Some(account)) => RuleScope::Account(AccountId::from_u128(account)),
+            _ => return Err(StoreError::Corrupt("rule scope")),
+        };
+        Ok(CategorizationRule {
+            id: RuleId::from_u128(Self::get_id(row, "id")?),
+            household_id: HouseholdId::from_u128(Self::get_id(row, "household_id")?),
+            scope,
+            category: CategoryId::from_u128(Self::get_id(row, "category_id")?),
+            terms: terms_from_text(&row.try_get::<String, _>("terms")?),
+            match_mode: rule_match_from_text(&row.try_get::<String, _>("match_mode")?)?,
+            priority: i32::try_from(row.try_get::<i64, _>("priority")?)
+                .map_err(|_| StoreError::Corrupt("rule priority"))?,
         })
     }
 
@@ -1484,6 +1512,26 @@ where
         .collect()
     }
 
+    async fn list_uncategorized_transactions(
+        &self,
+        account_id: AccountId,
+        limit: u32,
+    ) -> Result<Vec<Transaction>, StoreError> {
+        sqlx::query(select!(
+            transaction_columns,
+            "FROM transactions WHERE account_id = $1 AND category_source = $2 \
+             ORDER BY booking_date DESC, id DESC LIMIT $3"
+        ))
+        .bind(Self::id(account_id.as_u128()))
+        .bind(category_source_to_text(CategorySource::None).to_owned())
+        .bind(i64::from(limit))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_transaction)
+        .collect()
+    }
+
     async fn booked_totals(
         &self,
         household_id: HouseholdId,
@@ -1623,16 +1671,26 @@ where
     }
 
     async fn archive_category(&self, id: CategoryId) -> Result<Category, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        // The rules aiming at this category go with it, in the same
+        // transaction: restoring the category never resurrects them, and a
+        // transaction already classified keeps the (archived) category.
+        sqlx::query("DELETE FROM categorization_rules WHERE category_id = $1")
+            .bind(Self::id(id.as_u128()))
+            .execute(&mut *tx)
+            .await?;
         let row = sqlx::query(
             "UPDATE categories SET archived_at = COALESCE(archived_at, $1) WHERE id = $2 \
              RETURNING id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at",
         )
         .bind(Self::ts(now()))
         .bind(Self::id(id.as_u128()))
-        .fetch_optional(&self.writer)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::NotFound)?;
-        Self::decode_category(&row)
+        let archived = Self::decode_category(&row)?;
+        tx.commit().await?;
+        Ok(archived)
     }
 
     async fn promote_category(
@@ -1713,6 +1771,220 @@ where
         let updated = Self::decode_transaction(&row)?;
         tx.commit().await?;
         Ok(updated)
+    }
+
+    // --- Categorization rules -----------------------------------------
+
+    async fn create_rule(
+        &self,
+        rule: NewCategorizationRule,
+    ) -> Result<CategorizationRule, StoreError> {
+        let created = CategorizationRule {
+            id: RuleId::from_u128(new_id()),
+            household_id: rule.household_id,
+            scope: rule.scope,
+            category: rule.category,
+            terms: rule.terms,
+            match_mode: rule.match_mode,
+            priority: rule.priority,
+        };
+        let mut tx = self.begin_exclusive().await?;
+        let result = sqlx::query(
+            "INSERT INTO categorization_rules \
+             (id, household_id, owner_user_id, account_id, category_id, terms, match_mode, \
+              priority, created_at) \
+             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9 FROM categories c \
+             WHERE c.id = $5 AND c.household_id = $2 AND c.archived_at IS NULL \
+               AND ($3 IS NULL OR EXISTS ( \
+                     SELECT 1 FROM users u WHERE u.id = $3 AND u.household_id = $2)) \
+               AND ($4 IS NULL OR EXISTS ( \
+                     SELECT 1 FROM accounts a WHERE a.id = $4 AND a.household_id = $2))",
+        )
+        .bind(Self::id(created.id.as_u128()))
+        .bind(Self::id(created.household_id.as_u128()))
+        .bind(created.scope.owner().map(|owner| Self::id(owner.as_u128())))
+        .bind(
+            created
+                .scope
+                .account()
+                .map(|account| Self::id(account.as_u128())),
+        )
+        .bind(Self::id(created.category.as_u128()))
+        .bind(terms_to_text(&created.terms))
+        .bind(created.match_mode.as_str().to_owned())
+        .bind(i64::from(created.priority))
+        .bind(Self::ts(now()))
+        .execute(&mut *tx)
+        .await?;
+        if DB::rows_affected(&result) == 0 {
+            return Err(StoreError::MissingReference);
+        }
+        tx.commit().await?;
+        Ok(created)
+    }
+
+    async fn get_rule(&self, id: RuleId) -> Result<Option<CategorizationRule>, StoreError> {
+        sqlx::query(select!(
+            rule_columns,
+            "FROM categorization_rules WHERE id = $1"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_rule)
+        .transpose()
+    }
+
+    async fn list_rules(
+        &self,
+        household_id: HouseholdId,
+    ) -> Result<Vec<CategorizationRule>, StoreError> {
+        sqlx::query(select!(
+            rule_columns,
+            "FROM categorization_rules WHERE household_id = $1 ORDER BY created_at, id"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_rule)
+        .collect()
+    }
+
+    async fn update_rule(
+        &self,
+        id: RuleId,
+        changes: RuleChanges,
+    ) -> Result<CategorizationRule, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let row = sqlx::query(select!(
+            rule_columns,
+            "FROM categorization_rules WHERE id = $1"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        let current = Self::decode_rule(&row)?;
+        let updated = CategorizationRule {
+            category: changes.category.unwrap_or(current.category),
+            terms: changes.terms.unwrap_or(current.terms),
+            match_mode: changes.match_mode.unwrap_or(current.match_mode),
+            priority: changes.priority.unwrap_or(current.priority),
+            ..current
+        };
+        if updated.category != current.category {
+            // A category of another household is invisible, exactly like a
+            // missing one.
+            let belongs = sqlx::query(
+                "SELECT 1 AS ok FROM categories \
+                     WHERE id = $1 AND household_id = $2 AND archived_at IS NULL",
+            )
+            .bind(Self::id(updated.category.as_u128()))
+            .bind(Self::id(updated.household_id.as_u128()))
+            .fetch_optional(&mut *tx)
+            .await?;
+            if belongs.is_none() {
+                return Err(StoreError::MissingReference);
+            }
+        }
+        sqlx::query(
+            "UPDATE categorization_rules SET category_id = $1, terms = $2, match_mode = $3, \
+             priority = $4 WHERE id = $5",
+        )
+        .bind(Self::id(updated.category.as_u128()))
+        .bind(terms_to_text(&updated.terms))
+        .bind(updated.match_mode.as_str().to_owned())
+        .bind(i64::from(updated.priority))
+        .bind(Self::id(updated.id.as_u128()))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    async fn delete_rule(&self, id: RuleId) -> Result<bool, StoreError> {
+        let result = sqlx::query("DELETE FROM categorization_rules WHERE id = $1")
+            .bind(Self::id(id.as_u128()))
+            .execute(&self.writer)
+            .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn apply_rule(
+        &self,
+        rule_id: RuleId,
+        transaction_ids: &[TransactionId],
+    ) -> Result<u64, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let row = sqlx::query(select!(
+            rule_columns,
+            "FROM categorization_rules WHERE id = $1"
+        ))
+        .bind(Self::id(rule_id.as_u128()))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        let rule = Self::decode_rule(&row)?;
+        let mut changed = 0u64;
+        for transaction_id in transaction_ids {
+            // Re-read the row inside the transaction: between the preview and
+            // now, the rule may have been edited, its account shared or made
+            // private again, or the transaction categorized by hand. Every
+            // check below runs against the committed state, so a stale id list
+            // can never leak a personal category onto a shared account or
+            // apply words the current rule no longer matches.
+            let candidate = sqlx::query(
+                "SELECT t.account_id AS account_id, t.label AS label, \
+                        t.category_source AS category_source \
+                 FROM transactions t JOIN accounts a ON a.id = t.account_id \
+                 WHERE t.id = $1 AND a.household_id = $2",
+            )
+            .bind(Self::id(transaction_id.as_u128()))
+            .bind(Self::id(rule.household_id.as_u128()))
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(candidate) = candidate else {
+                continue;
+            };
+            let account_id = AccountId::from_u128(Self::get_id(&candidate, "account_id")?);
+            let label: String = candidate.try_get("label")?;
+            let source =
+                category_source_from_text(&candidate.try_get::<String, _>("category_source")?)?;
+            if source != CategorySource::None || !rule.matches(&label) {
+                continue;
+            }
+            let access_rows = sqlx::query(
+                "SELECT user_id FROM account_access WHERE account_id = $1 ORDER BY user_id",
+            )
+            .bind(Self::id(account_id.as_u128()))
+            .fetch_all(&mut *tx)
+            .await?;
+            let scope_allows = match rule.scope {
+                RuleScope::Personal(owner) => match access_rows.as_slice() {
+                    [row] => Self::get_id(row, "user_id")? == owner.as_u128(),
+                    _ => false,
+                },
+                RuleScope::Account(account) => account == account_id && access_rows.len() > 1,
+            };
+            if !scope_allows {
+                continue;
+            }
+            let result = sqlx::query(
+                "UPDATE transactions SET category_id = $1, category_source = $2 \
+                 WHERE id = $3 AND category_source = $4",
+            )
+            .bind(Self::id(rule.category.as_u128()))
+            .bind(category_source_to_text(CategorySource::Rule).to_owned())
+            .bind(Self::id(transaction_id.as_u128()))
+            .bind(category_source_to_text(CategorySource::None).to_owned())
+            .execute(&mut *tx)
+            .await?;
+            changed += DB::rows_affected(&result);
+        }
+        tx.commit().await?;
+        Ok(changed)
     }
 
     // --- Bank connections --------------------------------------------
@@ -2842,6 +3114,7 @@ where
             amount_minor: i64,
             currency: String,
             source_connection_id: Option<u128>,
+            category_source: CategorySource,
         }
         fn key_of(remote_id: &Option<String>, index: Option<i64>) -> Option<(String, i64)> {
             match (remote_id, index) {
@@ -2853,7 +3126,8 @@ where
         let mut tx = self.begin_exclusive().await?;
         let stored: Vec<Stored> = sqlx::query(
             "SELECT id, remote_id, occurrence_index, status, booking_date, amount_minor, \
-             currency, source_connection_id FROM transactions WHERE account_id = $1 ORDER BY id",
+             currency, source_connection_id, category_source FROM transactions \
+             WHERE account_id = $1 ORDER BY id",
         )
         .bind(Self::id(account_id.as_u128()))
         .fetch_all(&mut *tx)
@@ -2869,9 +3143,63 @@ where
                 amount_minor: row.try_get("amount_minor")?,
                 currency: row.try_get("currency")?,
                 source_connection_id: Self::get_opt_id(row, "source_connection_id")?,
+                category_source: category_source_from_text(
+                    &row.try_get::<String, _>("category_source")?,
+                )?,
             })
         })
         .collect::<Result<_, StoreError>>()?;
+
+        // Rules that may categorize this account's transactions:
+        // - personal rules of the sole member seeing the account;
+        // - rules of this account, while it is actually shared.
+        // A personal rule never leaks onto a shared account, and an account
+        // rule never applies once the account is private again.
+        let household_row = sqlx::query("SELECT household_id FROM accounts WHERE id = $1")
+            .bind(Self::id(account_id.as_u128()))
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(StoreError::MissingReference)?;
+        let household_id = HouseholdId::from_u128(Self::get_id(&household_row, "household_id")?);
+        let access_rows = sqlx::query(
+            "SELECT user_id FROM account_access WHERE account_id = $1 ORDER BY user_id",
+        )
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_all(&mut *tx)
+        .await?;
+        let sole_owner = match access_rows.as_slice() {
+            [row] => Some(UserId::from_u128(Self::get_id(row, "user_id")?)),
+            _ => None,
+        };
+        let shared = access_rows.len() > 1;
+        let rules: Vec<CategorizationRule> = sqlx::query(select!(
+            rule_columns,
+            "FROM categorization_rules WHERE household_id = $1"
+        ))
+        .bind(Self::id(household_id.as_u128()))
+        .fetch_all(&mut *tx)
+        .await?
+        .iter()
+        .map(Self::decode_rule)
+        .collect::<Result<_, _>>()?;
+        let applicable: Vec<CategorizationRule> = rules
+            .into_iter()
+            .filter(|rule| match rule.scope {
+                RuleScope::Personal(owner) => sole_owner == Some(owner),
+                RuleScope::Account(account) => shared && account == account_id,
+            })
+            .collect();
+        // The category a rule would set right now, and its source.
+        let assignment = |label: &str| match select_rule(&applicable, label) {
+            Some(rule) => (
+                Some(Self::id(rule.category.as_u128())),
+                category_source_to_text(CategorySource::Rule).to_owned(),
+            ),
+            None => (
+                None,
+                category_source_to_text(CategorySource::None).to_owned(),
+            ),
+        };
 
         // 1. Rows that already carry their key: a booked row never changes,
         //    a pending one may still be amended by the bank.
@@ -2890,20 +3218,42 @@ where
             {
                 Some(row) if row.status == TransactionStatus::Booked => {}
                 Some(row) => {
-                    sqlx::query(
-                        "UPDATE transactions SET booking_date = $1, value_date = $2, \
-                         amount_minor = $3, currency = $4, label = $5, status = $6 \
-                         WHERE id = $7",
-                    )
-                    .bind(booking_dates[index])
-                    .bind(value_dates[index])
-                    .bind(incoming_tx.amount.amount_minor())
-                    .bind(incoming_tx.amount.currency().as_str().to_owned())
-                    .bind(incoming_tx.label.clone())
-                    .bind(status_to_text(incoming_tx.status).to_owned())
-                    .bind(Self::id(row.id))
-                    .execute(&mut *tx)
-                    .await?;
+                    // A manual category stays. A row the rules categorized
+                    // (or left uncategorized) follows the amended label.
+                    if row.category_source == CategorySource::Manual {
+                        sqlx::query(
+                            "UPDATE transactions SET booking_date = $1, value_date = $2, \
+                             amount_minor = $3, currency = $4, label = $5, status = $6 \
+                             WHERE id = $7",
+                        )
+                        .bind(booking_dates[index])
+                        .bind(value_dates[index])
+                        .bind(incoming_tx.amount.amount_minor())
+                        .bind(incoming_tx.amount.currency().as_str().to_owned())
+                        .bind(incoming_tx.label.clone())
+                        .bind(status_to_text(incoming_tx.status).to_owned())
+                        .bind(Self::id(row.id))
+                        .execute(&mut *tx)
+                        .await?;
+                    } else {
+                        let (category_id, category_source) = assignment(&incoming_tx.label);
+                        sqlx::query(
+                            "UPDATE transactions SET booking_date = $1, value_date = $2, \
+                             amount_minor = $3, currency = $4, label = $5, status = $6, \
+                             category_id = $7, category_source = $8 WHERE id = $9",
+                        )
+                        .bind(booking_dates[index])
+                        .bind(value_dates[index])
+                        .bind(incoming_tx.amount.amount_minor())
+                        .bind(incoming_tx.amount.currency().as_str().to_owned())
+                        .bind(incoming_tx.label.clone())
+                        .bind(status_to_text(incoming_tx.status).to_owned())
+                        .bind(category_id)
+                        .bind(category_source)
+                        .bind(Self::id(row.id))
+                        .execute(&mut *tx)
+                        .await?;
+                    }
                 }
                 None => to_insert.push(index),
             }
@@ -2955,23 +3305,47 @@ where
             let remote_id = incoming_tx.remote_id.clone().unwrap_or_default();
             let occurrence = i64::from(incoming_tx.occurrence_index.unwrap_or(0));
             paired_keys.insert((remote_id.clone(), occurrence));
-            sqlx::query(
-                "UPDATE transactions SET remote_id = $1, occurrence_index = $2, status = $3, \
-                 booking_date = $4, value_date = $5, amount_minor = $6, currency = $7, \
-                 label = $8, source_connection_id = $9 WHERE id = $10",
-            )
-            .bind(remote_id)
-            .bind(occurrence)
-            .bind(status_to_text(TransactionStatus::Booked).to_owned())
-            .bind(booking_dates[*index])
-            .bind(value_dates[*index])
-            .bind(incoming_tx.amount.amount_minor())
-            .bind(incoming_tx.amount.currency().as_str().to_owned())
-            .bind(incoming_tx.label.clone())
-            .bind(Self::id(connection_id.as_u128()))
-            .bind(Self::id(candidate.id))
-            .execute(&mut *tx)
-            .await?;
+            if candidate.category_source == CategorySource::Manual {
+                sqlx::query(
+                    "UPDATE transactions SET remote_id = $1, occurrence_index = $2, status = $3, \
+                     booking_date = $4, value_date = $5, amount_minor = $6, currency = $7, \
+                     label = $8, source_connection_id = $9 WHERE id = $10",
+                )
+                .bind(remote_id)
+                .bind(occurrence)
+                .bind(status_to_text(TransactionStatus::Booked).to_owned())
+                .bind(booking_dates[*index])
+                .bind(value_dates[*index])
+                .bind(incoming_tx.amount.amount_minor())
+                .bind(incoming_tx.amount.currency().as_str().to_owned())
+                .bind(incoming_tx.label.clone())
+                .bind(Self::id(connection_id.as_u128()))
+                .bind(Self::id(candidate.id))
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                let (category_id, category_source) = assignment(&incoming_tx.label);
+                sqlx::query(
+                    "UPDATE transactions SET remote_id = $1, occurrence_index = $2, status = $3, \
+                     booking_date = $4, value_date = $5, amount_minor = $6, currency = $7, \
+                     label = $8, source_connection_id = $9, category_id = $10, \
+                     category_source = $11 WHERE id = $12",
+                )
+                .bind(remote_id)
+                .bind(occurrence)
+                .bind(status_to_text(TransactionStatus::Booked).to_owned())
+                .bind(booking_dates[*index])
+                .bind(value_dates[*index])
+                .bind(incoming_tx.amount.amount_minor())
+                .bind(incoming_tx.amount.currency().as_str().to_owned())
+                .bind(incoming_tx.label.clone())
+                .bind(Self::id(connection_id.as_u128()))
+                .bind(category_id)
+                .bind(category_source)
+                .bind(Self::id(candidate.id))
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
         // 3. Pending rows without an id are one replaceable set — but only
@@ -3022,12 +3396,13 @@ where
             {
                 continue;
             }
+            let (category_id, category_source) = assignment(&incoming_tx.label);
             sqlx::query(
                 "INSERT INTO transactions \
                  (id, account_id, booking_date, value_date, amount_minor, currency, label, \
                   status, remote_id, occurrence_index, source_connection_id, category_id, \
                   category_source, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NULL, $12, $13)",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
             )
             .bind(Self::id(new_id()))
             .bind(Self::id(account_id.as_u128()))
@@ -3040,7 +3415,8 @@ where
             .bind(incoming_tx.remote_id.clone())
             .bind(incoming_tx.occurrence_index.map(i64::from))
             .bind(Self::id(connection_id.as_u128()))
-            .bind(category_source_to_text(CategorySource::None).to_owned())
+            .bind(category_id)
+            .bind(category_source)
             .bind(Self::ts(now))
             .execute(&mut *tx)
             .await?;

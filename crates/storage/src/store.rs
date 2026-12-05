@@ -10,9 +10,10 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use solde_core_domain::{
-    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId, Category,
-    CategoryId, Connection, ConnectionId, Date, Household, HouseholdId, Permission, SyncJobId,
-    SyncSourceKind, Transaction, TransactionId, User, UserId,
+    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId,
+    CategorizationRule, Category, CategoryId, Connection, ConnectionId, Date, Household,
+    HouseholdId, Permission, RuleId, SyncJobId, SyncSourceKind, Transaction, TransactionId, User,
+    UserId,
 };
 
 use crate::StoreError;
@@ -20,9 +21,9 @@ use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewCategory, NewConnection, NewInvitation, NewMember,
-    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
+    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -275,11 +276,21 @@ pub trait Store: Send + Sync {
         transaction: NewTransaction,
     ) -> Result<Transaction, StoreError>;
 
-    async fn get_transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError>;
-
     /// The `limit` most recent transactions of an account, newest booking
     /// date first.
     async fn list_transactions(
+        &self,
+        account_id: AccountId,
+        limit: u32,
+    ) -> Result<Vec<Transaction>, StoreError>;
+
+    /// One transaction, whatever its account.
+    async fn get_transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError>;
+
+    /// The `limit` most recent transactions of an account that no rule and no
+    /// member has categorized yet (`category_source = none`), newest first.
+    /// Candidates for a retroactive rule application.
+    async fn list_uncategorized_transactions(
         &self,
         account_id: AccountId,
         limit: u32,
@@ -358,6 +369,46 @@ pub trait Store: Send + Sync {
         id: TransactionId,
         category: Option<CategoryId>,
     ) -> Result<Transaction, StoreError>;
+
+    // --- Categorization rules -----------------------------------------
+
+    /// Records a rule. [`StoreError::MissingReference`] when the household,
+    /// scope target or category is unknown.
+    async fn create_rule(
+        &self,
+        rule: NewCategorizationRule,
+    ) -> Result<CategorizationRule, StoreError>;
+
+    /// One rule, whatever its scope.
+    async fn get_rule(&self, id: RuleId) -> Result<Option<CategorizationRule>, StoreError>;
+
+    /// Every rule of the household, oldest first. `services` filters by scope
+    /// and permission.
+    async fn list_rules(
+        &self,
+        household_id: HouseholdId,
+    ) -> Result<Vec<CategorizationRule>, StoreError>;
+
+    /// Changes a rule's category, terms, mode or priority. The scope never
+    /// changes. [`StoreError::NotFound`] for an unknown id.
+    async fn update_rule(
+        &self,
+        id: RuleId,
+        changes: RuleChanges,
+    ) -> Result<CategorizationRule, StoreError>;
+
+    /// Deletes a rule. Returns whether one was deleted.
+    async fn delete_rule(&self, id: RuleId) -> Result<bool, StoreError>;
+
+    /// Assigns the rule's category to the given transactions, atomically and
+    /// only where they are still uncategorized (`category_source = none`), so
+    /// a manual categorization landing meanwhile always wins. Transactions of
+    /// another household are ignored. Returns how many changed.
+    async fn apply_rule(
+        &self,
+        rule_id: RuleId,
+        transaction_ids: &[TransactionId],
+    ) -> Result<u64, StoreError>;
 
     // --- Bank connections --------------------------------------------
 
