@@ -17,7 +17,7 @@ use solde_core_domain::{
     ClaimStatus, Connection, ConnectionId, Currency, CustomColor, Date, Household, HouseholdId,
     Money, Permission, Role, RuleId, RuleScope, SourceState, SyncJobId, SyncJobStatus,
     SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId,
-    normalize_iban, select_rule,
+    normalize_iban, permission_on, select_rule,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
@@ -1914,6 +1914,7 @@ where
 
     async fn apply_rule(
         &self,
+        actor: UserId,
         rule_id: RuleId,
         transaction_ids: &[TransactionId],
     ) -> Result<u64, StoreError> {
@@ -1956,19 +1957,27 @@ where
                 continue;
             }
             let access_rows = sqlx::query(
-                "SELECT user_id FROM account_access WHERE account_id = $1 ORDER BY user_id",
+                "SELECT account_id, user_id, permission FROM account_access \
+                 WHERE account_id = $1 ORDER BY user_id",
             )
             .bind(Self::id(account_id.as_u128()))
             .fetch_all(&mut *tx)
             .await?;
+            let accesses: Vec<AccountAccess> = access_rows
+                .iter()
+                .map(Self::decode_access)
+                .collect::<Result<_, _>>()?;
             let scope_allows = match rule.scope {
-                RuleScope::Personal(owner) => match access_rows.as_slice() {
-                    [row] => Self::get_id(row, "user_id")? == owner.as_u128(),
-                    _ => false,
-                },
-                RuleScope::Account(account) => account == account_id && access_rows.len() > 1,
+                RuleScope::Personal(owner) => {
+                    matches!(accesses.as_slice(), [access] if access.user_id == owner)
+                }
+                RuleScope::Account(account) => account == account_id && accesses.len() > 1,
             };
-            if !scope_allows {
+            // A grant revoked between the preview and this write must stop the
+            // application, not just hide the button.
+            let actor_allows = permission_on(&accesses, actor, account_id)
+                .is_some_and(|permission| permission.allows(Action::Recategorize));
+            if !scope_allows || !actor_allows {
                 continue;
             }
             let result = sqlx::query(

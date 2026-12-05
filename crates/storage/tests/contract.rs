@@ -1668,7 +1668,7 @@ async fn categorization_rules(store: Arc<dyn Store>) {
         .expect("manual");
     assert_eq!(
         store
-            .apply_rule(rule.id, &[plain.id, manual_row.id])
+            .apply_rule(alice, rule.id, &[plain.id, manual_row.id])
             .await
             .expect("apply"),
         1,
@@ -1692,7 +1692,7 @@ async fn categorization_rules(store: Arc<dyn Store>) {
     );
     assert_eq!(
         store
-            .apply_rule(rule.id, &[plain.id])
+            .apply_rule(alice, rule.id, &[plain.id])
             .await
             .expect("re-apply"),
         0
@@ -1719,7 +1719,7 @@ async fn categorization_rules(store: Arc<dyn Store>) {
         .expect("edit terms");
     assert_eq!(
         store
-            .apply_rule(rule.id, &[second.id])
+            .apply_rule(alice, rule.id, &[second.id])
             .await
             .expect("stale terms"),
         0
@@ -1750,7 +1750,7 @@ async fn categorization_rules(store: Arc<dyn Store>) {
         .expect("share");
     assert_eq!(
         store
-            .apply_rule(rule.id, &[second.id])
+            .apply_rule(alice, rule.id, &[second.id])
             .await
             .expect("shared scope"),
         0
@@ -1763,6 +1763,34 @@ async fn categorization_rules(store: Arc<dyn Store>) {
             .expect("exists")
             .category_source,
         CategorySource::None
+    );
+
+    // A shared-account rule applies to its writers only: Bob is read-only and
+    // must not be able to apply it, even with a stale id list.
+    let account_rule = store
+        .create_rule(NewCategorizationRule {
+            household_id: home,
+            scope: RuleScope::Account(account.id),
+            category: groceries.id,
+            terms: vec!["lidl".to_owned()],
+            match_mode: RuleMatch::Any,
+            priority: 5,
+        })
+        .await
+        .expect("account rule");
+    assert_eq!(
+        store
+            .apply_rule(bob, account_rule.id, &[second.id])
+            .await
+            .expect("read-only apply"),
+        0
+    );
+    assert_eq!(
+        store
+            .apply_rule(alice, account_rule.id, &[second.id])
+            .await
+            .expect("owner apply"),
+        1
     );
 
     // Archiving the category deletes its rules, in the same write.

@@ -909,10 +909,15 @@ function AccountView({ account }: { account: Account }) {
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Transaction | null>(null);
   const transactions = useAccountTransactions(account.id, limit);
-  const access = useQuery(accessQuery(account.id));
-  const shared = (access.data?.length ?? 0) > 1;
-
   const isOwner = account.permission === 'owner';
+  // The access list is owner-only; another member only ever sees an account
+  // somebody shared with them, so it is shared by definition.
+  const access = useQuery({
+    ...accessQuery(account.id),
+    enabled: isOwner,
+  });
+  const shared = !isOwner || (access.data?.length ?? 0) > 1;
+
   const canWrite = isOwner || account.permission === 'write';
   // While a larger page loads, the previous one is shown: not a full month.
   const month =

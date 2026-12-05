@@ -930,6 +930,31 @@ async fn rule_preview_never_shows_private_transactions(api: &TestApi) {
         invalid.body
     );
     assert_eq!(invalid.code(), "invalid_rule_term");
+
+    // An update cannot introduce a compound term that normalization would
+    // glue into a word the label never yields.
+    let compound = api
+        .send(
+            Req::new(Method::PATCH, &format!("/api/v1/rules/{shared_rule_id}"))
+                .cookie(&alice)
+                .json(json!({"terms": ["carrefour-market"]})),
+        )
+        .await;
+    assert_eq!(
+        compound.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        compound.body
+    );
+    assert_eq!(compound.code(), "invalid_rule_term");
+    let simple = api
+        .send(
+            Req::new(Method::PATCH, &format!("/api/v1/rules/{shared_rule_id}"))
+                .cookie(&alice)
+                .json(json!({"terms": ["market"]})),
+        )
+        .await;
+    assert_eq!(simple.status, StatusCode::OK, "{:?}", simple.body);
 }
 
 /// The application routes: an owner's only, secrets never echoed, and an

@@ -402,6 +402,71 @@ describe('accounts and transactions', () => {
     });
   });
 
+  it('offers only household categories to a non-owner writer', async () => {
+    const user = userEvent.setup();
+    const state = sharedHousehold(JOHN.user.id);
+    state.access[JOINT.id] = [
+      { user_id: JANE.user.id, permission: 'owner' },
+      { user_id: JOHN.user.id, permission: 'write' },
+    ];
+    state.categories.push({
+      id: '00000000-0000-7000-8000-0000000000c9',
+      scope: 'personal',
+      owner_user_id: JANE.user.id,
+      key: null,
+      name: 'Jane private',
+      kind: 'expense',
+      color: 'mauve',
+      archived: false,
+    });
+    const { requests } = installFakeApi(state);
+    renderApp(`/accounts/${JOINT.id}`);
+
+    await user.click(await screen.findByRole('button', { name: /Groceries/ }));
+    const transactionDialog = await screen.findByRole('dialog', {
+      name: 'Transaction',
+    });
+    await user.click(
+      within(transactionDialog).getByRole('button', {
+        name: 'Create a rule',
+      }),
+    );
+    const ruleDialog = await screen.findByRole('dialog', {
+      name: 'Create a rule',
+    });
+    const categorySelect = within(ruleDialog).getByLabelText('Category');
+    expect(
+      within(categorySelect).queryByRole('option', { name: 'Jane private' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(categorySelect).getByRole('option', { name: 'Groceries' }),
+    ).toBeInTheDocument();
+
+    await user.click(
+      within(ruleDialog).getByRole('checkbox', { name: 'Groceries' }),
+    );
+    await user.selectOptions(
+      categorySelect,
+      '00000000-0000-7000-8000-0000000000c1',
+    );
+    await user.click(
+      within(ruleDialog).getByRole('button', { name: 'Create the rule' }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Create a rule' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      requests.find((r) => r.method === 'POST' && r.path === '/rules'),
+    ).toMatchObject({
+      body: { category_id: '00000000-0000-7000-8000-0000000000c1' },
+    });
+    // The owner-only access route is never called for another member.
+    expect(requests.some((r) => r.path.endsWith('/access'))).toBe(false);
+  });
+
   it('shows the category but not the picker to a read-only viewer', async () => {
     const user = userEvent.setup();
     installFakeApi(sharedHousehold(JOHN.user.id));

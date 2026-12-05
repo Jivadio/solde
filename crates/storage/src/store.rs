@@ -402,10 +402,14 @@ pub trait Store: Send + Sync {
 
     /// Assigns the rule's category to the given transactions, atomically and
     /// only where they are still uncategorized (`category_source = none`), so
-    /// a manual categorization landing meanwhile always wins. Transactions of
-    /// another household are ignored. Returns how many changed.
+    /// a manual categorization landing meanwhile always wins. The rule's scope
+    /// and `actor`'s current `Recategorize` grant are re-checked inside the
+    /// write, so a permission revoked after the preview never applies.
+    /// Transactions of another household are ignored. Returns how many
+    /// changed.
     async fn apply_rule(
         &self,
+        actor: UserId,
         rule_id: RuleId,
         transaction_ids: &[TransactionId],
     ) -> Result<u64, StoreError>;

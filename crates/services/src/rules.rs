@@ -195,7 +195,9 @@ pub async fn apply_rule(
         .iter()
         .map(|transaction| transaction.id)
         .collect();
-    Ok(store.apply_rule(preview.rule.id, &ids).await?)
+    Ok(store
+        .apply_rule(viewer.user_id(), preview.rule.id, &ids)
+        .await?)
 }
 
 /// Whether an account is shared: more than one member holds a grant on it.
@@ -275,10 +277,18 @@ fn terms_from_label(raw: &[String], label: &str) -> Result<Vec<String>, Validati
 }
 
 /// Normalizes a list of words without requiring a source label (updates).
+///
+/// Each term must be exactly one word: `"carrefour-market"` would normalize to
+/// a single `carrefourmarket`, which `label_words` never produces, so the rule
+/// would silently never match.
 fn normalized_terms(raw: &[String]) -> Result<Vec<String>, ValidationError> {
     let mut terms: Vec<String> = Vec::new();
     for term in raw {
         let normalized = normalize_word(term).ok_or(ValidationError::InvalidRuleTerm)?;
+        let words = label_words(term);
+        if words.len() != 1 || words[0] != normalized {
+            return Err(ValidationError::InvalidRuleTerm);
+        }
         if !terms.contains(&normalized) {
             terms.push(normalized);
         }
