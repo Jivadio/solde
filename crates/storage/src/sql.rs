@@ -1635,16 +1635,40 @@ where
         Self::decode_category(&row)
     }
 
-    async fn promote_category(&self, id: CategoryId) -> Result<Category, StoreError> {
+    async fn promote_category(
+        &self,
+        actor: UserId,
+        id: CategoryId,
+        transaction_id: TransactionId,
+    ) -> Result<Category, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
         let row = sqlx::query(
-            "UPDATE categories SET owner_user_id = NULL WHERE id = $1 \
+            "SELECT account_id AS account_id, category_id AS category_id \
+             FROM transactions WHERE id = $1",
+        )
+        .bind(Self::id(transaction_id.as_u128()))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        let account_id = AccountId::from_u128(Self::get_id(&row, "account_id")?);
+        if Self::get_opt_id(&row, "category_id")? != Some(id.as_u128()) {
+            return Err(StoreError::NotFound);
+        }
+        Self::ensure_actor_allows(&mut tx, actor, account_id, Action::View).await?;
+        let row = sqlx::query(
+            "UPDATE categories SET owner_user_id = NULL \
+             WHERE id = $1 \
+               AND household_id = (SELECT household_id FROM accounts WHERE id = $2) \
              RETURNING id, household_id, owner_user_id, key, name, kind, color, custom_color, archived_at",
         )
         .bind(Self::id(id.as_u128()))
-        .fetch_optional(&self.writer)
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or(StoreError::NotFound)?;
-        Self::decode_category(&row)
+        let promoted = Self::decode_category(&row)?;
+        tx.commit().await?;
+        Ok(promoted)
     }
 
     async fn unarchive_category(&self, id: CategoryId) -> Result<Category, StoreError> {

@@ -2367,14 +2367,36 @@ async fn categories_and_personal_privacy(api: &TestApi) {
         .await;
     assert_eq!(shared.status, StatusCode::FORBIDDEN, "{:?}", shared.body);
     let promote = api
-        .send(Req::post(&format!("/api/v1/categories/{personal}/promote"), json!({})).cookie(&bob))
+        .send(
+            Req::post(
+                &format!("/api/v1/categories/{personal}/promote"),
+                json!({"transaction_id": transaction_id}),
+            )
+            .cookie(&bob),
+        )
         .await;
     assert_eq!(promote.status, StatusCode::FORBIDDEN);
+
+    // A transaction that does not use the category cannot be the source.
+    let wrong_source = api
+        .send(
+            Req::post(
+                &format!("/api/v1/categories/{personal}/promote"),
+                json!({"transaction_id": "0190a6f0-0000-7000-8000-000000000000"}),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(wrong_source.status, StatusCode::NOT_FOUND);
 
     // The admin promotes it in place, so Bob may now pick it.
     let promoted = api
         .send(
-            Req::post(&format!("/api/v1/categories/{personal}/promote"), json!({})).cookie(&alice),
+            Req::post(
+                &format!("/api/v1/categories/{personal}/promote"),
+                json!({"transaction_id": transaction_id}),
+            )
+            .cookie(&alice),
         )
         .await;
     assert_eq!(promoted.status, StatusCode::OK, "{:?}", promoted.body);

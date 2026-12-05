@@ -16,7 +16,9 @@ use solde_services::{
 };
 
 use crate::auth::{ApiJson, Auth};
-use crate::dto::{CategoryDto, CreateCategoryRequest, UpdateCategoryRequest};
+use crate::dto::{
+    CategoryDto, CreateCategoryRequest, PromoteCategoryRequest, UpdateCategoryRequest,
+};
 use crate::error::{ApiError, ErrorBody};
 use crate::routes::parse_id;
 use crate::state::AppState;
@@ -179,25 +181,30 @@ pub(crate) async fn restore(
     Ok(Json(category.into()))
 }
 
-/// Makes a personal category household-wide, keeping its id. Admins only.
+/// Makes a personal category household-wide, keeping its id. Admins only,
+/// and only from a transaction they can see that uses it.
 #[utoipa::path(
     post,
     path = "/api/v1/categories/{category_id}/promote",
     operation_id = "promoteCategory",
     tag = "categories",
     params(("category_id" = String, Path, format = Uuid)),
+    request_body = PromoteCategoryRequest,
     responses(
         (status = 200, body = CategoryDto, description = "Shared with the household"),
         (status = 403, body = ErrorBody, description = "Not an admin"),
-        (status = 404, body = ErrorBody, description = "Not found"),
+        (status = 404, body = ErrorBody, description = "Not found, not visible, or not used by that transaction"),
     )
 )]
 pub(crate) async fn promote(
     State(state): State<AppState>,
     auth: Auth,
     Path(category_id): Path<String>,
+    ApiJson(body): ApiJson<PromoteCategoryRequest>,
 ) -> Result<Json<CategoryDto>, ApiError> {
     let category_id: CategoryId = parse_id(&category_id)?;
-    let category = promote_category(state.store(), &auth.viewer, category_id).await?;
+    let transaction_id: solde_core_domain::TransactionId = parse_id(&body.transaction_id)?;
+    let category =
+        promote_category(state.store(), &auth.viewer, category_id, transaction_id).await?;
     Ok(Json(category.into()))
 }

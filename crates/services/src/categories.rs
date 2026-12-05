@@ -261,20 +261,20 @@ pub async fn restore_category(
 }
 
 /// Makes a personal category household-wide, in place: it keeps its id, so
-/// the transactions already classified with it are unchanged. Admins only.
-/// Idempotent on a household category.
+/// the transactions already classified with it are unchanged. Admins only,
+/// and only from a transaction they can see that uses the category: the
+/// promise "promote it from where you saw it" then holds on the server, not
+/// just in the UI. Idempotent on a household category.
 pub async fn promote_category(
     store: &dyn Store,
     viewer: &Viewer,
     id: CategoryId,
+    transaction_id: TransactionId,
 ) -> Result<Category, ServiceError> {
     viewer.require_admin()?;
-    let category = store
-        .get_category(id)
-        .await?
-        .filter(|category| category.household_id == viewer.household_id())
-        .ok_or(ServiceError::NotFound)?;
-    Ok(store.promote_category(category.id).await?)
+    Ok(store
+        .promote_category(viewer.user_id(), id, transaction_id)
+        .await?)
 }
 
 /// Sets or clears the category of a transaction. Needs

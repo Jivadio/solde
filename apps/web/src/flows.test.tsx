@@ -417,7 +417,9 @@ describe('accounts and transactions', () => {
           r.method === 'POST' &&
           r.path === `/categories/${personal.id}/promote`,
       ),
-    ).toBeDefined();
+    ).toMatchObject({
+      body: { transaction_id: row.id },
+    });
   });
 
   it('refuses a balance it cannot read, inside the dialog', async () => {

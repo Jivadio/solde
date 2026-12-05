@@ -575,6 +575,7 @@ function TransactionDialog({
       return call(
         api.POST('/api/v1/categories/{category_id}/promote', {
           params: { path: { category_id: personalCategory.id } },
+          body: { transaction_id: transaction.id },
         }),
       );
     },

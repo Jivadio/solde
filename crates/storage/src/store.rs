@@ -329,9 +329,19 @@ pub trait Store: Send + Sync {
     async fn unarchive_category(&self, id: CategoryId) -> Result<Category, StoreError>;
 
     /// Makes a personal category household-wide, in place: the id and every
-    /// transaction already pointing at it are unchanged. Idempotent on a
-    /// household category. [`StoreError::NotFound`] for an unknown id.
-    async fn promote_category(&self, id: CategoryId) -> Result<Category, StoreError>;
+    /// transaction already pointing at it are unchanged. `actor` must be able
+    /// to see `transaction_id`, and that transaction must use `id`; both are
+    /// checked inside the write transaction, so the promotion can only start
+    /// from a category the admin actually sees on a transaction. Idempotent on
+    /// a household category. [`StoreError::NotFound`] when the category, the
+    /// transaction or that link does not exist, or when the transaction is
+    /// invisible to `actor`.
+    async fn promote_category(
+        &self,
+        actor: UserId,
+        id: CategoryId,
+        transaction_id: TransactionId,
+    ) -> Result<Category, StoreError>;
 
     /// Sets (or clears) the category of a transaction and marks it as set by
     /// hand. `actor`'s grant is checked inside the write transaction

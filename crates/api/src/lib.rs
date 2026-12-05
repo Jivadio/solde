@@ -348,6 +348,7 @@ async fn api_headers(mut response: Response) -> Response {
         dto::CreateCategoryRequest,
         dto::UpdateCategoryRequest,
         dto::CategorizeTransactionRequest,
+        dto::PromoteCategoryRequest,
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = [])),

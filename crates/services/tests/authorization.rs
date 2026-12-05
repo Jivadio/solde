@@ -387,10 +387,18 @@ async fn categories_are_shared_or_personal(store: &dyn Store) {
         "a member cannot create a household category",
     );
     assert_forbidden(
-        solde_services::promote_category(store, &alice, personal.id).await,
+        solde_services::promote_category(store, &alice, personal.id, transaction.id).await,
         "a member cannot promote",
     );
-    let promoted = solde_services::promote_category(store, &admin, personal.id)
+    // The admin must see the transaction the category appears on.
+    assert_not_found(
+        solde_services::promote_category(store, &admin, personal.id, transaction.id).await,
+        "the admin cannot promote from a transaction they cannot see",
+    );
+    solde_services::share_account(store, &alice, account.id, admin.user_id(), Permission::Read)
+        .await
+        .expect("share with the admin");
+    let promoted = solde_services::promote_category(store, &admin, personal.id, transaction.id)
         .await
         .expect("promote");
     assert_eq!(promoted.id, personal.id);

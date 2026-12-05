@@ -1187,7 +1187,7 @@
         "tags": [
           "categories"
         ],
-        "summary": "Makes a personal category household-wide, keeping its id. Admins only.",
+        "summary": "Makes a personal category household-wide, keeping its id. Admins only,\nand only from a transaction they can see that uses it.",
         "operationId": "promoteCategory",
         "parameters": [
           {
@@ -1200,6 +1200,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteCategoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Shared with the household",
@@ -1222,7 +1232,7 @@
             }
           },
           "404": {
-            "description": "Not found",
+            "description": "Not found, not visible, or not used by that transaction",
             "content": {
               "application/json": {
                 "schema": {
@@ -3720,6 +3730,20 @@
           "write",
           "owner"
         ]
+      },
+      "PromoteCategoryRequest": {
+        "type": "object",
+        "description": "Shares a personal category with the household, from a transaction the\nadmin can see.",
+        "required": [
+          "transaction_id"
+        ],
+        "properties": {
+          "transaction_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A visible transaction that uses this category."
+          }
+        }
       },
       "ProposalDto": {
         "type": "object",

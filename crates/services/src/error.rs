@@ -63,8 +63,7 @@ pub enum ValidationError {
     /// An amount or balance beyond ±(2^53 − 1) minor units, which clients
     /// cannot represent exactly.
     AmountOutOfRange,
-    /// Invalid page size or interval; a colour that is neither a palette token
-    /// nor `#rrggbb`.
+    /// A sync schedule interval outside the allowed range.
     InvalidInterval,
     /// A colour that is neither a palette token nor `#rrggbb`.
     InvalidColor,

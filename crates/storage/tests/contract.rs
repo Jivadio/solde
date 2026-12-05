@@ -1540,8 +1540,21 @@ async fn categories(store: Arc<dyn Store>) {
         .expect("recategorize");
     assert_eq!(reset.category, Some(personal.id));
 
-    // Promotion keeps the id and the transactions already pointing at it.
-    let promoted = store.promote_category(personal.id).await.expect("promote");
+    // Promotion keeps the id and the transactions already pointing at it, and
+    // only starts from a transaction that uses the category.
+    let plain = store
+        .create_transaction(
+            alice,
+            manual(account.id, date(2026, 3, 2), -1_000, "Fake uncategorized"),
+        )
+        .await
+        .expect("plain transaction");
+    let refused = store.promote_category(alice, personal.id, plain.id).await;
+    assert!(matches!(refused, Err(StoreError::NotFound)), "{refused:?}");
+    let promoted = store
+        .promote_category(alice, personal.id, booked.id)
+        .await
+        .expect("promote");
     assert_eq!(promoted.id, personal.id);
     assert_eq!(promoted.scope, CategoryScope::Household);
     assert_eq!(
@@ -1555,7 +1568,11 @@ async fn categories(store: Arc<dyn Store>) {
     );
     assert!(matches!(
         store
-            .promote_category(CategoryId::from_u128(uuid::Uuid::now_v7().as_u128()))
+            .promote_category(
+                alice,
+                CategoryId::from_u128(uuid::Uuid::now_v7().as_u128()),
+                booked.id
+            )
             .await,
         Err(StoreError::NotFound)
     ));

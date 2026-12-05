@@ -308,7 +308,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Makes a personal category household-wide, keeping its id. Admins only. */
+        /**
+         * Makes a personal category household-wide, keeping its id. Admins only,
+         *     and only from a transaction they can see that uses it.
+         */
         post: operations["promoteCategory"];
         delete?: never;
         options?: never;
@@ -1277,6 +1280,17 @@ export interface components {
          * @enum {string}
          */
         PermissionDto: "read" | "write" | "owner";
+        /**
+         * @description Shares a personal category with the household, from a transaction the
+         *     admin can see.
+         */
+        PromoteCategoryRequest: {
+            /**
+             * Format: uuid
+             * @description A visible transaction that uses this category.
+             */
+            transaction_id: string;
+        };
         /**
          * @description The direct connector is broken: a standing proposal to switch the bank to
          *     Enable Banking. The source never changes by itself.
@@ -2454,7 +2468,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteCategoryRequest"];
+            };
+        };
         responses: {
             /** @description Shared with the household */
             200: {
@@ -2474,7 +2492,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Not found */
+            /** @description Not found, not visible, or not used by that transaction */
             404: {
                 headers: {
                     [name: string]: unknown;

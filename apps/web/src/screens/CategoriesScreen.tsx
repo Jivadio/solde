@@ -215,22 +215,17 @@ function CategoryDialog({
 
 function CategoryRow({
   category,
-  admin,
   onEdit,
   onArchive,
   onRestore,
-  onPromote,
 }: {
   category: Category;
-  admin: boolean;
   onEdit: () => void;
   onArchive: () => void;
   onRestore: () => void;
-  onPromote: () => void;
 }) {
   const { t } = useTranslation();
   const label = useCategoryLabel();
-  const personal = category.scope === 'personal';
   return (
     <tr className="sd-table__row">
       <td className="sd-table__main">
@@ -258,15 +253,6 @@ function CategoryRow({
               icon: 'pencil',
               onSelect: onEdit,
             },
-            ...(admin && personal && !category.archived
-              ? [
-                  {
-                    label: t('categories.promote'),
-                    icon: 'users' as const,
-                    onSelect: onPromote,
-                  },
-                ]
-              : []),
             ...(category.archived
               ? [
                   {
@@ -294,20 +280,16 @@ function CategorySection({
   title,
   hint,
   categories,
-  admin,
   onEdit,
   onArchive,
   onRestore,
-  onPromote,
 }: {
   title: string;
   hint?: string;
   categories: Category[];
-  admin: boolean;
   onEdit: (category: Category) => void;
   onArchive: (category: Category) => void;
   onRestore: (category: Category) => void;
-  onPromote: (category: Category) => void;
 }) {
   const { t } = useTranslation();
   if (categories.length === 0) return null;
@@ -333,11 +315,9 @@ function CategorySection({
               <CategoryRow
                 key={category.id}
                 category={category}
-                admin={admin}
                 onEdit={() => onEdit(category)}
                 onArchive={() => onArchive(category)}
                 onRestore={() => onRestore(category)}
-                onPromote={() => onPromote(category)}
               />
             ))}
           </tbody>
@@ -389,17 +369,6 @@ export function CategoriesScreen() {
     },
   });
 
-  const promote = useMutation({
-    mutationFn: (category: Category) =>
-      call(api.POST('/api/v1/categories/{category_id}/promote', {
-        params: { path: { category_id: category.id } },
-      })),
-    onSuccess: async () => {
-      toast(t('categories.promoted'));
-      await refresh();
-    },
-  });
-
   const addButton = (
     <Button icon="plus" onClick={() => setAdding(true)}>
       {t('categories.add')}
@@ -436,21 +405,17 @@ export function CategoriesScreen() {
           <CategorySection
             title={t('categories.householdTitle')}
             categories={household}
-            admin={admin}
             onEdit={setEditing}
             onArchive={setArchiving}
             onRestore={(category) => restore.mutate(category)}
-            onPromote={(category) => promote.mutate(category)}
           />
           <CategorySection
             title={t('categories.personalTitle')}
             hint={t('categories.personalHint')}
             categories={personal}
-            admin={admin}
             onEdit={setEditing}
             onArchive={setArchiving}
             onRestore={(category) => restore.mutate(category)}
-            onPromote={(category) => promote.mutate(category)}
           />
         </div>
       )}

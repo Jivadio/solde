@@ -329,6 +329,15 @@ pub struct CategorizeTransactionRequest {
     pub category_id: Option<String>,
 }
 
+/// Shares a personal category with the household, from a transaction the
+/// admin can see.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PromoteCategoryRequest {
+    /// A visible transaction that uses this category.
+    #[schema(format = Uuid)]
+    pub transaction_id: String,
+}
+
 // --- Instance and session ---------------------------------------------
 
 /// What a client needs before signing in.
