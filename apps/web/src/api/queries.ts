@@ -29,6 +29,18 @@ export const accountsQuery = queryOptions({
   queryFn: () => call(api.GET('/api/v1/accounts')),
 });
 
+/** Categories the caller may pick: household + their own, not archived. */
+export const categoriesQuery = queryOptions({
+  queryKey: ['categories'],
+  queryFn: () => call(api.GET('/api/v1/categories')),
+});
+
+/** Every category of the household, archived included. Admins only. */
+export const allCategoriesQuery = queryOptions({
+  queryKey: ['categories', 'manage'],
+  queryFn: () => call(api.GET('/api/v1/categories/manage')),
+});
+
 export const accountQuery = (accountId: string) =>
   queryOptions({
     queryKey: ['accounts', accountId],

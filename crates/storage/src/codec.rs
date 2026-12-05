@@ -4,8 +4,8 @@
 
 use chrono::NaiveDate;
 use solde_core_domain::{
-    CategorySource, ClaimStatus, Date, Permission, Role, SourceState, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, TransactionStatus,
+    CategoryColor, CategoryKind, CategorySource, ClaimStatus, Date, Permission, Role, SourceState,
+    SyncJobStatus, SyncSourceKind, SyncTriggerKind, TransactionStatus,
 };
 
 use crate::StoreError;
@@ -72,6 +72,16 @@ pub(crate) fn category_source_from_text(text: &str) -> Result<CategorySource, St
         "none" => Ok(CategorySource::None),
         _ => Err(StoreError::Corrupt("category source")),
     }
+}
+
+pub(crate) fn category_kind_from_text(text: &str) -> Result<CategoryKind, StoreError> {
+    text.parse()
+        .map_err(|_| StoreError::Corrupt("category kind"))
+}
+
+pub(crate) fn category_color_from_text(text: &str) -> Result<CategoryColor, StoreError> {
+    text.parse()
+        .map_err(|_| StoreError::Corrupt("category color"))
 }
 
 pub(crate) fn source_state_to_text(state: SourceState) -> &'static str {

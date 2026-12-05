@@ -7,6 +7,7 @@ import type {
   Account,
   ApiToken,
   Application,
+  Category,
   Connection,
   Connector,
   Invitation,
@@ -41,6 +42,8 @@ export interface FakeState {
   accounts: Account[];
   access: Record<string, Access[]>;
   transactions: Record<string, Transaction[]>;
+  /** Household (owner_user_id null) and personal categories. */
+  categories: Category[];
   invitations: Invitation[];
   /** Invitation tokens that `/invitations/accept` takes (once each). */
   inviteTokens: string[];
@@ -171,6 +174,28 @@ export function emptyState(): FakeState {
     accounts: [],
     access: {},
     transactions: {},
+    categories: [
+      {
+        id: '00000000-0000-7000-8000-0000000000c1',
+        scope: 'household',
+        owner_user_id: null,
+        key: 'groceries',
+        name: 'Groceries',
+        kind: 'expense',
+        color: 'pine',
+        archived: false,
+      },
+      {
+        id: '00000000-0000-7000-8000-0000000000c2',
+        scope: 'household',
+        owner_user_id: null,
+        key: 'salary',
+        name: 'Salary',
+        kind: 'income',
+        color: 'teal',
+        archived: false,
+      },
+    ],
     invitations: [],
     inviteTokens: [],
     tokens: [],
@@ -342,6 +367,83 @@ export function installFakeApi(state: FakeState) {
         state.accounts.map((a) => visible(a.id)).filter(Boolean),
       );
     }
+    if (method === 'GET' && path === '/categories') {
+      return json(
+        200,
+        state.categories.filter(
+          (category) =>
+            !category.archived &&
+            (category.scope === 'household' ||
+              category.owner_user_id === current.user.id),
+        ),
+      );
+    }
+    if (method === 'GET' && path === '/categories/manage') {
+      if (current.user.role !== 'admin') return error(403, 'forbidden');
+      return json(
+        200,
+        state.categories.filter(
+          (category) =>
+            category.scope === 'household' ||
+            category.owner_user_id === current.user.id,
+        ),
+      );
+    }
+    if (method === 'POST' && path === '/categories') {
+      const shared = b.shared === true;
+      if (shared && current.user.role !== 'admin') {
+        return error(403, 'forbidden');
+      }
+      if (!String(b.name).trim()) return error(422, 'empty_name');
+      const category: Category = {
+        id: newId(),
+        scope: shared ? 'household' : 'personal',
+        owner_user_id: shared ? null : current.user.id,
+        key: null,
+        name: String(b.name).trim(),
+        kind: b.kind as Category['kind'],
+        color: b.color as Category['color'],
+        archived: false,
+      };
+      state.categories.push(category);
+      return json(201, category);
+    }
+    const categoryMatch = /^\/categories\/([^/]+)(\/archive|\/promote)?$/.exec(
+      path,
+    );
+    if (categoryMatch) {
+      const [, categoryId = '', action = ''] = categoryMatch;
+      const category = state.categories.find((c) => c.id === categoryId);
+      if (!category) return error(404, 'not_found');
+      if (method === 'PATCH' && action === '') {
+        if ('name' in b) category.name = String(b.name).trim();
+        if ('kind' in b) category.kind = b.kind as Category['kind'];
+        if ('color' in b) category.color = b.color as Category['color'];
+        return json(200, category);
+      }
+      if (method === 'POST' && action === '/archive') {
+        category.archived = true;
+        return json(200, category);
+      }
+      if (method === 'POST' && action === '/restore') {
+        category.archived = false;
+        return json(200, category);
+      }
+      if (method === 'POST' && action === '/promote') {
+        if (current.user.role !== 'admin') return error(403, 'forbidden');
+        category.scope = 'household';
+        category.owner_user_id = null;
+        for (const rows of Object.values(state.transactions)) {
+          for (const row of rows) {
+            if (row.category?.id === category.id) {
+              row.category.scope = 'household';
+              row.category.owner_user_id = null;
+            }
+          }
+        }
+        return json(200, category);
+      }
+    }
     if (method === 'POST' && path === '/accounts') {
       const account: Account = {
         id: newId(),
@@ -359,6 +461,34 @@ export function installFakeApi(state: FakeState) {
       ];
       state.transactions[account.id] = [];
       return json(201, visible(account.id));
+    }
+    const transactionMatch = /^\/transactions\/([^/]+)$/.exec(path);
+    if (method === 'PATCH' && transactionMatch) {
+      const transactionId = transactionMatch[1] ?? '';
+      for (const rows of Object.values(state.transactions)) {
+        const transaction = rows.find((t) => t.id === transactionId);
+        if (!transaction) continue;
+        const account = visible(transaction.account_id);
+        if (!account) return error(404, 'not_found');
+        if (account.permission === 'read') return error(403, 'forbidden');
+        const chosen = b.category_id
+          ? state.categories.find((c) => c.id === b.category_id)
+          : undefined;
+        transaction.category = chosen
+          ? {
+              id: chosen.id,
+              key: chosen.key,
+              name: chosen.name,
+              kind: chosen.kind,
+              color: chosen.color,
+              archived: chosen.archived,
+              scope: chosen.scope,
+              owner_user_id: chosen.owner_user_id,
+            }
+          : null;
+        return json(200, transaction);
+      }
+      return error(404, 'not_found');
     }
     const accountMatch = /^\/accounts\/([^/]+)(\/.*)?$/.exec(path);
     if (accountMatch) {
@@ -386,6 +516,9 @@ export function installFakeApi(state: FakeState) {
       }
       if (method === 'POST' && rest === '/transactions') {
         if (account.permission === 'read') return error(403, 'forbidden');
+        const chosen = b.category_id
+          ? state.categories.find((c) => c.id === b.category_id)
+          : undefined;
         const tx: Transaction = {
           id: newId(),
           account_id: accountId,
@@ -396,6 +529,18 @@ export function installFakeApi(state: FakeState) {
           minor_digits: account.minor_digits,
           label: String(b.label),
           status: 'booked',
+          category: chosen
+            ? {
+                id: chosen.id,
+                key: chosen.key,
+                name: chosen.name,
+                kind: chosen.kind,
+                color: chosen.color,
+                archived: chosen.archived,
+                scope: chosen.scope,
+                owner_user_id: chosen.owner_user_id,
+              }
+            : null,
         };
         state.transactions[accountId] = [
           tx,

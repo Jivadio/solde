@@ -4,6 +4,7 @@
 // `positive` colour say which way the money went.
 import { useTranslation } from 'react-i18next';
 import type { Transaction } from '../api/client';
+import { CategoryChip } from '../components/Category';
 import { Amount, Badge } from '../components/Display';
 import { formatDay } from '../lib/dates';
 import { useFormatLocale } from '../lib/locale';
@@ -21,6 +22,8 @@ interface TransactionsTableProps {
    * list (the overview), where the day goes under the label instead.
    */
   grouped?: boolean;
+  /** Open a row's details. Rows are not clickable without it. */
+  onSelect?: (transaction: Transaction) => void;
 }
 
 /** Consecutive transactions on the same booking day. */
@@ -37,12 +40,46 @@ function byDay(transactions: Transaction[]) {
   return groups;
 }
 
+/** The label, day/account line and category of one row. */
+function TransactionText({
+  transaction,
+  account,
+  grouped,
+}: {
+  transaction: Transaction;
+  account: string | undefined;
+  grouped: boolean;
+}) {
+  const { t } = useTranslation();
+  const locale = useFormatLocale();
+  return (
+    <>
+      {/* User or bank text: shown as-is, never translated. */}
+      <span className="body sd-table__label">{transaction.label}</span>
+      {!grouped && (
+        <span className="caption sd-muted">
+          {account
+            ? t('transactions.accountOnDay', {
+                account,
+                date: formatDay(transaction.booking_date, locale),
+              })
+            : formatDay(transaction.booking_date, locale)}
+        </span>
+      )}
+      {transaction.category && (
+        <CategoryChip category={transaction.category} withArchived />
+      )}
+    </>
+  );
+}
+
 export function TransactionsTable({
   transactions,
   caption,
   accountNames,
   highlightId,
   grouped = true,
+  onSelect,
 }: TransactionsTableProps) {
   const { t } = useTranslation();
   const locale = useFormatLocale();
@@ -80,26 +117,36 @@ export function TransactionsTable({
                   key={transaction.id}
                   className={[
                     'sd-table__row',
+                    onSelect ? 'sd-table__row--clickable' : '',
                     pending ? 'sd-table__row--pending' : '',
                     transaction.id === highlightId ? 'sd-table__row--new' : '',
                   ]
                     .filter(Boolean)
                     .join(' ')}
+                  onClick={onSelect ? () => onSelect(transaction) : undefined}
                 >
                   <td className="sd-table__main">
-                    {/* User or bank text: shown as-is, never translated. */}
-                    <span className="body sd-table__label">
-                      {transaction.label}
-                    </span>
-                    {!grouped && (
-                      <span className="caption sd-muted">
-                        {account
-                          ? t('transactions.accountOnDay', {
-                              account,
-                              date: formatDay(transaction.booking_date, locale),
-                            })
-                          : formatDay(transaction.booking_date, locale)}
-                      </span>
+                    {onSelect ? (
+                      <button
+                        type="button"
+                        className="sd-table__open"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelect(transaction);
+                        }}
+                      >
+                        <TransactionText
+                          transaction={transaction}
+                          account={account}
+                          grouped={grouped}
+                        />
+                      </button>
+                    ) : (
+                      <TransactionText
+                        transaction={transaction}
+                        account={account}
+                        grouped={grouped}
+                      />
                     )}
                   </td>
                   <td className="sd-table__status">

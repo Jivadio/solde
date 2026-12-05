@@ -8,17 +8,21 @@ use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use solde_core_domain::{AccountId, Currency, Date, Money, TransactionStatus, UserId};
+use solde_core_domain::{
+    AccountId, Category, CategoryId, Currency, Date, Money, TransactionId, TransactionStatus,
+    UserId,
+};
 use solde_services::{
-    AccountUpdate, NewManualAccount, NewManualTransaction, create_account, create_transaction,
-    delete_account, get_account, list_account_access, list_accounts, list_transactions,
-    revoke_access, share_account, update_account,
+    AccountUpdate, NewManualAccount, NewManualTransaction, categorize_transaction, create_account,
+    create_transaction, delete_account, get_account, list_account_access, list_accounts,
+    list_transactions, revoke_access, share_account, update_account,
 };
 
 use crate::auth::{ApiJson, Auth};
 use crate::dto::{
-    AccessDto, AccountDto, CreateAccountRequest, CreateTransactionRequest, GrantAccessRequest,
-    ListTransactionsQuery, TransactionDto, UpdateAccountRequest,
+    AccessDto, AccountDto, CategorizeTransactionRequest, CreateAccountRequest,
+    CreateTransactionRequest, GrantAccessRequest, ListTransactionsQuery, TransactionDto,
+    UpdateAccountRequest,
 };
 use crate::error::{ApiError, ErrorBody};
 use crate::routes::parse_id;
@@ -33,6 +37,18 @@ fn currency(code: &str) -> Result<Currency, ApiError> {
 
 fn date(text: &str) -> Result<Date, ApiError> {
     text.trim().parse().map_err(|_| ApiError::InvalidDate)
+}
+
+/// The household's categories by id, to render each transaction's category.
+async fn categories_by_id(
+    state: &AppState,
+    viewer: &solde_services::Viewer,
+) -> Result<std::collections::HashMap<CategoryId, Category>, ApiError> {
+    let categories = solde_services::renderable_categories(state.store(), viewer).await?;
+    Ok(categories
+        .into_iter()
+        .map(|category| (category.id, category))
+        .collect())
 }
 
 /// Accounts the caller may see, with their permission on each.
@@ -273,8 +289,17 @@ pub(crate) async fn transactions(
     let Query(query) = query.map_err(|_| ApiError::InvalidQuery)?;
     let limit = query.limit.unwrap_or(DEFAULT_TRANSACTIONS_PAGE);
     let transactions = list_transactions(state.store(), &auth.viewer, account_id, limit).await?;
+    let categories = categories_by_id(&state, &auth.viewer).await?;
     Ok(Json(
-        transactions.into_iter().map(TransactionDto::from).collect(),
+        transactions
+            .into_iter()
+            .map(|transaction| {
+                let category = transaction
+                    .category
+                    .and_then(|id| categories.get(&id).cloned());
+                TransactionDto::with_category(transaction, category)
+            })
+            .collect(),
     ))
 }
 
@@ -308,7 +333,56 @@ pub(crate) async fn create_transaction_handler(
         status: body
             .status
             .map_or(TransactionStatus::Booked, TransactionStatus::from),
+        category: body
+            .category_id
+            .as_deref()
+            .map(parse_id::<CategoryId>)
+            .transpose()?,
     };
     let transaction = create_transaction(state.store(), &auth.viewer, account_id, input).await?;
-    Ok((StatusCode::CREATED, Json(transaction.into())))
+    let category = match transaction.category {
+        Some(id) => solde_services::renderable_category(state.store(), &auth.viewer, id).await?,
+        None => None,
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(TransactionDto::with_category(transaction, category)),
+    ))
+}
+
+/// Sets or clears a transaction's category. Needs Write or Owner on its
+/// account; a category the caller may not pick answers 404.
+#[utoipa::path(
+    patch,
+    path = "/api/v1/transactions/{transaction_id}",
+    operation_id = "categorizeTransaction",
+    tag = "transactions",
+    params(("transaction_id" = String, Path, format = Uuid)),
+    request_body = CategorizeTransactionRequest,
+    responses(
+        (status = 200, body = TransactionDto, description = "Updated"),
+        (status = 403, body = ErrorBody, description = "Read-only access"),
+        (status = 404, body = ErrorBody, description = "Not found, not visible, or category not yours to pick"),
+        (status = 422, body = ErrorBody, description = "Invalid input (see `code`)"),
+    )
+)]
+pub(crate) async fn categorize_transaction_handler(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(transaction_id): Path<String>,
+    ApiJson(body): ApiJson<CategorizeTransactionRequest>,
+) -> Result<Json<TransactionDto>, ApiError> {
+    let transaction_id: TransactionId = parse_id(&transaction_id)?;
+    let category_id = body
+        .category_id
+        .as_deref()
+        .map(parse_id::<CategoryId>)
+        .transpose()?;
+    let transaction =
+        categorize_transaction(state.store(), &auth.viewer, transaction_id, category_id).await?;
+    let category = match transaction.category {
+        Some(id) => solde_services::renderable_category(state.store(), &auth.viewer, id).await?,
+        None => None,
+    };
+    Ok(Json(TransactionDto::with_category(transaction, category)))
 }
