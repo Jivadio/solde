@@ -3,9 +3,11 @@
 
 pub(crate) mod accounts;
 pub(crate) mod applications;
+pub(crate) mod categories;
 pub(crate) mod connections;
 pub(crate) mod connectors;
 pub(crate) mod household;
+pub(crate) mod rules;
 pub(crate) mod session;
 pub(crate) mod tokens;
 

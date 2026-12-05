@@ -9,7 +9,9 @@
 use chrono::SecondsFormat;
 use serde::{Deserialize, Serialize};
 use solde_core_domain::{
-    AccountAccess, AccountKind, Household, Permission, Role, Transaction, TransactionStatus, User,
+    AccountAccess, AccountKind, CategorizationRule, Category, CategoryColor, CategoryKind,
+    CategoryScope, Household, Permission, Role, RuleMatch, RuleScope, Transaction,
+    TransactionStatus, User,
 };
 use solde_services::{ApiToken, Invitation, Timestamp, VisibleAccount};
 use utoipa::{IntoParams, ToSchema};
@@ -137,6 +139,327 @@ impl From<TransactionStatusDto> for TransactionStatus {
             TransactionStatusDto::Booked => TransactionStatus::Booked,
         }
     }
+}
+
+// --- Categories -------------------------------------------------------
+
+/// Whether a category groups money in or money out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CategoryKindDto {
+    Expense,
+    Income,
+}
+
+impl From<CategoryKind> for CategoryKindDto {
+    fn from(kind: CategoryKind) -> Self {
+        match kind {
+            CategoryKind::Expense => CategoryKindDto::Expense,
+            CategoryKind::Income => CategoryKindDto::Income,
+        }
+    }
+}
+
+impl From<CategoryKindDto> for CategoryKind {
+    fn from(kind: CategoryKindDto) -> Self {
+        match kind {
+            CategoryKindDto::Expense => CategoryKind::Expense,
+            CategoryKindDto::Income => CategoryKind::Income,
+        }
+    }
+}
+
+/// Palette token a category wears. Never a free colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CategoryColorDto {
+    Pine,
+    Slate,
+    Ochre,
+    Violet,
+    Teal,
+    Mauve,
+}
+
+impl From<CategoryColor> for CategoryColorDto {
+    fn from(color: CategoryColor) -> Self {
+        match color {
+            CategoryColor::Pine => CategoryColorDto::Pine,
+            CategoryColor::Slate => CategoryColorDto::Slate,
+            CategoryColor::Ochre => CategoryColorDto::Ochre,
+            CategoryColor::Violet => CategoryColorDto::Violet,
+            CategoryColor::Teal => CategoryColorDto::Teal,
+            CategoryColor::Mauve => CategoryColorDto::Mauve,
+        }
+    }
+}
+
+impl From<CategoryColorDto> for CategoryColor {
+    fn from(color: CategoryColorDto) -> Self {
+        match color {
+            CategoryColorDto::Pine => CategoryColor::Pine,
+            CategoryColorDto::Slate => CategoryColor::Slate,
+            CategoryColorDto::Ochre => CategoryColor::Ochre,
+            CategoryColorDto::Violet => CategoryColor::Violet,
+            CategoryColorDto::Teal => CategoryColor::Teal,
+            CategoryColorDto::Mauve => CategoryColor::Mauve,
+        }
+    }
+}
+
+/// Who a category belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CategoryScopeDto {
+    /// Shared by every member of the household.
+    Household,
+    /// Personal to one member.
+    Personal,
+}
+
+/// A flat budget category.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CategoryDto {
+    #[schema(format = Uuid)]
+    pub id: String,
+    pub scope: CategoryScopeDto,
+    /// The member a personal category belongs to.
+    #[schema(format = Uuid)]
+    pub owner_user_id: Option<String>,
+    /// Stable key of a default category, which clients translate.
+    pub key: Option<String>,
+    /// Display name: translated through `key` when there is one, otherwise a
+    /// label typed by a member (untrusted text, display it as-is).
+    pub name: String,
+    pub kind: CategoryKindDto,
+    /// The value clients show: a palette token, or `#rrggbb` for a custom
+    /// colour.
+    pub color: String,
+    /// Hidden from the pickers; past transactions still point at it.
+    pub archived: bool,
+}
+
+impl From<Category> for CategoryDto {
+    fn from(category: Category) -> Self {
+        let color = category.effective_color().to_owned();
+        CategoryDto {
+            id: category.id.to_string(),
+            scope: match category.scope {
+                CategoryScope::Household => CategoryScopeDto::Household,
+                CategoryScope::Personal(_) => CategoryScopeDto::Personal,
+            },
+            owner_user_id: category.scope.owner().map(|id| id.to_string()),
+            key: category.key,
+            name: category.name,
+            kind: category.kind.into(),
+            color,
+            archived: category.archived,
+        }
+    }
+}
+
+/// The category of a transaction, included so any reader who may see the
+/// transaction can render it without a second request.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TransactionCategoryDto {
+    #[schema(format = Uuid)]
+    pub id: String,
+    pub key: Option<String>,
+    pub name: String,
+    pub kind: CategoryKindDto,
+    /// A palette token, or `#rrggbb` for a custom colour.
+    pub color: String,
+    pub archived: bool,
+    /// Household-wide or personal: an admin may promote a personal one.
+    pub scope: CategoryScopeDto,
+    /// The member a personal category belongs to.
+    #[schema(format = Uuid)]
+    pub owner_user_id: Option<String>,
+}
+
+impl From<Category> for TransactionCategoryDto {
+    fn from(category: Category) -> Self {
+        let color = category.effective_color().to_owned();
+        TransactionCategoryDto {
+            id: category.id.to_string(),
+            key: category.key,
+            name: category.name,
+            kind: category.kind.into(),
+            color,
+            archived: category.archived,
+            scope: match category.scope {
+                CategoryScope::Household => CategoryScopeDto::Household,
+                CategoryScope::Personal(_) => CategoryScopeDto::Personal,
+            },
+            owner_user_id: category.scope.owner().map(|id| id.to_string()),
+        }
+    }
+}
+
+/// A category to create: personal unless `shared` asks for a household one.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateCategoryRequest {
+    pub name: String,
+    pub kind: CategoryKindDto,
+    /// A palette token (`pine`, `slate`, ...) or `#rrggbb`.
+    pub color: String,
+    /// Household-wide (admins only). Defaults to the caller's own category.
+    #[serde(default)]
+    pub shared: bool,
+}
+
+/// Renames, retypes or recolours a category. Omitted fields stay as they are.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct UpdateCategoryRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<CategoryKindDto>,
+    /// Omitted: unchanged. A palette token clears a custom colour; `#rrggbb`
+    /// sets one.
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+/// Sets or clears the category of a transaction.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CategorizeTransactionRequest {
+    /// `null` clears the category.
+    #[serde(default)]
+    #[schema(format = Uuid)]
+    pub category_id: Option<String>,
+}
+
+/// Shares a personal category with the household, from a transaction the
+/// admin can see.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PromoteCategoryRequest {
+    /// A visible transaction that uses this category.
+    #[schema(format = Uuid)]
+    pub transaction_id: String,
+}
+
+// --- Categorization rules ---------------------------------------------
+
+/// Whether a rule requires every selected word or any one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleMatchDto {
+    /// AND: every selected word must appear in the label.
+    All,
+    /// OR: at least one selected word must appear.
+    Any,
+}
+
+impl From<RuleMatch> for RuleMatchDto {
+    fn from(mode: RuleMatch) -> Self {
+        match mode {
+            RuleMatch::All => RuleMatchDto::All,
+            RuleMatch::Any => RuleMatchDto::Any,
+        }
+    }
+}
+
+impl From<RuleMatchDto> for RuleMatch {
+    fn from(mode: RuleMatchDto) -> Self {
+        match mode {
+            RuleMatchDto::All => RuleMatch::All,
+            RuleMatchDto::Any => RuleMatch::Any,
+        }
+    }
+}
+
+/// Who a rule belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScopeDto {
+    /// Personal: the member's own private accounts only.
+    Personal,
+    /// Bound to one shared account.
+    Account,
+}
+
+/// A categorization rule.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuleDto {
+    #[schema(format = Uuid)]
+    pub id: String,
+    pub scope: RuleScopeDto,
+    /// The member a personal rule belongs to.
+    #[schema(format = Uuid)]
+    pub owner_user_id: Option<String>,
+    /// The shared account an account rule belongs to.
+    #[schema(format = Uuid)]
+    pub account_id: Option<String>,
+    #[schema(format = Uuid)]
+    pub category_id: String,
+    /// Normalized words the rule matches, whole-word and accent-folded.
+    pub terms: Vec<String>,
+    pub match_mode: RuleMatchDto,
+    pub priority: i32,
+}
+
+impl From<CategorizationRule> for RuleDto {
+    fn from(rule: CategorizationRule) -> Self {
+        RuleDto {
+            id: rule.id.to_string(),
+            scope: match rule.scope {
+                RuleScope::Personal(_) => RuleScopeDto::Personal,
+                RuleScope::Account(_) => RuleScopeDto::Account,
+            },
+            owner_user_id: rule.scope.owner().map(|id| id.to_string()),
+            account_id: rule.scope.account().map(|id| id.to_string()),
+            category_id: rule.category.to_string(),
+            terms: rule.terms,
+            match_mode: rule.match_mode.into(),
+            priority: rule.priority,
+        }
+    }
+}
+
+/// Creates a rule from a transaction the caller sees.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateRuleRequest {
+    /// The transaction whose label supplies the words.
+    #[schema(format = Uuid)]
+    pub transaction_id: String,
+    #[schema(format = Uuid)]
+    pub category_id: String,
+    /// Selected words. Each must appear in the transaction's label; case,
+    /// accents and punctuation are ignored.
+    pub terms: Vec<String>,
+    pub match_mode: RuleMatchDto,
+    /// Higher wins; ties go to the oldest rule. 0 to 1000.
+    pub priority: i32,
+}
+
+/// Changes a rule. Omitted fields stay as they are.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct UpdateRuleRequest {
+    #[serde(default)]
+    #[schema(format = Uuid)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub terms: Option<Vec<String>>,
+    #[serde(default)]
+    pub match_mode: Option<RuleMatchDto>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+}
+
+/// A rule and the uncategorized transactions applying it would change.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RulePreviewDto {
+    pub rule: RuleDto,
+    /// Uncategorized transactions matching the rule on the caller's writable
+    /// accounts, newest first.
+    pub transactions: Vec<TransactionDto>,
+}
+
+/// How many transactions an apply call changed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ApplyRuleResponse {
+    pub updated: u64,
 }
 
 // --- Instance and session ---------------------------------------------
@@ -414,6 +737,11 @@ pub struct CreateTransactionRequest {
     /// Defaults to `booked`.
     #[serde(default)]
     pub status: Option<TransactionStatusDto>,
+    /// Category to assign at creation, if any. Must be a household category
+    /// or one of the caller's own.
+    #[serde(default)]
+    #[schema(format = Uuid)]
+    pub category_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -433,10 +761,14 @@ pub struct TransactionDto {
     /// Bank or user text: display it, never interpret it.
     pub label: String,
     pub status: TransactionStatusDto,
+    /// The category, whoever may pick it: everyone who sees the transaction
+    /// sees the same one. `null` when uncategorized.
+    pub category: Option<TransactionCategoryDto>,
 }
 
-impl From<Transaction> for TransactionDto {
-    fn from(transaction: Transaction) -> Self {
+impl TransactionDto {
+    /// Built with the transaction's category, looked up once per list.
+    pub fn with_category(transaction: Transaction, category: Option<Category>) -> Self {
         TransactionDto {
             id: transaction.id.to_string(),
             account_id: transaction.account_id.to_string(),
@@ -447,6 +779,7 @@ impl From<Transaction> for TransactionDto {
             minor_digits: transaction.amount.currency().minor_digits(),
             label: transaction.label,
             status: transaction.status.into(),
+            category: category.map(TransactionCategoryDto::from),
         }
     }
 }

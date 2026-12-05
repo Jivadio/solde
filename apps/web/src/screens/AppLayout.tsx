@@ -25,7 +25,12 @@ import { ConnectionsBanner } from './ConnectionsScreen';
 import { Wordmark, initials } from './common';
 
 type Destination =
-  '/' | '/accounts' | '/connections' | '/invitations' | '/tokens';
+  | '/'
+  | '/accounts'
+  | '/categories'
+  | '/connections'
+  | '/invitations'
+  | '/tokens';
 
 /** Where the self-hosting guide explains plain-HTTP setups and HTTPS. */
 export const SELF_HOSTING_GUIDE =
@@ -73,6 +78,7 @@ function useNavItems(me: Me | null | undefined) {
   const main: NavItem[] = [
     { to: '/', label: t('nav.overview'), icon: 'home' },
     { to: '/accounts', label: t('nav.accounts'), icon: 'grid' },
+    { to: '/categories', label: t('nav.categories'), icon: 'tag' },
     { to: '/connections', label: t('nav.connections'), icon: 'link' },
   ];
   const household: NavItem[] = [

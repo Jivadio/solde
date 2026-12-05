@@ -33,11 +33,13 @@
 
 mod accounts;
 mod auth;
+mod categories;
 mod claims;
 mod connections;
 mod email;
 mod error;
 mod household;
+mod rules;
 mod sharing;
 mod token;
 mod transactions;
@@ -50,6 +52,12 @@ pub use accounts::{
 pub use auth::{
     CreatedApiToken, OpenedSession, SESSION_TTL, api_token_viewer, close_session, create_api_token,
     delete_api_token, find_credentials, list_api_tokens, open_session, session_viewer,
+};
+pub use categories::{
+    CategoryUpdate, ColorChoice, NewCategoryInput, archive_category, categorize_transaction,
+    create_household_category, create_personal_category, list_all_categories, list_categories,
+    promote_category, renderable_categories, renderable_category, restore_category,
+    update_category,
 };
 pub use claims::{
     OwnedClaim, PendingClaim, accept_claim, list_claims_for_owner, list_claims_for_requester,
@@ -69,6 +77,10 @@ pub use household::{
     create_invitation, current_member, is_bootstrapped, list_invitations, list_users,
     revoke_invitation,
 };
+pub use rules::{
+    MAX_RULE_PREVIEW, NewRuleInput, RulePreview, RuleUpdate, apply_rule, create_rule, delete_rule,
+    label_word_choices, list_rules, preview_rule, update_rule,
+};
 pub use sharing::{list_account_access, revoke_access, share_account};
 pub use token::{SecretToken, hash_token};
 pub use transactions::{
@@ -82,7 +94,7 @@ pub use solde_storage::{
     AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, BankApplication,
     BankApplicationId, BankApplicationSecrets, ClaimDisposition, ClaimStatus, ConnectionSecrets,
     ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, NewSyncJob,
-    SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
+    NewAccountClaim, NewAccountSource, NewBankApplication, NewCategorizationRule, NewConnection,
+    NewSyncJob, RuleChanges, SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob,
+    SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
 };

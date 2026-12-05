@@ -65,6 +65,18 @@ pub enum ValidationError {
     AmountOutOfRange,
     /// A sync schedule interval outside the allowed range.
     InvalidInterval,
+    /// A colour that is neither a palette token nor `#rrggbb`.
+    InvalidColor,
+    /// A rule selects no word.
+    EmptyRuleTerms,
+    /// A rule word does not appear in the transaction label.
+    InvalidRuleTerm,
+    /// A rule selects too many words.
+    TooManyRuleTerms,
+    /// A rule word is longer than the allowed length.
+    RuleTermTooLong,
+    /// A rule priority outside the allowed range.
+    InvalidPriority,
 }
 
 impl fmt::Display for ServiceError {
@@ -101,6 +113,12 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidIban => "not a valid IBAN",
             ValidationError::AmountOutOfRange => "amount out of range",
             ValidationError::InvalidInterval => "sync interval out of range",
+            ValidationError::InvalidColor => "not a palette colour or #rrggbb",
+            ValidationError::EmptyRuleTerms => "a rule needs at least one word",
+            ValidationError::InvalidRuleTerm => "a rule word is not in the transaction label",
+            ValidationError::TooManyRuleTerms => "too many rule words",
+            ValidationError::RuleTermTooLong => "a rule word is too long",
+            ValidationError::InvalidPriority => "rule priority out of range",
         })
     }
 }

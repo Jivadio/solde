@@ -279,6 +279,18 @@ fn validation(err: ValidationError) -> (&'static str, &'static str) {
             "invalid_interval",
             "the interval must be between 3600 and 604800 seconds",
         ),
+        ValidationError::InvalidColor => (
+            "invalid_color",
+            "a colour must be a palette token or #rrggbb",
+        ),
+        ValidationError::EmptyRuleTerms => ("empty_rule_terms", "a rule needs at least one word"),
+        ValidationError::InvalidRuleTerm => (
+            "invalid_rule_term",
+            "a rule word is not in the transaction label",
+        ),
+        ValidationError::TooManyRuleTerms => ("too_many_rule_terms", "too many rule words"),
+        ValidationError::RuleTermTooLong => ("rule_term_too_long", "a rule word is too long"),
+        ValidationError::InvalidPriority => ("invalid_priority", "rule priority out of range"),
         _ => ("invalid_input", "invalid input"),
     }
 }

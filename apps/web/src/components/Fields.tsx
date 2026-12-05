@@ -9,7 +9,9 @@ import {
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from 'react';
+import { isCustomColor } from '../lib/categories';
 import { Icon } from './Icon';
+import { Swatch } from './Swatch';
 
 interface FieldFrameProps {
   id: string;
@@ -205,11 +207,73 @@ export function Select({
   );
 }
 
+export interface ColorOption {
+  /** Palette token, also the `sd-category--*` modifier. */
+  value: string;
+  label: string;
+}
+
+/**
+ * A colour picker: the palette as round swatches, plus a native colour input
+ * for a custom `#rrggbb`. The value is either a palette token or the hex.
+ */
+export function ColorSwatchField({
+  label,
+  value,
+  options,
+  customLabel,
+  onChange,
+}: {
+  label: ReactNode;
+  value: string;
+  options: readonly ColorOption[];
+  customLabel: string;
+  onChange: (value: string) => void;
+}) {
+  const name = useId();
+  const custom = isCustomColor(value);
+  return (
+    <fieldset className="sd-field sd-fieldset">
+      <legend className="sd-field__label label">{label}</legend>
+      <div className="sd-swatches">
+        {options.map((option) => (
+          <label
+            key={option.value}
+            className={`sd-swatch sd-category--${option.value}`}
+            title={option.label}
+          >
+            <input
+              type="radio"
+              name={name}
+              value={option.value}
+              checked={value === option.value}
+              onChange={() => onChange(option.value)}
+            />
+            <span className="sd-swatch__dot" aria-hidden="true" />
+            <span className="sd-visually-hidden">{option.label}</span>
+          </label>
+        ))}
+        <label
+          className={`sd-swatch sd-swatch--custom${custom ? ' sd-swatch--selected' : ''}`}
+          title={customLabel}
+        >
+          <input
+            type="color"
+            value={custom ? value : '#5a5f66'}
+            aria-label={customLabel}
+            onChange={(event) => onChange(event.target.value)}
+          />
+          <Swatch color={custom ? value : '#5a5f66'} size={24} />
+        </label>
+      </div>
+    </fieldset>
+  );
+}
+
 interface AmountFieldProps extends Omit<
   InputHTMLAttributes<HTMLInputElement>,
   'id' | 'size'
-> {
-  label: ReactNode;
+> {  label: ReactNode;
   /** Currency symbol or code shown before the digits, in ink-muted. */
   currencyLabel: string;
   hint?: ReactNode;

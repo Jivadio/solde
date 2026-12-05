@@ -18,15 +18,17 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use solde_core_domain::{
-    AccountAccess, AccountClaimId, AccountId, AccountKind, BankApplicationId, CategorySource,
-    ClaimStatus, ConnectionId, Currency, Date, HouseholdId, Money, Permission, Role, SourceState,
+    AccountAccess, AccountClaimId, AccountId, AccountKind, BankApplicationId, CategoryColor,
+    CategoryId, CategoryKind, CategoryScope, CategorySource, ClaimStatus, ConnectionId, Currency,
+    CustomColor, Date, HouseholdId, Money, Permission, Role, RuleMatch, RuleScope, SourceState,
     SyncJobStatus, SyncSourceKind, SyncTriggerKind, TransactionId, TransactionStatus, UserId,
     permission_on,
 };
 use solde_storage::{
-    AccountChanges, Backend, ClaimDisposition, ConnectionSourceState, IncomingTransaction,
-    NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication, NewConnection,
-    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, SCHEMA_VERSION,
+    AccountChanges, Backend, CategoryChanges, ClaimDisposition, ConnectionSourceState,
+    IncomingTransaction, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken,
+    NewBankApplication, NewCategorizationRule, NewCategory, NewConnection, NewInvitation,
+    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges, SCHEMA_VERSION,
     SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -205,6 +207,9 @@ contracts!(
     update_account,
     account_access,
     transactions,
+    categories,
+    categorization_rules,
+    ingestion_applies_rules,
     booked_totals,
     q_date,
     connections_and_sources,
@@ -275,6 +280,7 @@ fn manual(account_id: AccountId, booking: Date, minor: i64, label: &str) -> NewT
         amount: Money::from_minor(minor, Currency::EUR),
         label: label.to_owned(),
         status: TransactionStatus::Booked,
+        category: None,
     }
 }
 
@@ -1262,7 +1268,7 @@ async fn transactions(store: Arc<dyn Store>) {
             NewTransaction {
                 value_date: Some(date(2026, 1, 3)),
                 status: TransactionStatus::Pending,
-                ..manual(account.id, date(2026, 1, 1), i64::MIN, "Fake bakery, été")
+                ..manual(account.id, date(2026, 1, 1), i64::MIN, "Fake bakery, Ã©tÃ©")
             },
         )
         .await
@@ -1359,6 +1365,550 @@ async fn transactions(store: Arc<dyn Store>) {
         3,
         "refused transactions wrote nothing"
     );
+}
+
+async fn categories(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let groceries = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Household,
+            key: Some("groceries".to_owned()),
+            name: "Groceries".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Pine,
+            custom_color: None,
+        })
+        .await
+        .expect("household category");
+    assert_eq!(groceries.scope, CategoryScope::Household);
+    assert!(!groceries.archived);
+    assert_eq!(groceries.key.as_deref(), Some("groceries"));
+
+    // One default category per household and key.
+    let duplicate = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Household,
+            key: Some("groceries".to_owned()),
+            name: "Courses".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Pine,
+            custom_color: None,
+        })
+        .await;
+    assert!(
+        matches!(duplicate, Err(StoreError::Conflict)),
+        "{duplicate:?}"
+    );
+
+    // Personal categories carry no key, so names may repeat.
+    let personal = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Personal(alice),
+            key: None,
+            name: "Groceries".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Ochre,
+            custom_color: Some(CustomColor::parse("#123456").expect("hex")),
+        })
+        .await
+        .expect("personal category");
+    assert_eq!(personal.scope, CategoryScope::Personal(alice));
+    assert_eq!(
+        store.get_category(personal.id).await.expect("get"),
+        Some(personal.clone())
+    );
+    assert_eq!(
+        store
+            .get_category(CategoryId::from_u128(uuid::Uuid::now_v7().as_u128()))
+            .await
+            .expect("unknown"),
+        None
+    );
+
+    let listed = store.list_categories(home).await.expect("list");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, groceries.id, "household first");
+
+    let renamed = store
+        .update_category(
+            personal.id,
+            CategoryChanges {
+                name: Some("Weekly shop".to_owned()),
+                kind: Some(CategoryKind::Income),
+                color: Some(CategoryColor::Teal),
+                custom_color: Some(None),
+            },
+        )
+        .await
+        .expect("update");
+    assert_eq!(renamed.name, "Weekly shop");
+    assert_eq!(renamed.kind, CategoryKind::Income);
+    assert_eq!(renamed.color, CategoryColor::Teal);
+    assert_eq!(renamed.effective_color(), "teal");
+
+    let recoloured = store
+        .update_category(
+            personal.id,
+            CategoryChanges {
+                custom_color: Some(Some(CustomColor::parse("#AA33CC").expect("valid hex"))),
+                ..CategoryChanges::default()
+            },
+        )
+        .await
+        .expect("custom colour");
+    assert_eq!(recoloured.effective_color(), "#aa33cc");
+    assert_eq!(recoloured.color, CategoryColor::Teal);
+
+    // Archiving hides it without deleting it.
+    let archived = store.archive_category(groceries.id).await.expect("archive");
+    assert!(archived.archived);
+    assert!(
+        store
+            .archive_category(groceries.id)
+            .await
+            .expect("archive again")
+            .archived
+    );
+
+    // Restoring brings it back, still with its id.
+    let restored = store
+        .unarchive_category(groceries.id)
+        .await
+        .expect("restore");
+    assert!(!restored.archived);
+    assert_eq!(restored.id, groceries.id);
+    assert!(
+        !store
+            .unarchive_category(groceries.id)
+            .await
+            .expect("restore again")
+            .archived
+    );
+    assert!(matches!(
+        store
+            .unarchive_category(CategoryId::from_u128(uuid::Uuid::now_v7().as_u128()))
+            .await,
+        Err(StoreError::NotFound)
+    ));
+
+    // A transaction keeps pointing at the category it was given.
+    let account = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("account");
+    let booked = store
+        .create_transaction(
+            alice,
+            NewTransaction {
+                category: Some(groceries.id),
+                ..manual(account.id, date(2026, 3, 1), -2_500, "Fake grocer")
+            },
+        )
+        .await
+        .expect("categorized transaction");
+    assert_eq!(booked.category, Some(groceries.id));
+    assert_eq!(booked.category_source, CategorySource::Manual);
+
+    let cleared = store
+        .set_transaction_category(alice, booked.id, None)
+        .await
+        .expect("clear");
+    assert_eq!(cleared.category, None);
+    assert_eq!(cleared.category_source, CategorySource::None);
+
+    // Bob, granted write, still cannot pick Alice's personal category: the
+    // store refuses it even when called directly.
+    store
+        .set_account_access(
+            alice,
+            AccountAccess {
+                account_id: account.id,
+                user_id: bob,
+                permission: Permission::Write,
+            },
+        )
+        .await
+        .expect("share with bob");
+    let refused = store
+        .set_transaction_category(bob, booked.id, Some(personal.id))
+        .await;
+    assert!(matches!(refused, Err(StoreError::NotFound)), "{refused:?}");
+
+    let reset = store
+        .set_transaction_category(alice, booked.id, Some(personal.id))
+        .await
+        .expect("recategorize");
+    assert_eq!(reset.category, Some(personal.id));
+
+    // Promotion keeps the id and the transactions already pointing at it, and
+    // only starts from a transaction that uses the category.
+    let plain = store
+        .create_transaction(
+            alice,
+            manual(account.id, date(2026, 3, 2), -1_000, "Fake uncategorized"),
+        )
+        .await
+        .expect("plain transaction");
+    let refused = store.promote_category(alice, personal.id, plain.id).await;
+    assert!(matches!(refused, Err(StoreError::NotFound)), "{refused:?}");
+    let promoted = store
+        .promote_category(alice, personal.id, booked.id)
+        .await
+        .expect("promote");
+    assert_eq!(promoted.id, personal.id);
+    assert_eq!(promoted.scope, CategoryScope::Household);
+    assert_eq!(
+        store
+            .get_transaction(booked.id)
+            .await
+            .expect("get")
+            .expect("exists")
+            .category,
+        Some(personal.id)
+    );
+    assert!(matches!(
+        store
+            .promote_category(
+                alice,
+                CategoryId::from_u128(uuid::Uuid::now_v7().as_u128()),
+                booked.id
+            )
+            .await,
+        Err(StoreError::NotFound)
+    ));
+
+    // The store never deletes: the restored category still reads back.
+    assert_eq!(
+        store
+            .get_category(groceries.id)
+            .await
+            .expect("get")
+            .map(|category| category.archived),
+        Some(false)
+    );
+}
+
+async fn categorization_rules(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let groceries = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Household,
+            key: Some("groceries".to_owned()),
+            name: "Groceries".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Pine,
+            custom_color: None,
+        })
+        .await
+        .expect("category");
+    let account = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("account");
+
+    // A personal rule keeps its terms and mode.
+    let rule = store
+        .create_rule(NewCategorizationRule {
+            household_id: home,
+            scope: RuleScope::Personal(alice),
+            category: groceries.id,
+            terms: vec!["carrefour".to_owned(), "market".to_owned()],
+            match_mode: RuleMatch::All,
+            priority: 10,
+        })
+        .await
+        .expect("rule");
+    assert_eq!(rule.scope, RuleScope::Personal(alice));
+    assert_eq!(rule.terms, vec!["carrefour", "market"]);
+    assert_eq!(rule.match_mode, RuleMatch::All);
+    assert_eq!(
+        store.get_rule(rule.id).await.expect("get"),
+        Some(rule.clone())
+    );
+    assert_eq!(store.list_rules(home).await.expect("list").len(), 1);
+
+    let updated = store
+        .update_rule(
+            rule.id,
+            RuleChanges {
+                terms: Some(vec!["lidl".to_owned()]),
+                priority: Some(20),
+                match_mode: Some(RuleMatch::Any),
+                ..RuleChanges::default()
+            },
+        )
+        .await
+        .expect("update");
+    assert_eq!(updated.terms, vec!["lidl"]);
+    assert_eq!(updated.priority, 20);
+    assert_eq!(updated.match_mode, RuleMatch::Any);
+    assert_eq!(updated.category, groceries.id);
+
+    // Applying only touches uncategorized transactions, and only once.
+    let plain = store
+        .create_transaction(
+            alice,
+            manual(account.id, date(2026, 3, 1), -1_000, "LIDL PARIS"),
+        )
+        .await
+        .expect("plain");
+    let manual_row = store
+        .create_transaction(
+            alice,
+            NewTransaction {
+                category: Some(groceries.id),
+                ..manual(account.id, date(2026, 3, 2), -2_000, "LIDL MANUAL")
+            },
+        )
+        .await
+        .expect("manual");
+    assert_eq!(
+        store
+            .apply_rule(rule.id, &[plain.id, manual_row.id])
+            .await
+            .expect("apply"),
+        1,
+        "the manual transaction is never overwritten"
+    );
+    let applied = store
+        .get_transaction(plain.id)
+        .await
+        .expect("get")
+        .expect("exists");
+    assert_eq!(applied.category, Some(groceries.id));
+    assert_eq!(applied.category_source, CategorySource::Rule);
+    assert_eq!(
+        store
+            .get_transaction(manual_row.id)
+            .await
+            .expect("get")
+            .expect("exists")
+            .category_source,
+        CategorySource::Manual
+    );
+    assert_eq!(
+        store
+            .apply_rule(rule.id, &[plain.id])
+            .await
+            .expect("re-apply"),
+        0
+    );
+
+    // A stale id list is re-checked inside the write: a rule edited to no
+    // longer match changes nothing.
+    let second = store
+        .create_transaction(
+            alice,
+            manual(account.id, date(2026, 3, 3), -1_100, "LIDL ANNEXE"),
+        )
+        .await
+        .expect("second plain");
+    store
+        .update_rule(
+            rule.id,
+            RuleChanges {
+                terms: Some(vec!["carrefour".to_owned()]),
+                ..RuleChanges::default()
+            },
+        )
+        .await
+        .expect("edit terms");
+    assert_eq!(
+        store
+            .apply_rule(rule.id, &[second.id])
+            .await
+            .expect("stale terms"),
+        0
+    );
+    store
+        .update_rule(
+            rule.id,
+            RuleChanges {
+                terms: Some(vec!["lidl".to_owned()]),
+                ..RuleChanges::default()
+            },
+        )
+        .await
+        .expect("restore terms");
+
+    // Sharing the account suspends the personal rule: a stale apply list must
+    // not leak its category onto a now-shared account.
+    store
+        .set_account_access(
+            alice,
+            AccountAccess {
+                account_id: account.id,
+                user_id: bob,
+                permission: Permission::Read,
+            },
+        )
+        .await
+        .expect("share");
+    assert_eq!(
+        store
+            .apply_rule(rule.id, &[second.id])
+            .await
+            .expect("shared scope"),
+        0
+    );
+    assert_eq!(
+        store
+            .get_transaction(second.id)
+            .await
+            .expect("get")
+            .expect("exists")
+            .category_source,
+        CategorySource::None
+    );
+
+    // Archiving the category deletes its rules, in the same write.
+    store.archive_category(groceries.id).await.expect("archive");
+    assert!(store.list_rules(home).await.expect("list").is_empty());
+    assert_eq!(store.get_rule(rule.id).await.expect("get"), None);
+    // Restoring the category never resurrects them.
+    store
+        .unarchive_category(groceries.id)
+        .await
+        .expect("restore");
+    assert!(store.list_rules(home).await.expect("list").is_empty());
+}
+
+async fn ingestion_applies_rules(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    let account = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("account");
+    let groceries = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Household,
+            key: Some("groceries".to_owned()),
+            name: "Groceries".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Pine,
+            custom_color: None,
+        })
+        .await
+        .expect("category");
+    let personal = store
+        .create_rule(NewCategorizationRule {
+            household_id: home,
+            scope: RuleScope::Personal(alice),
+            category: groceries.id,
+            terms: vec!["carrefour".to_owned()],
+            match_mode: RuleMatch::Any,
+            priority: 10,
+        })
+        .await
+        .expect("personal rule");
+    let day = |d: u8| date(2026, 1, d);
+    let now = at_micros(0);
+
+    // The account is private to Alice: her personal rule applies.
+    store
+        .ingest_transactions(
+            connection.id,
+            account.id,
+            vec![IncomingTransaction {
+                label: "CB CARREFOUR MARKET".to_owned(),
+                ..incoming(
+                    Some(("bk-1", 0)),
+                    day(10),
+                    -1_500,
+                    TransactionStatus::Booked,
+                )
+            }],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("ingest");
+    let stored = store.list_transactions(account.id, 10).await.expect("list");
+    assert_eq!(stored[0].category, Some(groceries.id));
+    assert_eq!(stored[0].category_source, CategorySource::Rule);
+
+    // Once the account is shared, the personal rule stops applying to new
+    // rows, and a rule bound to the account takes over while it is shared.
+    store
+        .set_account_access(
+            alice,
+            AccountAccess {
+                account_id: account.id,
+                user_id: bob,
+                permission: Permission::Read,
+            },
+        )
+        .await
+        .expect("share");
+    store
+        .ingest_transactions(
+            connection.id,
+            account.id,
+            vec![IncomingTransaction {
+                label: "CB CARREFOUR CITY".to_owned(),
+                ..incoming(Some(("bk-2", 0)), day(11), -800, TransactionStatus::Booked)
+            }],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("ingest shared");
+    let shared_row = store
+        .list_transactions(account.id, 10)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|transaction| transaction.remote_id.as_deref() == Some("bk-2"))
+        .expect("row");
+    assert_eq!(shared_row.category, None);
+    assert_eq!(shared_row.category_source, CategorySource::None);
+
+    store
+        .create_rule(NewCategorizationRule {
+            household_id: home,
+            scope: RuleScope::Account(account.id),
+            category: groceries.id,
+            terms: vec!["carrefour".to_owned()],
+            match_mode: RuleMatch::Any,
+            priority: 5,
+        })
+        .await
+        .expect("account rule");
+    store
+        .ingest_transactions(
+            connection.id,
+            account.id,
+            vec![IncomingTransaction {
+                label: "CB CARREFOUR CITY".to_owned(),
+                ..incoming(Some(("bk-3", 0)), day(12), -900, TransactionStatus::Booked)
+            }],
+            day(1),
+            day(31),
+            now,
+        )
+        .await
+        .expect("ingest shared with rule");
+    let account_row = store
+        .list_transactions(account.id, 10)
+        .await
+        .expect("list")
+        .into_iter()
+        .find(|transaction| transaction.remote_id.as_deref() == Some("bk-3"))
+        .expect("row");
+    assert_eq!(account_row.category, Some(groceries.id));
+    assert_eq!(account_row.category_source, CategorySource::Rule);
+    let _ = personal;
 }
 
 async fn booked_totals(store: Arc<dyn Store>) {

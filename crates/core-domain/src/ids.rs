@@ -110,7 +110,11 @@ define_id!(
 );
 define_id!(
     CategoryId,
-    "Identifies a budget category (the tree itself ships in M4)."
+    "Identifies a [`crate::Category`] (a flat budget category)."
+);
+define_id!(
+    RuleId,
+    "Identifies a [`crate::CategorizationRule`] (a label-matching rule)."
 );
 
 /// Parsing failure for entity ids: the text is neither 32 hex digits without

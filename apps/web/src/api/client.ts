@@ -31,6 +31,13 @@ export type SyncJobStatus = Schemas['SyncJobStatusDto'];
 export type Challenge = Schemas['ChallengeDto'];
 export type Source = Schemas['SourceDto'];
 export type SyncEvent = Schemas['SyncEventDto'];
+export type Category = Schemas['CategoryDto'];
+export type CategoryKind = Schemas['CategoryKindDto'];
+export type TransactionCategory = Schemas['TransactionCategoryDto'];
+export type Rule = Schemas['RuleDto'];
+export type RuleMatch = Schemas['RuleMatchDto'];
+export type RuleScope = Schemas['RuleScopeDto'];
+export type RulePreview = Schemas['RulePreviewDto'];
 
 /** A failed API call, reduced to the server's stable error `code`. */
 export class ApiError extends Error {

@@ -44,9 +44,10 @@ pub use error::{StoreError, StoreErrorClass};
 pub use migrate::{Migration, SCHEMA_VERSION};
 pub use model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
-    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
-    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
+    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
+    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     Session, SessionId, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
     UserCredentials,
 };

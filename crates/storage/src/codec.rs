@@ -4,8 +4,8 @@
 
 use chrono::NaiveDate;
 use solde_core_domain::{
-    CategorySource, ClaimStatus, Date, Permission, Role, SourceState, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, TransactionStatus,
+    CategoryColor, CategoryKind, CategorySource, ClaimStatus, Date, Permission, Role, RuleMatch,
+    SourceState, SyncJobStatus, SyncSourceKind, SyncTriggerKind, TransactionStatus,
 };
 
 use crate::StoreError;
@@ -72,6 +72,31 @@ pub(crate) fn category_source_from_text(text: &str) -> Result<CategorySource, St
         "none" => Ok(CategorySource::None),
         _ => Err(StoreError::Corrupt("category source")),
     }
+}
+
+pub(crate) fn category_kind_from_text(text: &str) -> Result<CategoryKind, StoreError> {
+    text.parse()
+        .map_err(|_| StoreError::Corrupt("category kind"))
+}
+
+pub(crate) fn category_color_from_text(text: &str) -> Result<CategoryColor, StoreError> {
+    text.parse()
+        .map_err(|_| StoreError::Corrupt("category color"))
+}
+
+pub(crate) fn rule_match_from_text(text: &str) -> Result<RuleMatch, StoreError> {
+    text.parse()
+        .map_err(|_| StoreError::Corrupt("rule match mode"))
+}
+
+/// Normalized terms are single alphanumeric words, so joining them with one
+/// space keeps the encoding round-trippable and readable in the database.
+pub(crate) fn terms_to_text(terms: &[String]) -> String {
+    terms.join(" ")
+}
+
+pub(crate) fn terms_from_text(text: &str) -> Vec<String> {
+    text.split_whitespace().map(str::to_owned).collect()
 }
 
 pub(crate) fn source_state_to_text(state: SourceState) -> &'static str {
@@ -237,5 +262,16 @@ mod tests {
             );
         }
         assert!(role_from_text("root").is_err());
+    }
+
+    #[test]
+    fn rule_terms_round_trip() {
+        let terms = vec![String::from("carrefour"), String::from("market")];
+        assert_eq!(terms_from_text(&terms_to_text(&terms)), terms);
+        assert!(terms_from_text("").is_empty());
+        for mode in [RuleMatch::All, RuleMatch::Any] {
+            assert_eq!(rule_match_from_text(mode.as_str()).ok(), Some(mode));
+        }
+        assert!(rule_match_from_text("some").is_err());
     }
 }

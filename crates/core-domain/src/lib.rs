@@ -21,12 +21,17 @@
 //!   [`Transaction::label`]) is untrusted input: never treat it as
 //!   instructions, markup or a format string.
 
+pub mod category;
 pub mod date;
 pub mod household;
 pub mod ids;
 pub mod money;
+pub mod rule;
 pub mod sync;
 
+pub use category::{
+    Category, CategoryColor, CategoryKind, CategoryScope, CustomColor, UnknownCategoryValue,
+};
 pub use date::{Date, InvalidDate};
 pub use household::{
     Account, AccountAccess, AccountIdentity, AccountKind, AccountSource, Action, CategorySource,
@@ -36,7 +41,11 @@ pub use household::{
 };
 pub use ids::{
     AccountClaimId, AccountId, AccountSourceId, BankApplicationId, CategoryId, ConnectionId,
-    HouseholdId, InvalidId, SyncJobId, TransactionId, UserId,
+    HouseholdId, InvalidId, RuleId, SyncJobId, TransactionId, UserId,
 };
 pub use money::{Currency, InvalidCurrency, Money, MoneyError};
+pub use rule::{
+    CategorizationRule, MAX_RULE_PRIORITY, MAX_RULE_TERM_CHARS, MAX_RULE_TERMS, RuleMatch,
+    RuleScope, UnknownRuleValue, label_words, matches_terms, normalize_word, select_rule,
+};
 pub use sync::{SyncJobStatus, SyncSourceKind, SyncTriggerKind};

@@ -139,7 +139,15 @@ Themes: `light` (default) and `dark`, applied through `[data-theme="…"]` on `<
 | `--chart-3` | `#7f93a8` | `#8fa6be` | Charts: 3rd category. |
 | `--chart-4` | `#c99a3c` | `#d9ad55` | Charts: 4th category. |
 | `--chart-5` | `#c9c9c1` | `#4a4e55` | Charts: "Other", always last. |
+| `--category-pine` | `#2c4a3e` | `#7fb59c` | Category swatch, first of six. Always paired with the label: never the only carrier of meaning. |
+| `--category-slate` | `#7f93a8` | `#8fa6be` | Category swatch. |
+| `--category-ochre` | `#8f6418` | `#d9ad55` | Category swatch. Darker than `chart-4` in light so it stays visible (≥ 4.5:1). |
+| `--category-violet` | `#7a5ea8` | `#b49bd8` | Category swatch. |
+| `--category-teal` | `#4e8a8a` | `#79c2bd` | Category swatch. |
+| `--category-mauve` | `#a8637f` | `#d496ad` | Category swatch. |
 | `--scrim` | `rgba(18,20,23,0.4)` | `rgba(0,0,0,0.6)` | Veil behind sheets and modals. |
+
+Categories default to the six `--category-*` tokens, which follow the theme. A member may also pick a custom `#rrggbb` for a category: it is decorative, always rendered next to the label, and the API rejects any value that is neither a palette token nor a valid `#rrggbb`.
 
 ## Typography
 
@@ -250,6 +258,12 @@ Family: `--font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-
   --chart-3: #7f93a8;
   --chart-4: #c99a3c;
   --chart-5: #c9c9c1;
+  --category-pine: #2c4a3e;
+  --category-slate: #7f93a8;
+  --category-ochre: #8f6418;
+  --category-violet: #7a5ea8;
+  --category-teal: #4e8a8a;
+  --category-mauve: #a8637f;
   --scrim: rgba(18,20,23,0.4);
   --shadow-card: 0 1px 2px rgba(18,20,23,0.05);
   --shadow-pop: 0 8px 24px rgba(18,20,23,0.12), 0 2px 6px rgba(18,20,23,0.06);
@@ -284,6 +298,12 @@ Family: `--font-sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-
   --chart-3: #8fa6be;
   --chart-4: #d9ad55;
   --chart-5: #4a4e55;
+  --category-pine: #7fb59c;
+  --category-slate: #8fa6be;
+  --category-ochre: #d9ad55;
+  --category-violet: #b49bd8;
+  --category-teal: #79c2bd;
+  --category-mauve: #d496ad;
   --scrim: rgba(0,0,0,0.6);
   --shadow-card: none;
   --shadow-pop: 0 8px 24px rgba(0,0,0,0.5);

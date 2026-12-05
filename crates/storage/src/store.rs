@@ -11,16 +11,18 @@ use std::collections::HashMap;
 use async_trait::async_trait;
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId,
-    Connection, ConnectionId, Date, Household, HouseholdId, Permission, SyncJobId, SyncSourceKind,
-    Transaction, TransactionId, User, UserId,
+    CategorizationRule, Category, CategoryId, Connection, ConnectionId, Date, Household,
+    HouseholdId, Permission, RuleId, SyncJobId, SyncSourceKind, Transaction, TransactionId, User,
+    UserId,
 };
 
 use crate::StoreError;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
-    ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
-    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication,
-    NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser,
+    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
+    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
 };
 
@@ -274,11 +276,21 @@ pub trait Store: Send + Sync {
         transaction: NewTransaction,
     ) -> Result<Transaction, StoreError>;
 
-    async fn get_transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError>;
-
     /// The `limit` most recent transactions of an account, newest booking
     /// date first.
     async fn list_transactions(
+        &self,
+        account_id: AccountId,
+        limit: u32,
+    ) -> Result<Vec<Transaction>, StoreError>;
+
+    /// One transaction, whatever its account.
+    async fn get_transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError>;
+
+    /// The `limit` most recent transactions of an account that no rule and no
+    /// member has categorized yet (`category_source = none`), newest first.
+    /// Candidates for a retroactive rule application.
+    async fn list_uncategorized_transactions(
         &self,
         account_id: AccountId,
         limit: u32,
@@ -295,6 +307,108 @@ pub trait Store: Send + Sync {
         &self,
         household_id: HouseholdId,
     ) -> Result<HashMap<AccountId, i128>, StoreError>;
+
+    // --- Categories ---------------------------------------------------
+
+    /// Records a category. [`StoreError::Conflict`] when the household
+    /// already has a default category with the same key.
+    async fn create_category(&self, category: NewCategory) -> Result<Category, StoreError>;
+
+    /// One category, archived or not, whatever its scope.
+    async fn get_category(&self, id: CategoryId) -> Result<Option<Category>, StoreError>;
+
+    /// Every category of the household, whatever its scope and archived
+    /// state, oldest first. `services` filters what the viewer may pick or
+    /// manage.
+    async fn list_categories(&self, household_id: HouseholdId)
+    -> Result<Vec<Category>, StoreError>;
+
+    /// Renames, retypes or recolours a category. [`StoreError::NotFound`] for
+    /// an unknown id.
+    async fn update_category(
+        &self,
+        id: CategoryId,
+        changes: CategoryChanges,
+    ) -> Result<Category, StoreError>;
+
+    /// Hides a category from the pickers. Never deletes it: transactions keep
+    /// pointing at it. Idempotent. [`StoreError::NotFound`] for an unknown id.
+    async fn archive_category(&self, id: CategoryId) -> Result<Category, StoreError>;
+
+    /// Shows an archived category in the pickers again. Idempotent.
+    /// [`StoreError::NotFound`] for an unknown id.
+    async fn unarchive_category(&self, id: CategoryId) -> Result<Category, StoreError>;
+
+    /// Makes a personal category household-wide, in place: the id and every
+    /// transaction already pointing at it are unchanged. `actor` must be able
+    /// to see `transaction_id`, and that transaction must use `id`; both are
+    /// checked inside the write transaction, so the promotion can only start
+    /// from a category the admin actually sees on a transaction. Idempotent on
+    /// a household category. [`StoreError::NotFound`] when the category, the
+    /// transaction or that link does not exist, or when the transaction is
+    /// invisible to `actor`.
+    async fn promote_category(
+        &self,
+        actor: UserId,
+        id: CategoryId,
+        transaction_id: TransactionId,
+    ) -> Result<Category, StoreError>;
+
+    /// Sets (or clears) the category of a transaction and marks it as set by
+    /// hand. `actor`'s grant is checked inside the write transaction
+    /// ([`StoreError::NotFound`] when the account is invisible to them,
+    /// [`StoreError::Forbidden`] without
+    /// [`Recategorize`](solde_core_domain::Action::Recategorize)), and so is
+    /// the category itself (same household, live, household-wide or the
+    /// actor's own): another member's personal category answers
+    /// [`StoreError::NotFound`]. [`StoreError::NotFound`] for an unknown
+    /// transaction too.
+    async fn set_transaction_category(
+        &self,
+        actor: UserId,
+        id: TransactionId,
+        category: Option<CategoryId>,
+    ) -> Result<Transaction, StoreError>;
+
+    // --- Categorization rules -----------------------------------------
+
+    /// Records a rule. [`StoreError::MissingReference`] when the household,
+    /// scope target or category is unknown.
+    async fn create_rule(
+        &self,
+        rule: NewCategorizationRule,
+    ) -> Result<CategorizationRule, StoreError>;
+
+    /// One rule, whatever its scope.
+    async fn get_rule(&self, id: RuleId) -> Result<Option<CategorizationRule>, StoreError>;
+
+    /// Every rule of the household, oldest first. `services` filters by scope
+    /// and permission.
+    async fn list_rules(
+        &self,
+        household_id: HouseholdId,
+    ) -> Result<Vec<CategorizationRule>, StoreError>;
+
+    /// Changes a rule's category, terms, mode or priority. The scope never
+    /// changes. [`StoreError::NotFound`] for an unknown id.
+    async fn update_rule(
+        &self,
+        id: RuleId,
+        changes: RuleChanges,
+    ) -> Result<CategorizationRule, StoreError>;
+
+    /// Deletes a rule. Returns whether one was deleted.
+    async fn delete_rule(&self, id: RuleId) -> Result<bool, StoreError>;
+
+    /// Assigns the rule's category to the given transactions, atomically and
+    /// only where they are still uncategorized (`category_source = none`), so
+    /// a manual categorization landing meanwhile always wins. Transactions of
+    /// another household are ignored. Returns how many changed.
+    async fn apply_rule(
+        &self,
+        rule_id: RuleId,
+        transaction_ids: &[TransactionId],
+    ) -> Result<u64, StoreError>;
 
     // --- Bank connections --------------------------------------------
 

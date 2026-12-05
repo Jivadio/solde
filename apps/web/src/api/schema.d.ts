@@ -224,6 +224,118 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Categories the caller may pick: the household's and their own personal
+         *     ones, archived left out.
+         */
+        get: operations["listCategories"];
+        put?: never;
+        /** Creates a personal category, or a household one with `shared`. */
+        post: operations["createCategory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/categories/manage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every category of the household, archived and personal ones included.
+         *     Admins only.
+         */
+        get: operations["listAllCategories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/categories/{category_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Renames, retypes or recolours a category the caller manages. */
+        patch: operations["updateCategory"];
+        trace?: never;
+    };
+    "/api/v1/categories/{category_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Hides a category from the pickers. Its past transactions keep it. */
+        post: operations["archiveCategory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/categories/{category_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes a personal category household-wide, keeping its id. Admins only,
+         *     and only from a transaction they can see that uses it.
+         */
+        post: operations["promoteCategory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/categories/{category_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shows an archived category in the pickers again. */
+        post: operations["restoreCategory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/challenges/{challenge_id}/answer": {
         parameters: {
             query?: never;
@@ -611,6 +723,88 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The rules the caller manages: their personal ones, and the rules of the
+         *     shared accounts where they can categorize.
+         */
+        get: operations["listRules"];
+        put?: never;
+        /**
+         * Creates a rule from a transaction the caller sees. The scope follows the
+         *     account: personal for a private account, bound to the account when shared.
+         */
+        post: operations["createRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a rule the caller manages. */
+        delete: operations["deleteRule"];
+        options?: never;
+        head?: never;
+        /** Changes a rule the caller manages. */
+        patch: operations["updateRule"];
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Applies a rule to the transactions its preview lists. A manual
+         *     categorization is never overwritten.
+         */
+        post: operations["applyRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/rules/{rule_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The uncategorized transactions applying a rule would categorize, newest
+         *     first, on the caller's writable accounts only.
+         */
+        get: operations["previewRule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/setup": {
         parameters: {
             query?: never;
@@ -688,6 +882,26 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/transactions/{transaction_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Sets or clears a transaction's category. Needs Write or Owner on its
+         *     account; a category the caller may not pick answers 404.
+         */
+        patch: operations["categorizeTransaction"];
         trace?: never;
     };
     "/api/v1/users": {
@@ -793,6 +1007,11 @@ export interface components {
             /** @description Label chosen by the owner. */
             name: string;
         };
+        /** @description How many transactions an apply call changed. */
+        ApplyRuleResponse: {
+            /** Format: int64 */
+            updated: number;
+        };
         /** @description A bank an aggregator can request consent from. */
         AspspDto: {
             /** @description ISO 3166-1 alpha-2 country code, to send as `aspsp_country`. */
@@ -800,6 +1019,50 @@ export interface components {
             /** @description The exact bank name to send as `aspsp_name`. */
             name: string;
         };
+        /** @description Sets or clears the category of a transaction. */
+        CategorizeTransactionRequest: {
+            /**
+             * Format: uuid
+             * @description `null` clears the category.
+             */
+            category_id?: string | null;
+        };
+        /** @description A flat budget category. */
+        CategoryDto: {
+            /** @description Hidden from the pickers; past transactions still point at it. */
+            archived: boolean;
+            /**
+             * @description The value clients show: a palette token, or `#rrggbb` for a custom
+             *     colour.
+             */
+            color: string;
+            /** Format: uuid */
+            id: string;
+            /** @description Stable key of a default category, which clients translate. */
+            key?: string | null;
+            kind: components["schemas"]["CategoryKindDto"];
+            /**
+             * @description Display name: translated through `key` when there is one, otherwise a
+             *     label typed by a member (untrusted text, display it as-is).
+             */
+            name: string;
+            /**
+             * Format: uuid
+             * @description The member a personal category belongs to.
+             */
+            owner_user_id?: string | null;
+            scope: components["schemas"]["CategoryScopeDto"];
+        };
+        /**
+         * @description Whether a category groups money in or money out.
+         * @enum {string}
+         */
+        CategoryKindDto: "expense" | "income";
+        /**
+         * @description Who a category belongs to.
+         * @enum {string}
+         */
+        CategoryScopeDto: "household" | "personal";
         /** @description The owner's answer to a 2FA challenge (OpenAPI description only). */
         ChallengeAnswerBody: {
             /**
@@ -917,6 +1180,15 @@ export interface components {
             /** @description A label to tell applications apart. */
             name: string;
         };
+        /** @description A category to create: personal unless `shared` asks for a household one. */
+        CreateCategoryRequest: {
+            /** @description A palette token (`pine`, `slate`, ...) or `#rrggbb`. */
+            color: string;
+            kind: components["schemas"]["CategoryKindDto"];
+            name: string;
+            /** @description Household-wide (admins only). Defaults to the caller's own category. */
+            shared?: boolean;
+        };
         /** @description A new bank connection (OpenAPI description only). */
         CreateConnectionBody: {
             /** @description A bank application to reuse, from `GET /api/v1/bank-applications`. */
@@ -936,6 +1208,27 @@ export interface components {
             /** @description Role the new member gets. */
             role: components["schemas"]["RoleDto"];
         };
+        /** @description Creates a rule from a transaction the caller sees. */
+        CreateRuleRequest: {
+            /** Format: uuid */
+            category_id: string;
+            match_mode: components["schemas"]["RuleMatchDto"];
+            /**
+             * Format: int32
+             * @description Higher wins; ties go to the oldest rule. 0 to 1000.
+             */
+            priority: number;
+            /**
+             * @description Selected words. Each must appear in the transaction's label; case,
+             *     accents and punctuation are ignored.
+             */
+            terms: string[];
+            /**
+             * Format: uuid
+             * @description The transaction whose label supplies the words.
+             */
+            transaction_id: string;
+        };
         /** @description A transaction entered by hand. */
         CreateTransactionRequest: {
             /**
@@ -949,6 +1242,12 @@ export interface components {
              * @description `YYYY-MM-DD`.
              */
             booking_date: string;
+            /**
+             * Format: uuid
+             * @description Category to assign at creation, if any. Must be a household category
+             *     or one of the caller's own.
+             */
+            category_id?: string | null;
             /** @description Must be the account's currency. */
             currency: string;
             label: string;
@@ -1090,6 +1389,17 @@ export interface components {
          */
         PermissionDto: "read" | "write" | "owner";
         /**
+         * @description Shares a personal category with the household, from a transaction the
+         *     admin can see.
+         */
+        PromoteCategoryRequest: {
+            /**
+             * Format: uuid
+             * @description A visible transaction that uses this category.
+             */
+            transaction_id: string;
+        };
+        /**
          * @description The direct connector is broken: a standing proposal to switch the bank to
          *     Enable Banking. The source never changes by itself.
          */
@@ -1115,6 +1425,48 @@ export interface components {
          * @enum {string}
          */
         RoleDto: "admin" | "member";
+        /** @description A categorization rule. */
+        RuleDto: {
+            /**
+             * Format: uuid
+             * @description The shared account an account rule belongs to.
+             */
+            account_id?: string | null;
+            /** Format: uuid */
+            category_id: string;
+            /** Format: uuid */
+            id: string;
+            match_mode: components["schemas"]["RuleMatchDto"];
+            /**
+             * Format: uuid
+             * @description The member a personal rule belongs to.
+             */
+            owner_user_id?: string | null;
+            /** Format: int32 */
+            priority: number;
+            scope: components["schemas"]["RuleScopeDto"];
+            /** @description Normalized words the rule matches, whole-word and accent-folded. */
+            terms: string[];
+        };
+        /**
+         * @description Whether a rule requires every selected word or any one of them.
+         * @enum {string}
+         */
+        RuleMatchDto: "all" | "any";
+        /** @description A rule and the uncategorized transactions applying it would change. */
+        RulePreviewDto: {
+            rule: components["schemas"]["RuleDto"];
+            /**
+             * @description Uncategorized transactions matching the rule on the caller's writable
+             *     accounts, newest first.
+             */
+            transactions: components["schemas"]["TransactionDto"][];
+        };
+        /**
+         * @description Who a rule belongs to.
+         * @enum {string}
+         */
+        RuleScopeDto: "personal" | "account";
         /** @description The automatic sync schedule (unattended syncs: never 2FA). */
         ScheduleDto: {
             enabled: boolean;
@@ -1244,6 +1596,27 @@ export interface components {
          * @enum {string}
          */
         SyncTriggerDto: "scheduled" | "mcp" | "user_interactive";
+        /**
+         * @description The category of a transaction, included so any reader who may see the
+         *     transaction can render it without a second request.
+         */
+        TransactionCategoryDto: {
+            archived: boolean;
+            /** @description A palette token, or `#rrggbb` for a custom colour. */
+            color: string;
+            /** Format: uuid */
+            id: string;
+            key?: string | null;
+            kind: components["schemas"]["CategoryKindDto"];
+            name: string;
+            /**
+             * Format: uuid
+             * @description The member a personal category belongs to.
+             */
+            owner_user_id?: string | null;
+            /** @description Household-wide or personal: an admin may promote a personal one. */
+            scope: components["schemas"]["CategoryScopeDto"];
+        };
         TransactionDto: {
             /** Format: uuid */
             account_id: string;
@@ -1251,6 +1624,7 @@ export interface components {
             amount_minor: number;
             /** Format: date */
             booking_date: string;
+            category?: components["schemas"]["TransactionCategoryDto"] | null;
             currency: string;
             /** Format: uuid */
             id: string;
@@ -1286,6 +1660,25 @@ export interface components {
              *     answers `invalid_body`.
              */
             name?: string;
+        };
+        /** @description Renames, retypes or recolours a category. Omitted fields stay as they are. */
+        UpdateCategoryRequest: {
+            /**
+             * @description Omitted: unchanged. A palette token clears a custom colour; `#rrggbb`
+             *     sets one.
+             */
+            color?: string | null;
+            kind?: components["schemas"]["CategoryKindDto"] | null;
+            name?: string | null;
+        };
+        /** @description Changes a rule. Omitted fields stay as they are. */
+        UpdateRuleRequest: {
+            /** Format: uuid */
+            category_id?: string | null;
+            match_mode?: components["schemas"]["RuleMatchDto"] | null;
+            /** Format: int32 */
+            priority?: number | null;
+            terms?: string[] | null;
         };
         /** @description A household member, as other members see them. */
         UserDto: {
@@ -2032,6 +2425,274 @@ export interface operations {
             };
             /** @description `invalid_credential` or `invalid_body` */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listCategories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"][];
+                };
+            };
+        };
+    };
+    createCategory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"];
+                };
+            };
+            /** @description `shared` needs an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAllCategories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"][];
+                };
+            };
+            /** @description Not an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateCategory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                category_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    archiveCategory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                category_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Archived */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    promoteCategory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                category_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Shared with the household */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"];
+                };
+            };
+            /** @description Not an admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, not visible, or not used by that transaction */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    restoreCategory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                category_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Restored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryDto"];
+                };
+            };
+            /** @description Not allowed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2923,6 +3584,212 @@ export interface operations {
             };
         };
     };
+    listRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDto"][];
+                };
+            };
+        };
+    };
+    createRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDto"];
+                };
+            };
+            /** @description Not allowed on that account */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Transaction or category not found, or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateRuleRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleDto"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    applyRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApplyRuleResponse"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    previewRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RulePreviewDto"];
+                };
+            };
+            /** @description Not found, or not yours */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     setup: {
         parameters: {
             query?: never;
@@ -3105,6 +3972,59 @@ export interface operations {
             };
             /** @description Not found, or not visible to the caller */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    categorizeTransaction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                transaction_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategorizeTransactionRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionDto"];
+                };
+            };
+            /** @description Read-only access */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not found, not visible, or category not yours to pick */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

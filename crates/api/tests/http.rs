@@ -751,12 +751,186 @@ on_backends!(
     last_owner_and_validation,
     iban_duplicates_never_leak,
     minor_digits_follow_iso_4217,
+    categories_and_personal_privacy,
+    rule_preview_never_shows_private_transactions,
     setup_is_rate_limited,
 );
 
 on_backends_sync!(bank_applications_handler_rules);
 
 // --- Tests -------------------------------------------------------------
+
+/// Rules: a personal rule stays private to its owner, and a shared rule's
+/// preview never counts another member's private transactions.
+async fn rule_preview_never_shows_private_transactions(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let private = api.create_account(&alice, "Alice private").await;
+    let joint = api.create_account(&alice, "Joint account").await;
+
+    let catalog = api
+        .send(Req::get("/api/v1/categories").cookie(&alice))
+        .await;
+    let groceries = catalog
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|category| category["key"] == "groceries")
+        .and_then(|category| category["id"].as_str())
+        .expect("groceries")
+        .to_owned();
+
+    // Alice's private matching transaction and her personal rule.
+    let private_row = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{private}/transactions"),
+                transaction("CB CARREFOUR PRIVE", -1_000),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        private_row.status,
+        StatusCode::CREATED,
+        "{:?}",
+        private_row.body
+    );
+    let private_id = private_row.body["id"].as_str().expect("id").to_owned();
+    let personal_rule = api
+        .send(
+            Req::post(
+                "/api/v1/rules",
+                json!({
+                    "transaction_id": private_id,
+                    "category_id": groceries,
+                    "terms": ["carrefour"],
+                    "match_mode": "any",
+                    "priority": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        personal_rule.status,
+        StatusCode::CREATED,
+        "{:?}",
+        personal_rule.body
+    );
+    assert_eq!(personal_rule.body["scope"], "personal");
+    let personal_rule_id = personal_rule.body["id"].as_str().expect("id").to_owned();
+
+    // Bob neither lists nor previews Alice's personal rule.
+    let bob_rules = api.send(Req::get("/api/v1/rules").cookie(&bob)).await;
+    assert_eq!(bob_rules.status, StatusCode::OK);
+    assert!(!bob_rules.body.to_string().contains(&personal_rule_id));
+    let refused = api
+        .send(Req::get(&format!("/api/v1/rules/{personal_rule_id}/preview")).cookie(&bob))
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{:?}", refused.body);
+    assert_eq!(refused.code(), "not_found");
+
+    // A shared account: Bob gets Write and the rule belongs to the account.
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "write"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+    let joint_private_match = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{joint}/transactions"),
+                transaction("CB CARREFOUR JOINT", -2_000),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        joint_private_match.status,
+        StatusCode::CREATED,
+        "{:?}",
+        joint_private_match.body
+    );
+    let joint_id = joint_private_match.body["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let shared_rule = api
+        .send(
+            Req::post(
+                "/api/v1/rules",
+                json!({
+                    "transaction_id": joint_id,
+                    "category_id": groceries,
+                    "terms": ["carrefour"],
+                    "match_mode": "any",
+                    "priority": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        shared_rule.status,
+        StatusCode::CREATED,
+        "{:?}",
+        shared_rule.body
+    );
+    assert_eq!(shared_rule.body["scope"], "account");
+    assert_eq!(shared_rule.body["account_id"], joint.as_str());
+    let shared_rule_id = shared_rule.body["id"].as_str().expect("id").to_owned();
+
+    // Bob's preview lists the joint transaction only: never Alice's private
+    // one, even though both match the rule.
+    let preview = api
+        .send(Req::get(&format!("/api/v1/rules/{shared_rule_id}/preview")).cookie(&bob))
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{:?}", preview.body);
+    let listed = preview.body["transactions"].as_array().expect("array");
+    assert_eq!(listed.len(), 1, "{:?}", preview.body);
+    assert_eq!(listed[0]["id"], joint_id.as_str());
+    assert_eq!(listed[0]["account_id"], joint.as_str());
+    assert!(!preview.body.to_string().contains(&private_id));
+
+    // Bob may apply it.
+    let applied = api
+        .send(Req::post(&format!("/api/v1/rules/{shared_rule_id}/apply"), json!({})).cookie(&bob))
+        .await;
+    assert_eq!(applied.status, StatusCode::OK, "{:?}", applied.body);
+    assert_eq!(applied.body["updated"], 1);
+
+    // An empty or unknown word is refused.
+    let invalid = api
+        .send(
+            Req::post(
+                "/api/v1/rules",
+                json!({
+                    "transaction_id": joint_id,
+                    "category_id": groceries,
+                    "terms": ["absent"],
+                    "match_mode": "any",
+                    "priority": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        invalid.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        invalid.body
+    );
+    assert_eq!(invalid.code(), "invalid_rule_term");
+}
 
 /// The application routes: an owner's only, secrets never echoed, and an
 /// application still linked cannot be deleted. The stub backend checks
@@ -2260,6 +2434,177 @@ async fn minor_digits_follow_iso_4217(api: &TestApi) {
         assert_eq!(listed.body[0]["minor_digits"], digits);
         assert_eq!(listed.body[0]["amount_minor"], minor);
     }
+}
+
+async fn categories_and_personal_privacy(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let joint = api.create_account(&alice, "Joint").await;
+
+    // The default catalog is seeded and household-wide.
+    let catalog = api
+        .send(Req::get("/api/v1/categories").cookie(&alice))
+        .await;
+    assert_eq!(catalog.status, StatusCode::OK);
+    let entries = catalog.body.as_array().expect("array");
+    assert!(entries.len() >= 10, "{:?}", catalog.body);
+    assert!(
+        entries
+            .iter()
+            .all(|category| category["scope"] == "household")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|category| category["key"] == "groceries")
+    );
+    assert!(!catalog.body.to_string().contains("personal"));
+
+    // Alice's personal category is not offered to Bob.
+    let created = api
+        .send(
+            Req::post(
+                "/api/v1/categories",
+                json!({"name": "Vinted sale", "kind": "income", "color": "teal"}),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    assert_eq!(created.body["scope"], "personal");
+    let personal = created.body["id"].as_str().expect("id").to_owned();
+    let bob_list = api.send(Req::get("/api/v1/categories").cookie(&bob)).await;
+    assert!(!bob_list.body.to_string().contains(&personal));
+
+    // A category chosen on a shared account is visible to Bob.
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "write"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+    let mut body = transaction("Fake sale", 2_500);
+    body["category_id"] = json!(personal);
+    let booked = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{joint}/transactions"),
+                body.clone(),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(booked.status, StatusCode::CREATED, "{:?}", booked.body);
+    assert_eq!(booked.body["category"]["id"], personal.as_str());
+    let seen = api
+        .send(Req::get(&format!("/api/v1/accounts/{joint}/transactions")).cookie(&bob))
+        .await;
+    assert_eq!(seen.body[0]["category"]["id"], personal.as_str());
+    assert_eq!(seen.body[0]["category"]["scope"], "personal");
+    assert!(seen.body[0]["category"]["owner_user_id"].is_string());
+
+    // Bob can see it on the transaction but cannot pick or change it.
+    let copy = api
+        .send(Req::post(&format!("/api/v1/accounts/{joint}/transactions"), body).cookie(&bob))
+        .await;
+    assert_eq!(copy.status, StatusCode::NOT_FOUND, "{:?}", copy.body);
+    assert_eq!(copy.code(), "not_found");
+    let transaction_id = booked.body["id"].as_str().expect("id").to_owned();
+    let recategorize = api
+        .send(
+            Req::new(
+                Method::PATCH,
+                &format!("/api/v1/transactions/{transaction_id}"),
+            )
+            .cookie(&bob)
+            .json(json!({"category_id": personal})),
+        )
+        .await;
+    assert_eq!(recategorize.status, StatusCode::NOT_FOUND);
+    assert_eq!(recategorize.code(), "not_found");
+
+    // Members neither create household categories nor promote.
+    let shared = api
+        .send(
+            Req::post(
+                "/api/v1/categories",
+                json!({"name": "Shared", "kind": "expense", "color": "pine", "shared": true}),
+            )
+            .cookie(&bob),
+        )
+        .await;
+    assert_eq!(shared.status, StatusCode::FORBIDDEN, "{:?}", shared.body);
+    let promote = api
+        .send(
+            Req::post(
+                &format!("/api/v1/categories/{personal}/promote"),
+                json!({"transaction_id": transaction_id}),
+            )
+            .cookie(&bob),
+        )
+        .await;
+    assert_eq!(promote.status, StatusCode::FORBIDDEN);
+
+    // A transaction that does not use the category cannot be the source.
+    let wrong_source = api
+        .send(
+            Req::post(
+                &format!("/api/v1/categories/{personal}/promote"),
+                json!({"transaction_id": "0190a6f0-0000-7000-8000-000000000000"}),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(wrong_source.status, StatusCode::NOT_FOUND);
+
+    // The admin promotes it in place, so Bob may now pick it.
+    let promoted = api
+        .send(
+            Req::post(
+                &format!("/api/v1/categories/{personal}/promote"),
+                json!({"transaction_id": transaction_id}),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(promoted.status, StatusCode::OK, "{:?}", promoted.body);
+    assert_eq!(promoted.body["id"], personal.as_str());
+    assert_eq!(promoted.body["scope"], "household");
+    let bob_list = api.send(Req::get("/api/v1/categories").cookie(&bob)).await;
+    assert!(bob_list.body.to_string().contains(&personal));
+
+    // Archiving hides it from the pickers, never from the transaction.
+    let archived = api
+        .send(
+            Req::post(&format!("/api/v1/categories/{personal}/archive"), json!({})).cookie(&alice),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK, "{:?}", archived.body);
+    assert_eq!(archived.body["archived"], true);
+    let bob_list = api.send(Req::get("/api/v1/categories").cookie(&bob)).await;
+    assert!(!bob_list.body.to_string().contains(&personal));
+    let seen = api
+        .send(Req::get(&format!("/api/v1/accounts/{joint}/transactions")).cookie(&bob))
+        .await;
+    assert_eq!(seen.body[0]["category"]["id"], personal.as_str());
+    assert_eq!(seen.body[0]["category"]["archived"], true);
+
+    // Restoring offers it again, with the same id.
+    let restored = api
+        .send(
+            Req::post(&format!("/api/v1/categories/{personal}/restore"), json!({})).cookie(&alice),
+        )
+        .await;
+    assert_eq!(restored.status, StatusCode::OK, "{:?}", restored.body);
+    assert_eq!(restored.body["id"], personal.as_str());
+    assert_eq!(restored.body["archived"], false);
+    let bob_list = api.send(Req::get("/api/v1/categories").cookie(&bob)).await;
+    assert!(bob_list.body.to_string().contains(&personal));
 }
 
 async fn setup_is_rate_limited(api: &TestApi) {

@@ -9,8 +9,9 @@
 
 use chrono::{DateTime, Utc};
 use solde_core_domain::{
-    AccountClaimId, AccountId, AccountKind, BankApplicationId, ClaimStatus, Currency, Date,
-    HouseholdId, Money, Role, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
+    AccountClaimId, AccountId, AccountKind, BankApplicationId, CategoryColor, CategoryId,
+    CategoryKind, CategoryScope, ClaimStatus, Currency, CustomColor, Date, HouseholdId, Money,
+    Role, RuleMatch, RuleScope, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
     SyncTriggerKind, TransactionStatus, User, UserId,
 };
 
@@ -150,6 +151,63 @@ pub struct NewTransaction {
     pub amount: Money,
     pub label: String,
     pub status: TransactionStatus,
+    /// Category to assign at the same time, if any. The caller checks that
+    /// the actor may choose it.
+    pub category: Option<CategoryId>,
+}
+
+// --- Categories -------------------------------------------------------
+
+/// A category to create.
+///
+/// The store only persists what it is given: `services` decides who may
+/// create which scope, rename or promote a category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCategory {
+    pub household_id: HouseholdId,
+    pub scope: CategoryScope,
+    /// Stable key of a default category; `None` for custom ones.
+    pub key: Option<String>,
+    pub name: String,
+    pub kind: CategoryKind,
+    pub color: CategoryColor,
+    /// A free colour overriding the palette token, when the member picked one.
+    pub custom_color: Option<CustomColor>,
+}
+
+/// Changes to a category. `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CategoryChanges {
+    /// New label, already cleaned by the caller.
+    pub name: Option<String>,
+    pub kind: Option<CategoryKind>,
+    pub color: Option<CategoryColor>,
+    /// `Some(Some(c))` sets a custom colour, `Some(None)` clears it back to
+    /// the palette token.
+    pub custom_color: Option<Option<CustomColor>>,
+}
+
+// --- Categorization rules ---------------------------------------------
+
+/// A categorization rule to create. `terms` are already normalized single
+/// words; `services` validates them against a real transaction label.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCategorizationRule {
+    pub household_id: HouseholdId,
+    pub scope: RuleScope,
+    pub category: CategoryId,
+    pub terms: Vec<String>,
+    pub match_mode: RuleMatch,
+    pub priority: i32,
+}
+
+/// Changes to a rule. `None` leaves a field as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RuleChanges {
+    pub category: Option<CategoryId>,
+    pub terms: Option<Vec<String>>,
+    pub match_mode: Option<RuleMatch>,
+    pub priority: Option<i32>,
 }
 
 // --- Bank connections and their account sources ----------------------
