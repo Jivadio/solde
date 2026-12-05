@@ -752,12 +752,185 @@ on_backends!(
     iban_duplicates_never_leak,
     minor_digits_follow_iso_4217,
     categories_and_personal_privacy,
+    rule_preview_never_shows_private_transactions,
     setup_is_rate_limited,
 );
 
 on_backends_sync!(bank_applications_handler_rules);
 
 // --- Tests -------------------------------------------------------------
+
+/// Rules: a personal rule stays private to its owner, and a shared rule's
+/// preview never counts another member's private transactions.
+async fn rule_preview_never_shows_private_transactions(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let private = api.create_account(&alice, "Alice private").await;
+    let joint = api.create_account(&alice, "Joint account").await;
+
+    let catalog = api
+        .send(Req::get("/api/v1/categories").cookie(&alice))
+        .await;
+    let groceries = catalog
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|category| category["key"] == "groceries")
+        .and_then(|category| category["id"].as_str())
+        .expect("groceries")
+        .to_owned();
+
+    // Alice's private matching transaction and her personal rule.
+    let private_row = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{private}/transactions"),
+                transaction("CB CARREFOUR PRIVE", -1_000),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        private_row.status,
+        StatusCode::CREATED,
+        "{:?}",
+        private_row.body
+    );
+    let private_id = private_row.body["id"].as_str().expect("id").to_owned();
+    let personal_rule = api
+        .send(
+            Req::post(
+                "/api/v1/rules",
+                json!({
+                    "transaction_id": private_id,
+                    "category_id": groceries,
+                    "terms": ["carrefour"],
+                    "match_mode": "any",
+                    "priority": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        personal_rule.status,
+        StatusCode::CREATED,
+        "{:?}",
+        personal_rule.body
+    );
+    assert_eq!(personal_rule.body["scope"], "personal");
+    let personal_rule_id = personal_rule.body["id"].as_str().expect("id").to_owned();
+
+    // Bob neither lists nor previews Alice's personal rule.
+    let bob_rules = api.send(Req::get("/api/v1/rules").cookie(&bob)).await;
+    assert_eq!(bob_rules.status, StatusCode::OK);
+    assert!(!bob_rules.body.to_string().contains(&personal_rule_id));
+    let refused = api
+        .send(Req::get(&format!("/api/v1/rules/{personal_rule_id}/preview")).cookie(&bob))
+        .await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND, "{:?}", refused.body);
+    assert_eq!(refused.code(), "not_found");
+
+    // A shared account: Bob gets Write and the rule belongs to the account.
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "write"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+    let joint_private_match = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{joint}/transactions"),
+                transaction("CB CARREFOUR JOINT", -2_000),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        joint_private_match.status,
+        StatusCode::CREATED,
+        "{:?}",
+        joint_private_match.body
+    );
+    let joint_id = joint_private_match.body["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    let shared_rule = api
+        .send(
+            Req::post(
+                "/api/v1/rules",
+                json!({
+                    "transaction_id": joint_id,
+                    "category_id": groceries,
+                    "terms": ["carrefour"],
+                    "match_mode": "any",
+                    "priority": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        shared_rule.status,
+        StatusCode::CREATED,
+        "{:?}",
+        shared_rule.body
+    );
+    assert_eq!(shared_rule.body["scope"], "account");
+    assert_eq!(shared_rule.body["account_id"], joint.as_str());
+    let shared_rule_id = shared_rule.body["id"].as_str().expect("id").to_owned();
+
+    // Bob's preview lists the joint transaction only: never Alice's private
+    // one, even though both match the rule.
+    let preview = api
+        .send(Req::get(&format!("/api/v1/rules/{shared_rule_id}/preview")).cookie(&bob))
+        .await;
+    assert_eq!(preview.status, StatusCode::OK, "{:?}", preview.body);
+    let listed = preview.body["transactions"].as_array().expect("array");
+    assert_eq!(listed.len(), 1, "{:?}", preview.body);
+    assert_eq!(listed[0]["id"], joint_id.as_str());
+    assert_eq!(listed[0]["account_id"], joint.as_str());
+    assert!(!preview.body.to_string().contains(&private_id));
+
+    // Bob may apply it.
+    let applied = api
+        .send(Req::post(&format!("/api/v1/rules/{shared_rule_id}/apply"), json!({})).cookie(&bob))
+        .await;
+    assert_eq!(applied.status, StatusCode::OK, "{:?}", applied.body);
+    assert_eq!(applied.body["updated"], 1);
+
+    // An empty or unknown word is refused.
+    let invalid = api
+        .send(
+            Req::post(
+                "/api/v1/rules",
+                json!({
+                    "transaction_id": joint_id,
+                    "category_id": groceries,
+                    "terms": ["absent"],
+                    "match_mode": "any",
+                    "priority": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        invalid.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{:?}",
+        invalid.body
+    );
+    assert_eq!(invalid.code(), "invalid_rule_term");
+}
 
 /// The application routes: an owner's only, secrets never echoed, and an
 /// application still linked cannot be deleted. The stub backend checks

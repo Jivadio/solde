@@ -39,6 +39,7 @@ mod connections;
 mod email;
 mod error;
 mod household;
+mod rules;
 mod sharing;
 mod token;
 mod transactions;
@@ -76,6 +77,10 @@ pub use household::{
     create_invitation, current_member, is_bootstrapped, list_invitations, list_users,
     revoke_invitation,
 };
+pub use rules::{
+    MAX_RULE_PREVIEW, NewRuleInput, RulePreview, RuleUpdate, apply_rule, create_rule, delete_rule,
+    label_word_choices, list_rules, preview_rule, update_rule,
+};
 pub use sharing::{list_account_access, revoke_access, share_account};
 pub use token::{SecretToken, hash_token};
 pub use transactions::{
@@ -89,7 +94,7 @@ pub use solde_storage::{
     AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, BankApplication,
     BankApplicationId, BankApplicationSecrets, ClaimDisposition, ClaimStatus, ConnectionSecrets,
     ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, NewSyncJob,
-    SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
+    NewAccountClaim, NewAccountSource, NewBankApplication, NewCategorizationRule, NewConnection,
+    NewSyncJob, RuleChanges, SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob,
+    SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
 };

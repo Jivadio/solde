@@ -2412,6 +2412,268 @@
         ]
       }
     },
+    "/api/v1/rules": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "The rules the caller manages: their personal ones, and the rules of the\nshared accounts where they can categorize.",
+        "operationId": "listRules",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RuleDto"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Creates a rule from a transaction the caller sees. The scope follows the\naccount: personal for a private account, bound to the account when shared.",
+        "operationId": "createRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed on that account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Transaction or category not found, or not visible",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/{rule_id}": {
+      "delete": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Deletes a rule the caller manages.",
+        "operationId": "deleteRule",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Changes a rule the caller manages.",
+        "operationId": "updateRule",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/{rule_id}/apply": {
+      "post": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "Applies a rule to the transactions its preview lists. A manual\ncategorization is never overwritten.",
+        "operationId": "applyRule",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApplyRuleResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/{rule_id}/preview": {
+      "get": {
+        "tags": [
+          "rules"
+        ],
+        "summary": "The uncategorized transactions applying a rule would categorize, newest\nfirst, on the caller's writable accounts only.",
+        "operationId": "previewRule",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RulePreviewDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/setup": {
       "post": {
         "tags": [
@@ -2944,6 +3206,20 @@
           }
         }
       },
+      "ApplyRuleResponse": {
+        "type": "object",
+        "description": "How many transactions an apply call changed.",
+        "required": [
+          "updated"
+        ],
+        "properties": {
+          "updated": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "AspspDto": {
         "type": "object",
         "description": "A bank an aggregator can request consent from.",
@@ -3397,6 +3673,43 @@
           }
         }
       },
+      "CreateRuleRequest": {
+        "type": "object",
+        "description": "Creates a rule from a transaction the caller sees.",
+        "required": [
+          "transaction_id",
+          "category_id",
+          "terms",
+          "match_mode",
+          "priority"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "match_mode": {
+            "$ref": "#/components/schemas/RuleMatchDto"
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Higher wins; ties go to the oldest rule. 0 to 1000."
+          },
+          "terms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Selected words. Each must appear in the transaction's label; case,\naccents and punctuation are ignored."
+          },
+          "transaction_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The transaction whose label supplies the words."
+          }
+        }
+      },
       "CreateTransactionRequest": {
         "type": "object",
         "description": "A transaction entered by hand.",
@@ -3782,6 +4095,97 @@
         "enum": [
           "admin",
           "member"
+        ]
+      },
+      "RuleDto": {
+        "type": "object",
+        "description": "A categorization rule.",
+        "required": [
+          "id",
+          "scope",
+          "category_id",
+          "terms",
+          "match_mode",
+          "priority"
+        ],
+        "properties": {
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The shared account an account rule belongs to."
+          },
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "match_mode": {
+            "$ref": "#/components/schemas/RuleMatchDto"
+          },
+          "owner_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The member a personal rule belongs to."
+          },
+          "priority": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/RuleScopeDto"
+          },
+          "terms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Normalized words the rule matches, whole-word and accent-folded."
+          }
+        }
+      },
+      "RuleMatchDto": {
+        "type": "string",
+        "description": "Whether a rule requires every selected word or any one of them.",
+        "enum": [
+          "all",
+          "any"
+        ]
+      },
+      "RulePreviewDto": {
+        "type": "object",
+        "description": "A rule and the uncategorized transactions applying it would change.",
+        "required": [
+          "rule",
+          "transactions"
+        ],
+        "properties": {
+          "rule": {
+            "$ref": "#/components/schemas/RuleDto"
+          },
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransactionDto"
+            },
+            "description": "Uncategorized transactions matching the rule on the caller's writable\naccounts, newest first."
+          }
+        }
+      },
+      "RuleScopeDto": {
+        "type": "string",
+        "description": "Who a rule belongs to.",
+        "enum": [
+          "personal",
+          "account"
         ]
       },
       "ScheduleDto": {
@@ -4313,6 +4717,45 @@
           }
         }
       },
+      "UpdateRuleRequest": {
+        "type": "object",
+        "description": "Changes a rule. Omitted fields stay as they are.",
+        "properties": {
+          "category_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "match_mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RuleMatchDto"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "terms": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "UserDto": {
         "type": "object",
         "description": "A household member, as other members see them.",
@@ -4385,6 +4828,10 @@
     {
       "name": "categories",
       "description": "Flat budget categories: household-wide or personal"
+    },
+    {
+      "name": "rules",
+      "description": "Categorization rules: label words, priority and retroactive application"
     },
     {
       "name": "tokens",

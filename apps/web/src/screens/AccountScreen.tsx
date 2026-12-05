@@ -16,6 +16,7 @@ import {
   call,
   type Account,
   type Transaction,
+  type RuleMatch,
 } from '../api/client';
 import { errorMessage } from '../api/errors';
 import {
@@ -23,9 +24,11 @@ import {
   TRANSACTIONS_PAGE,
   accountQuery,
   accountsQuery,
+  accessQuery,
   allCategoriesQuery,
   categoriesQuery,
   meQuery,
+  rulesQuery,
   transactionsKey,
   transactionsQuery,
 } from '../api/queries';
@@ -524,6 +527,167 @@ function TransactionsCard({
 }
 
 /**
+ * The distinct words of a bank label, for the rule picker. Splitting on
+ * anything non-alphanumeric mirrors the server's normalization; the server
+ * checks each choice against the real label again.
+ */
+function labelWords(label: string): string[] {
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const word of label.split(/[^\p{L}\p{N}]+/u)) {
+    if (!word) continue;
+    const key = word.toLocaleLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    words.push(word);
+  }
+  return words;
+}
+
+/**
+ * Creates a rule from this transaction. The member picks words from the real
+ * label, an AND/OR mode and the target category; applying it to past
+ * transactions stays a separate, confirmed action.
+ */
+function CreateRuleDialog({
+  transaction,
+  shared,
+  onClose,
+}: {
+  transaction: Transaction;
+  shared: boolean;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const categories = useQuery(categoriesQuery);
+  const words = labelWords(transaction.label);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [category, setCategory] = useState('');
+  const [mode, setMode] = useState<RuleMatch>('any');
+  const [priority, setPriority] = useState('10');
+
+  const options = (categories.data ?? []).filter(
+    (option) => !shared || option.scope === 'household',
+  );
+  const priorityValue = Number(priority);
+  const validPriority =
+    Number.isInteger(priorityValue) &&
+    priorityValue >= 0 &&
+    priorityValue <= 1000;
+  const canSubmit =
+    selected.length > 0 && category !== '' && validPriority;
+
+  const create = useMutation({
+    mutationFn: () =>
+      call(
+        api.POST('/api/v1/rules', {
+          body: {
+            transaction_id: transaction.id,
+            category_id: category,
+            terms: selected,
+            match_mode: mode,
+            priority: priorityValue,
+          },
+        }),
+      ),
+    onSuccess: async () => {
+      toast(t('rules.created'));
+      onClose();
+      await queryClient.invalidateQueries({ queryKey: rulesQuery.queryKey });
+    },
+  });
+
+  const toggle = (word: string) =>
+    setSelected((current) =>
+      current.includes(word)
+        ? current.filter((choice) => choice !== word)
+        : [...current, word],
+    );
+
+  return (
+    <Dialog
+      open
+      onClose={() => {
+        create.reset();
+        onClose();
+      }}
+      busy={create.isPending}
+      title={t('rules.createTitle')}
+      description={transaction.label}
+    >
+      <div className="sd-dialog__body sd-form">
+        {create.isError && (
+          <Notice tone="negative" title={t('rules.createFailed')}>
+            {errorMessage(t, create.error)}
+          </Notice>
+        )}
+        <p className="caption sd-muted">{t('rules.wordsHint')}</p>
+        <div className="sd-stack">
+          {words.map((word) => (
+            <label key={word} className="label sd-inline-check">
+              <input
+                type="checkbox"
+                checked={selected.includes(word)}
+                onChange={() => toggle(word)}
+              />
+              <span>{word}</span>
+            </label>
+          ))}
+        </div>
+        <SegmentedControl
+          label={t('rules.match')}
+          showLabel
+          value={mode}
+          onChange={setMode}
+          options={[
+            { value: 'all', label: t('rules.matchAll') },
+            { value: 'any', label: t('rules.matchAny') },
+          ]}
+        />
+        <SelectField
+          label={t('rules.category')}
+          hint={shared ? t('rules.sharedCategoryHint') : undefined}
+          value={category}
+          onChange={(event) => setCategory(event.target.value)}
+        >
+          <option value="">{t('rules.chooseCategory')}</option>
+          {options.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.name}
+            </option>
+          ))}
+        </SelectField>
+        <TextField
+          label={t('rules.priority')}
+          hint={t('rules.priorityHint')}
+          type="number"
+          min={0}
+          max={1000}
+          value={priority}
+          onChange={(event) => setPriority(event.target.value)}
+        />
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
+            {t('common.cancel')}
+          </Button>
+          <Button
+            type="button"
+            icon="plus"
+            loading={create.isPending}
+            disabled={!canSubmit}
+            onClick={() => create.mutate()}
+          >
+            {t('rules.create')}
+          </Button>
+        </DialogFooter>
+      </div>
+    </Dialog>
+  );
+}
+
+/**
  * One transaction in full: what it was, when, how much, and its category.
  * Anyone who can see the account may open it; changing the category needs
  * Write or Owner.
@@ -532,11 +696,13 @@ function TransactionDialog({
   account,
   transaction,
   canWrite,
+  shared,
   onClose,
 }: {
   account: Account;
   transaction: Transaction;
   canWrite: boolean;
+  shared: boolean;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -547,6 +713,7 @@ function TransactionDialog({
   const me = useQuery(meQuery);
   const categoryLabel = useCategoryLabel();
   const [category, setCategory] = useState(transaction.category?.id ?? '');
+  const [creatingRule, setCreatingRule] = useState(false);
   const personalCategory =
     transaction.category?.scope === 'personal' ? transaction.category : null;
   const canPromote =
@@ -683,6 +850,21 @@ function TransactionDialog({
                 {t('transactions.saveCategory')}
               </Button>
             </DialogFooter>
+            <Button
+              variant="secondary"
+              icon="tag"
+              disabled={labelWords(transaction.label).length === 0}
+              onClick={() => setCreatingRule(true)}
+            >
+              {t('rules.createFromTransaction')}
+            </Button>
+            {creatingRule && (
+              <CreateRuleDialog
+                transaction={transaction}
+                shared={shared}
+                onClose={() => setCreatingRule(false)}
+              />
+            )}
           </>
         ) : (
           <>
@@ -727,6 +909,8 @@ function AccountView({ account }: { account: Account }) {
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [selected, setSelected] = useState<Transaction | null>(null);
   const transactions = useAccountTransactions(account.id, limit);
+  const access = useQuery(accessQuery(account.id));
+  const shared = (access.data?.length ?? 0) > 1;
 
   const isOwner = account.permission === 'owner';
   const canWrite = isOwner || account.permission === 'write';
@@ -817,6 +1001,7 @@ function AccountView({ account }: { account: Account }) {
           account={account}
           transaction={selected}
           canWrite={canWrite}
+          shared={shared}
           onClose={() => setSelected(null)}
         />
       )}
