@@ -359,6 +359,8 @@ async fn api_headers(mut response: Response) -> Response {
         dto::CategoryDto,
         dto::TransactionCategoryDto,
         dto::TransactionDto,
+        dto::TransferDto,
+        dto::TransferCounterpartDto,
         dto::CreateCategoryRequest,
         dto::UpdateCategoryRequest,
         dto::CategorizeTransactionRequest,

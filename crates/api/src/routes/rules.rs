@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use solde_core_domain::{CategoryId, RuleId, TransactionId};
 use solde_services::{
     NewRuleInput, RuleUpdate, apply_rule, create_rule, delete_rule, list_rules, preview_rule,
-    update_rule,
+    transfer_counterparts, update_rule,
 };
 
 use crate::auth::{ApiJson, Auth};
@@ -159,12 +159,17 @@ pub(crate) async fn preview(
 ) -> Result<Json<RulePreviewDto>, ApiError> {
     let rule_id: RuleId = parse_id(&rule_id)?;
     let preview = preview_rule(state.store(), &auth.viewer, rule_id).await?;
+    let transfers =
+        transfer_counterparts(state.store(), &auth.viewer, &preview.transactions).await?;
     Ok(Json(RulePreviewDto {
         rule: preview.rule.into(),
         transactions: preview
             .transactions
             .into_iter()
-            .map(|transaction| TransactionDto::with_category(transaction, None))
+            .map(|transaction| {
+                let transfer = transfers.get(&transaction.id).copied();
+                TransactionDto::with_category(transaction, None).with_transfer(transfer)
+            })
             .collect(),
     }))
 }

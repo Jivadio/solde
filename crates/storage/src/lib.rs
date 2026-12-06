@@ -49,7 +49,7 @@ pub use model::{
     NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
     NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     Session, SessionId, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
-    UserCredentials,
+    TransferLink, UserCredentials,
 };
 pub use solde_core_domain::SyncJobId;
 pub use solde_core_domain::{AccountClaimId, BankApplicationId, ClaimStatus};

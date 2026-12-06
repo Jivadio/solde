@@ -9,13 +9,14 @@ use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use solde_core_domain::{
-    AccountId, Category, CategoryId, Currency, Date, Money, TransactionId, TransactionStatus,
-    UserId,
+    AccountId, Category, CategoryId, Currency, Date, Money, Transaction, TransactionId,
+    TransactionStatus, UserId,
 };
 use solde_services::{
-    AccountUpdate, NewManualAccount, NewManualTransaction, categorize_transaction, create_account,
-    create_transaction, delete_account, get_account, list_account_access, list_accounts,
-    list_transactions, revoke_access, share_account, update_account,
+    AccountUpdate, NewManualAccount, NewManualTransaction, TransferCounterpart,
+    categorize_transaction, create_account, create_transaction, delete_account, get_account,
+    list_account_access, list_accounts, list_transactions, revoke_access, share_account,
+    transfer_counterparts, update_account,
 };
 
 use crate::auth::{ApiJson, Auth};
@@ -290,6 +291,7 @@ pub(crate) async fn transactions(
     let limit = query.limit.unwrap_or(DEFAULT_TRANSACTIONS_PAGE);
     let transactions = list_transactions(state.store(), &auth.viewer, account_id, limit).await?;
     let categories = categories_by_id(&state, &auth.viewer).await?;
+    let transfers = transfer_counterparts(state.store(), &auth.viewer, &transactions).await?;
     Ok(Json(
         transactions
             .into_iter()
@@ -297,7 +299,8 @@ pub(crate) async fn transactions(
                 let category = transaction
                     .category
                     .and_then(|id| categories.get(&id).cloned());
-                TransactionDto::with_category(transaction, category)
+                let transfer = transfers.get(&transaction.id).copied();
+                TransactionDto::with_category(transaction, category).with_transfer(transfer)
             })
             .collect(),
     ))
@@ -344,9 +347,10 @@ pub(crate) async fn create_transaction_handler(
         Some(id) => solde_services::renderable_category(state.store(), &auth.viewer, id).await?,
         None => None,
     };
+    let transfer = single_transfer(&state, &auth, &transaction).await?;
     Ok((
         StatusCode::CREATED,
-        Json(TransactionDto::with_category(transaction, category)),
+        Json(TransactionDto::with_category(transaction, category).with_transfer(transfer)),
     ))
 }
 
@@ -384,5 +388,23 @@ pub(crate) async fn categorize_transaction_handler(
         Some(id) => solde_services::renderable_category(state.store(), &auth.viewer, id).await?,
         None => None,
     };
-    Ok(Json(TransactionDto::with_category(transaction, category)))
+    let transfer = single_transfer(&state, &auth, &transaction).await?;
+    Ok(Json(
+        TransactionDto::with_category(transaction, category).with_transfer(transfer),
+    ))
+}
+
+/// The internal transfer one transaction belongs to, as the caller sees it.
+async fn single_transfer(
+    state: &AppState,
+    auth: &Auth,
+    transaction: &Transaction,
+) -> Result<Option<TransferCounterpart>, ApiError> {
+    Ok(transfer_counterparts(
+        state.store(),
+        &auth.viewer,
+        std::slice::from_ref(transaction),
+    )
+    .await?
+    .remove(&transaction.id))
 }

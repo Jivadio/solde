@@ -131,6 +131,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "categorization_rules",
         sql: include_str!("../migrations/postgres/0009_categorization_rules.sql"),
     },
+    Migration {
+        version: 10,
+        name: "transfer_links",
+        sql: include_str!("../migrations/postgres/0010_transfer_links.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -178,6 +183,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 9,
         name: "categorization_rules",
         sql: include_str!("../migrations/sqlite/0009_categorization_rules.sql"),
+    },
+    Migration {
+        version: 10,
+        name: "transfer_links",
+        sql: include_str!("../migrations/sqlite/0010_transfer_links.sql"),
     },
 ];
 

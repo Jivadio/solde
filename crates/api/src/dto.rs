@@ -13,7 +13,7 @@ use solde_core_domain::{
     CategoryScope, Household, Permission, Role, RuleMatch, RuleScope, Transaction,
     TransactionStatus, User,
 };
-use solde_services::{ApiToken, Invitation, Timestamp, VisibleAccount};
+use solde_services::{ApiToken, Invitation, Timestamp, TransferCounterpart, VisibleAccount};
 use utoipa::{IntoParams, ToSchema};
 
 pub(crate) fn timestamp(ts: Timestamp) -> String {
@@ -764,6 +764,45 @@ pub struct TransactionDto {
     /// The category, whoever may pick it: everyone who sees the transaction
     /// sees the same one. `null` when uncategorized.
     pub category: Option<TransactionCategoryDto>,
+    /// Set when this transaction is one side of an internal transfer
+    /// (opposite amounts within 3 days between two household accounts): it
+    /// is neither spending nor income. `null` otherwise.
+    pub transfer: Option<TransferDto>,
+}
+
+/// One side of an internal transfer, as the caller may see it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TransferDto {
+    /// The other side, when the caller can see its account. `null` when it
+    /// is on an account the caller cannot see: shown as "Internal transfer
+    /// (account not visible)", and nothing else about it is revealed.
+    pub counterpart: Option<TransferCounterpartDto>,
+}
+
+/// The other side of an internal transfer, on an account the caller sees.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TransferCounterpartDto {
+    #[schema(format = Uuid)]
+    pub account_id: String,
+    #[schema(format = Uuid)]
+    pub transaction_id: String,
+}
+
+impl From<TransferCounterpart> for TransferDto {
+    fn from(counterpart: TransferCounterpart) -> Self {
+        TransferDto {
+            counterpart: match counterpart {
+                TransferCounterpart::Visible {
+                    account_id,
+                    transaction_id,
+                } => Some(TransferCounterpartDto {
+                    account_id: account_id.to_string(),
+                    transaction_id: transaction_id.to_string(),
+                }),
+                TransferCounterpart::Hidden => None,
+            },
+        }
+    }
 }
 
 impl TransactionDto {
@@ -780,7 +819,14 @@ impl TransactionDto {
             label: transaction.label,
             status: transaction.status.into(),
             category: category.map(TransactionCategoryDto::from),
+            transfer: None,
         }
+    }
+
+    /// Adds the transfer the transaction belongs to, if any.
+    pub fn with_transfer(mut self, transfer: Option<TransferCounterpart>) -> Self {
+        self.transfer = transfer.map(TransferDto::from);
+        self
     }
 }
 

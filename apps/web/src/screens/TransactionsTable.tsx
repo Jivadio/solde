@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Transactions as a table grouped by day (DESIGN.md, DataTable). No icon
 // tile per row until transactions have categories: the sign and the
-// `positive` colour say which way the money went.
+// `positive` colour say which way the money went. An internal transfer
+// carries a badge; when its other side is on an account the member cannot
+// see, the API sends no detail about it and the badge says so.
 import { useTranslation } from 'react-i18next';
 import type { Transaction } from '../api/client';
 import { CategoryChip } from '../components/Category';
@@ -38,6 +40,29 @@ function byDay(transactions: Transaction[]) {
     }
   }
   return groups;
+}
+
+/** The badge of a transaction that is one side of an internal transfer. */
+function TransferBadge({
+  transfer,
+  accountNames,
+}: {
+  transfer: NonNullable<Transaction['transfer']>;
+  accountNames: ReadonlyMap<string, string> | undefined;
+}) {
+  const { t } = useTranslation();
+  const counterpart = transfer.counterpart;
+  const name = counterpart ? accountNames?.get(counterpart.account_id) : undefined;
+  const text = !counterpart
+    ? t('transactions.transferHidden')
+    : name
+      ? t('transactions.transferWith', { account: name })
+      : t('transactions.transfer');
+  return (
+    <span title={t('transactions.transferHint')}>
+      <Badge icon="link">{text}</Badge>
+    </span>
+  );
 }
 
 /** The label, day/account line and category of one row. */
@@ -154,6 +179,12 @@ export function TransactionsTable({
                       <Badge tone="warning" icon="clock">
                         {t('transactions.pending')}
                       </Badge>
+                    )}
+                    {transaction.transfer && (
+                      <TransferBadge
+                        transfer={transaction.transfer}
+                        accountNames={accountNames}
+                      />
                     )}
                   </td>
                   <td className="sd-table__num">
