@@ -16,8 +16,8 @@ use solde_core_domain::{
     BankApplicationId, CategorizationRule, Category, CategoryId, CategoryScope, CategorySource,
     ClaimStatus, Connection, ConnectionId, Currency, CustomColor, Date, Household, HouseholdId,
     Money, Permission, Role, RuleId, RuleScope, SourceState, SyncJobId, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus, User, UserId,
-    normalize_iban, permission_on, select_rule,
+    SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus,
+    TransferCandidate, User, UserId, normalize_iban, pair_transfers, permission_on, select_rule,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
@@ -38,10 +38,14 @@ use crate::model::{
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
     NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
     NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
+    UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{Backend, Store};
+
+/// The schema version that introduced `transfer_links`.
+const TRANSFER_LINKS_VERSION: i64 = 10;
 
 /// The SQLx-backed [`Store`], for [`sqlx::Postgres`] or [`sqlx::Sqlite`].
 ///
@@ -275,6 +279,19 @@ where
                 .bind(DB::timestamp(now()))
                 .execute(&mut *tx)
                 .await?;
+        }
+        // Version 10 adds internal transfers: pair what is already there, so
+        // an upgrade does not wait for the next sync to show them.
+        if current < TRANSFER_LINKS_VERSION {
+            let households: Vec<HouseholdId> = sqlx::query("SELECT id FROM households ORDER BY id")
+                .fetch_all(&mut *tx)
+                .await?
+                .iter()
+                .map(|row| Ok(HouseholdId::from_u128(Self::get_id(row, "id")?)))
+                .collect::<Result<_, StoreError>>()?;
+            for household_id in households {
+                Self::link_transfers(&mut tx, household_id).await?;
+            }
         }
         tx.commit().await?;
         Ok(())
@@ -663,6 +680,82 @@ where
         } else {
             Err(StoreError::LastOwner)
         }
+    }
+
+    /// The household of an account, read inside `tx`.
+    async fn account_household(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        account_id: AccountId,
+    ) -> Result<HouseholdId, StoreError> {
+        let row = sqlx::query("SELECT household_id FROM accounts WHERE id = $1")
+            .bind(Self::id(account_id.as_u128()))
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(StoreError::MissingReference)?;
+        Ok(HouseholdId::from_u128(Self::get_id(&row, "household_id")?))
+    }
+
+    /// Pairs the household's booked transactions that are in no transfer
+    /// yet (see [`pair_transfers`]) and records the new transfers. Runs
+    /// inside a [`Self::begin_exclusive`] transaction, so two detections
+    /// never race and an existing transfer is never re-paired.
+    async fn link_transfers(
+        tx: &mut sqlx::Transaction<'_, DB>,
+        household_id: HouseholdId,
+    ) -> Result<u64, StoreError> {
+        let candidates: Vec<TransferCandidate> = sqlx::query(
+            "SELECT t.id, t.account_id, t.booking_date, t.amount_minor, t.currency, t.remote_id \
+             FROM transactions t JOIN accounts a ON a.id = t.account_id \
+             WHERE a.household_id = $1 AND t.status = $2 \
+             AND NOT EXISTS (SELECT 1 FROM transfer_links l \
+                 WHERE l.outflow_id = t.id OR l.inflow_id = t.id)",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .bind(status_to_text(TransactionStatus::Booked).to_owned())
+        .fetch_all(&mut **tx)
+        .await?
+        .iter()
+        .map(|row| {
+            let currency = Currency::new(&row.try_get::<String, _>("currency")?)
+                .map_err(|_| StoreError::Corrupt("currency"))?;
+            Ok(TransferCandidate {
+                id: TransactionId::from_u128(Self::get_id(row, "id")?),
+                account_id: AccountId::from_u128(Self::get_id(row, "account_id")?),
+                booking_date: date_from_db(row.try_get("booking_date")?)?,
+                amount: Money::from_minor(row.try_get("amount_minor")?, currency),
+                // Booked bank rows always carry the bank's id; only a
+                // member's own entry has none.
+                manual: row.try_get::<Option<String>, _>("remote_id")?.is_none(),
+            })
+        })
+        .collect::<Result<_, StoreError>>()?;
+        if candidates.len() < 2 {
+            return Ok(0);
+        }
+        let accesses: Vec<AccountAccess> = sqlx::query(
+            "SELECT aa.account_id, aa.user_id, aa.permission \
+             FROM account_access aa JOIN accounts a ON a.id = aa.account_id \
+             WHERE a.household_id = $1",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .fetch_all(&mut **tx)
+        .await?
+        .iter()
+        .map(Self::decode_access)
+        .collect::<Result<_, _>>()?;
+        let pairs = pair_transfers(&candidates, &accesses);
+        let created_at = now();
+        for pair in &pairs {
+            sqlx::query(
+                "INSERT INTO transfer_links (outflow_id, inflow_id, created_at) VALUES ($1, $2, $3)",
+            )
+            .bind(Self::id(pair.outflow.as_u128()))
+            .bind(Self::id(pair.inflow.as_u128()))
+            .bind(Self::ts(created_at))
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(u64::try_from(pairs.len()).unwrap_or(u64::MAX))
     }
 
     /// Activates the pending sources `user_id`'s connections hold on
@@ -1476,6 +1569,10 @@ where
         .bind(Self::ts(now()))
         .execute(&mut *tx)
         .await?;
+        if created.status == TransactionStatus::Booked {
+            let household_id = Self::account_household(&mut tx, created.account_id).await?;
+            Self::link_transfers(&mut tx, household_id).await?;
+        }
         tx.commit().await?;
         Ok(created)
     }
@@ -1530,6 +1627,41 @@ where
         .iter()
         .map(Self::decode_transaction)
         .collect()
+    }
+
+    async fn list_account_transfers(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<TransferLink>, StoreError> {
+        sqlx::query(
+            "SELECT l.outflow_id, o.account_id AS outflow_account, \
+                    l.inflow_id, i.account_id AS inflow_account \
+             FROM transfer_links l \
+             JOIN transactions o ON o.id = l.outflow_id \
+             JOIN transactions i ON i.id = l.inflow_id \
+             WHERE o.account_id = $1 OR i.account_id = $1 \
+             ORDER BY l.outflow_id",
+        )
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(TransferLink {
+                outflow: TransactionId::from_u128(Self::get_id(row, "outflow_id")?),
+                outflow_account: AccountId::from_u128(Self::get_id(row, "outflow_account")?),
+                inflow: TransactionId::from_u128(Self::get_id(row, "inflow_id")?),
+                inflow_account: AccountId::from_u128(Self::get_id(row, "inflow_account")?),
+            })
+        })
+        .collect()
+    }
+
+    async fn detect_transfers(&self, household_id: HouseholdId) -> Result<u64, StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        let added = Self::link_transfers(&mut tx, household_id).await?;
+        tx.commit().await?;
+        Ok(added)
     }
 
     async fn booked_totals(
@@ -3164,12 +3296,7 @@ where
         // - rules of this account, while it is actually shared.
         // A personal rule never leaks onto a shared account, and an account
         // rule never applies once the account is private again.
-        let household_row = sqlx::query("SELECT household_id FROM accounts WHERE id = $1")
-            .bind(Self::id(account_id.as_u128()))
-            .fetch_optional(&mut *tx)
-            .await?
-            .ok_or(StoreError::MissingReference)?;
-        let household_id = HouseholdId::from_u128(Self::get_id(&household_row, "household_id")?);
+        let household_id = Self::account_household(&mut tx, account_id).await?;
         let access_rows = sqlx::query(
             "SELECT user_id FROM account_access WHERE account_id = $1 ORDER BY user_id",
         )
@@ -3430,6 +3557,9 @@ where
             .execute(&mut *tx)
             .await?;
         }
+
+        // 6. New booked rows may complete internal transfers.
+        Self::link_transfers(&mut tx, household_id).await?;
 
         tx.commit().await?;
         Ok(())

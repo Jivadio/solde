@@ -28,6 +28,7 @@ pub mod ids;
 pub mod money;
 pub mod rule;
 pub mod sync;
+pub mod transfer;
 
 pub use category::{
     Category, CategoryColor, CategoryKind, CategoryScope, CustomColor, UnknownCategoryValue,
@@ -49,3 +50,4 @@ pub use rule::{
     RuleScope, UnknownRuleValue, label_words, matches_terms, normalize_word, select_rule,
 };
 pub use sync::{SyncJobStatus, SyncSourceKind, SyncTriggerKind};
+pub use transfer::{TRANSFER_WINDOW_DAYS, TransferCandidate, TransferPair, pair_transfers};

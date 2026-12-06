@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Use cases shared by the API, MCP and desktop: [`Viewer`], authorization
-//! and the household, account, bank-connection, discovery-claim, sharing and
-//! manual-transaction workflows.
+//! and the household, account, bank-connection, discovery-claim, sharing,
+//! manual-transaction and internal-transfer workflows.
 //!
 //! Must never depend (even transitively) on `solde-secrets`.
 //!
@@ -43,6 +43,7 @@ mod rules;
 mod sharing;
 mod token;
 mod transactions;
+mod transfers;
 mod viewer;
 
 pub use accounts::{
@@ -86,6 +87,7 @@ pub use token::{SecretToken, hash_token};
 pub use transactions::{
     MAX_TRANSACTIONS_PAGE, NewManualTransaction, create_transaction, list_transactions,
 };
+pub use transfers::{TransferCounterpart, transfer_counterparts};
 pub use viewer::{Viewer, visible_account_ids};
 
 // The storage types callers need (the API, MCP, the server binary and the

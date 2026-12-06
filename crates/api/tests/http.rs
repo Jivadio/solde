@@ -753,12 +753,95 @@ on_backends!(
     minor_digits_follow_iso_4217,
     categories_and_personal_privacy,
     rule_preview_never_shows_private_transactions,
+    internal_transfers_hide_the_other_side,
     setup_is_rate_limited,
 );
 
 on_backends_sync!(bank_applications_handler_rules);
 
 // --- Tests -------------------------------------------------------------
+
+/// Issue #51: Bob sees the joint side of Alice's transfer as an internal
+/// transfer with no counterpart; Alice sees the counterpart.
+async fn internal_transfers_hide_the_other_side(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let private = api.create_account(&alice, "Alice private").await;
+    let joint = api.create_account(&alice, "Joint account").await;
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "read"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+
+    let out = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{private}/transactions"),
+                transaction("FAKE TRANSFER OUT", -50_000),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(out.status, StatusCode::CREATED, "{:?}", out.body);
+    assert!(out.body["transfer"].is_null(), "{:?}", out.body);
+    let out_id = out.body["id"].as_str().expect("id").to_owned();
+    let into = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{joint}/transactions"),
+                json!({
+                    "booking_date": "2026-03-03",
+                    "amount_minor": 50_000,
+                    "currency": "EUR",
+                    "label": "FAKE TRANSFER IN",
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(into.status, StatusCode::CREATED, "{:?}", into.body);
+    // The creation answer already knows it completed a transfer.
+    assert_eq!(into.body["transfer"]["counterpart"]["account_id"], private);
+    assert_eq!(
+        into.body["transfer"]["counterpart"]["transaction_id"],
+        out_id
+    );
+
+    // Bob: an internal transfer, other side hidden, nothing about it.
+    let listed = api
+        .send(Req::get(&format!("/api/v1/accounts/{joint}/transactions")).cookie(&bob))
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    assert_eq!(listed.body[0]["transfer"], json!({"counterpart": null}));
+    let text = listed.body.to_string();
+    assert!(
+        !text.contains(&private) && !text.contains(&out_id),
+        "{text}"
+    );
+
+    // Alice: the counterpart, both ways.
+    let listed = api
+        .send(Req::get(&format!("/api/v1/accounts/{joint}/transactions")).cookie(&alice))
+        .await;
+    assert_eq!(
+        listed.body[0]["transfer"]["counterpart"]["account_id"],
+        private
+    );
+    let listed = api
+        .send(Req::get(&format!("/api/v1/accounts/{private}/transactions")).cookie(&alice))
+        .await;
+    assert_eq!(
+        listed.body[0]["transfer"]["counterpart"]["account_id"],
+        joint
+    );
+}
 
 /// Rules: a personal rule stays private to its owner, and a shared rule's
 /// preview never counts another member's private transactions.

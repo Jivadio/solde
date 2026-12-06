@@ -320,6 +320,10 @@
       "dateRequired": "Choose a date."
     },
     "pending": "Pending",
+    "transfer": "Internal transfer",
+    "transferWith": "Internal transfer · {account}",
+    "transferHidden": "Internal transfer (account not visible)",
+    "transferHint": "Money moved between two household accounts: not counted as spending or income.",
     "caption": "Transactions of {account}, newest first",
     "columns": {
       "description": "Description",

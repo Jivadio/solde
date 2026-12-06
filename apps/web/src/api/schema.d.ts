@@ -1636,6 +1636,7 @@ export interface components {
              */
             minor_digits: number;
             status: components["schemas"]["TransactionStatusDto"];
+            transfer?: components["schemas"]["TransferDto"] | null;
             /** Format: date */
             value_date?: string | null;
         };
@@ -1644,6 +1645,17 @@ export interface components {
          * @enum {string}
          */
         TransactionStatusDto: "pending" | "booked";
+        /** @description The other side of an internal transfer, on an account the caller sees. */
+        TransferCounterpartDto: {
+            /** Format: uuid */
+            account_id: string;
+            /** Format: uuid */
+            transaction_id: string;
+        };
+        /** @description One side of an internal transfer, as the caller may see it. */
+        TransferDto: {
+            counterpart?: components["schemas"]["TransferCounterpartDto"] | null;
+        };
         /**
          * @description Changes to a manual account. Omitted fields stay as they are; the IBAN,
          *     currency and kind cannot change (unknown fields answer `invalid_body`).
