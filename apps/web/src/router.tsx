@@ -22,6 +22,7 @@ import { meQuery, metaQuery } from './api/queries';
 import { AccountScreen } from './screens/AccountScreen';
 import { AccountsScreen } from './screens/AccountsScreen';
 import { AppLayout } from './screens/AppLayout';
+import { CategoriesScreen } from './screens/CategoriesScreen';
 import { ConnectionsScreen } from './screens/ConnectionsScreen';
 import { InvitationsScreen } from './screens/InvitationsScreen';
 import { JoinScreen } from './screens/JoinScreen';
@@ -147,6 +148,12 @@ const connectionsRoute = createRoute({
   component: ConnectionsScreen,
 });
 
+const categoriesRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/categories',
+  component: CategoriesScreen,
+});
+
 const invitationsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/invitations',
@@ -173,6 +180,7 @@ const routeTree = rootRoute.addChildren([
     accountRoute,
     sharingRoute,
     connectionsRoute,
+    categoriesRoute,
     invitationsRoute,
     tokensRoute,
   ]),

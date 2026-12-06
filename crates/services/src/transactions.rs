@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Manual transactions: record and list.
 
-use solde_core_domain::{AccountId, Action, Date, Money, Transaction, TransactionStatus};
+use solde_core_domain::{
+    AccountId, Action, CategoryId, Date, Money, Transaction, TransactionStatus,
+};
 use solde_storage::{NewTransaction, Store};
 
+use crate::categories::ensure_pickable;
 use crate::error::check_amount;
 use crate::viewer::account_for;
 use crate::{ServiceError, ValidationError, Viewer};
@@ -23,6 +26,8 @@ pub struct NewManualTransaction {
     pub amount: Money,
     pub label: String,
     pub status: TransactionStatus,
+    /// Category to assign right away, if any. Must be pickable by the viewer.
+    pub category: Option<CategoryId>,
 }
 
 /// Records a manual transaction. Needs [`Write`](solde_core_domain::Permission::Write)
@@ -49,6 +54,9 @@ pub async fn create_transaction(
     if label.chars().count() > MAX_LABEL_CHARS {
         return Err(ValidationError::LabelTooLong.into());
     }
+    if let Some(category) = input.category {
+        ensure_pickable(store, viewer, category).await?;
+    }
     // The store checks the viewer's grant again, atomically with the
     // insert: an owner may have revoked or demoted them meanwhile.
     Ok(store
@@ -61,6 +69,7 @@ pub async fn create_transaction(
                 amount: input.amount,
                 label: label.to_owned(),
                 status: input.status,
+                category: input.category,
             },
         )
         .await?)

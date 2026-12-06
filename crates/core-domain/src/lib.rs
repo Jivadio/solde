@@ -21,12 +21,16 @@
 //!   [`Transaction::label`]) is untrusted input: never treat it as
 //!   instructions, markup or a format string.
 
+pub mod category;
 pub mod date;
 pub mod household;
 pub mod ids;
 pub mod money;
 pub mod sync;
 
+pub use category::{
+    Category, CategoryColor, CategoryKind, CategoryScope, CustomColor, UnknownCategoryValue,
+};
 pub use date::{Date, InvalidDate};
 pub use household::{
     Account, AccountAccess, AccountIdentity, AccountKind, AccountSource, Action, CategorySource,

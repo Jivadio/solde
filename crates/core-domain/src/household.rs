@@ -311,7 +311,9 @@ pub struct Transaction {
     /// [`Transaction::remote_id`]; pending rows the bank gives no id keep both
     /// fields empty.
     pub occurrence_index: Option<u32>,
-    /// Budget category, if assigned. The category tree itself ships in M4.
+    /// Budget category, if assigned. Categories are flat (see
+    /// [`crate::Category`]); the same id is visible to every member who can
+    /// see this transaction.
     pub category: Option<CategoryId>,
     /// How the category was assigned.
     pub category_source: CategorySource,
