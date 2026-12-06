@@ -126,6 +126,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "category_custom_color",
         sql: include_str!("../migrations/postgres/0008_category_custom_color.sql"),
     },
+    Migration {
+        version: 9,
+        name: "categorization_rules",
+        sql: include_str!("../migrations/postgres/0009_categorization_rules.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -168,6 +173,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 8,
         name: "category_custom_color",
         sql: include_str!("../migrations/sqlite/0008_category_custom_color.sql"),
+    },
+    Migration {
+        version: 9,
+        name: "categorization_rules",
+        sql: include_str!("../migrations/sqlite/0009_categorization_rules.sql"),
     },
 ];
 

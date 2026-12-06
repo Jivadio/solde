@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Rule-based transaction categorization engine (planned) and the default
-//! category catalog.
+//! Rule-based transaction categorization engine and the default category
+//! catalog.
 //!
 //! The catalog is flat on purpose: every entry is directly usable, without a
 //! parent to organize it. Identity is the stable `key`, never the display
 //! name, so the web app can translate it and members can rename their own
 //! categories without changing what the data means.
+//!
+//! [`rule::select_rule`] picks the winning rule for a bank label: higher
+//! priority first, then the oldest rule. Matching itself lives in
+//! `solde_core_domain` so the store can apply rules inside ingestion.
+
+pub mod rule;
+
+pub use rule::select_rule;
 
 use solde_core_domain::{CategoryColor, CategoryKind};
 

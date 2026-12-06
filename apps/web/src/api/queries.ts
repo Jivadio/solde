@@ -41,6 +41,12 @@ export const allCategoriesQuery = queryOptions({
   queryFn: () => call(api.GET('/api/v1/categories/manage')),
 });
 
+/** The categorization rules the member manages. */
+export const rulesQuery = queryOptions({
+  queryKey: ['rules'],
+  queryFn: () => call(api.GET('/api/v1/rules')),
+});
+
 export const accountQuery = (accountId: string) =>
   queryOptions({
     queryKey: ['accounts', accountId],

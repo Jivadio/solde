@@ -9,8 +9,9 @@
 use chrono::SecondsFormat;
 use serde::{Deserialize, Serialize};
 use solde_core_domain::{
-    AccountAccess, AccountKind, Category, CategoryColor, CategoryKind, CategoryScope, Household,
-    Permission, Role, Transaction, TransactionStatus, User,
+    AccountAccess, AccountKind, CategorizationRule, Category, CategoryColor, CategoryKind,
+    CategoryScope, Household, Permission, Role, RuleMatch, RuleScope, Transaction,
+    TransactionStatus, User,
 };
 use solde_services::{ApiToken, Invitation, Timestamp, VisibleAccount};
 use utoipa::{IntoParams, ToSchema};
@@ -336,6 +337,129 @@ pub struct PromoteCategoryRequest {
     /// A visible transaction that uses this category.
     #[schema(format = Uuid)]
     pub transaction_id: String,
+}
+
+// --- Categorization rules ---------------------------------------------
+
+/// Whether a rule requires every selected word or any one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleMatchDto {
+    /// AND: every selected word must appear in the label.
+    All,
+    /// OR: at least one selected word must appear.
+    Any,
+}
+
+impl From<RuleMatch> for RuleMatchDto {
+    fn from(mode: RuleMatch) -> Self {
+        match mode {
+            RuleMatch::All => RuleMatchDto::All,
+            RuleMatch::Any => RuleMatchDto::Any,
+        }
+    }
+}
+
+impl From<RuleMatchDto> for RuleMatch {
+    fn from(mode: RuleMatchDto) -> Self {
+        match mode {
+            RuleMatchDto::All => RuleMatch::All,
+            RuleMatchDto::Any => RuleMatch::Any,
+        }
+    }
+}
+
+/// Who a rule belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleScopeDto {
+    /// Personal: the member's own private accounts only.
+    Personal,
+    /// Bound to one shared account.
+    Account,
+}
+
+/// A categorization rule.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RuleDto {
+    #[schema(format = Uuid)]
+    pub id: String,
+    pub scope: RuleScopeDto,
+    /// The member a personal rule belongs to.
+    #[schema(format = Uuid)]
+    pub owner_user_id: Option<String>,
+    /// The shared account an account rule belongs to.
+    #[schema(format = Uuid)]
+    pub account_id: Option<String>,
+    #[schema(format = Uuid)]
+    pub category_id: String,
+    /// Normalized words the rule matches, whole-word and accent-folded.
+    pub terms: Vec<String>,
+    pub match_mode: RuleMatchDto,
+    pub priority: i32,
+}
+
+impl From<CategorizationRule> for RuleDto {
+    fn from(rule: CategorizationRule) -> Self {
+        RuleDto {
+            id: rule.id.to_string(),
+            scope: match rule.scope {
+                RuleScope::Personal(_) => RuleScopeDto::Personal,
+                RuleScope::Account(_) => RuleScopeDto::Account,
+            },
+            owner_user_id: rule.scope.owner().map(|id| id.to_string()),
+            account_id: rule.scope.account().map(|id| id.to_string()),
+            category_id: rule.category.to_string(),
+            terms: rule.terms,
+            match_mode: rule.match_mode.into(),
+            priority: rule.priority,
+        }
+    }
+}
+
+/// Creates a rule from a transaction the caller sees.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateRuleRequest {
+    /// The transaction whose label supplies the words.
+    #[schema(format = Uuid)]
+    pub transaction_id: String,
+    #[schema(format = Uuid)]
+    pub category_id: String,
+    /// Selected words. Each must appear in the transaction's label; case,
+    /// accents and punctuation are ignored.
+    pub terms: Vec<String>,
+    pub match_mode: RuleMatchDto,
+    /// Higher wins; ties go to the oldest rule. 0 to 1000.
+    pub priority: i32,
+}
+
+/// Changes a rule. Omitted fields stay as they are.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct UpdateRuleRequest {
+    #[serde(default)]
+    #[schema(format = Uuid)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub terms: Option<Vec<String>>,
+    #[serde(default)]
+    pub match_mode: Option<RuleMatchDto>,
+    #[serde(default)]
+    pub priority: Option<i32>,
+}
+
+/// A rule and the uncategorized transactions applying it would change.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RulePreviewDto {
+    pub rule: RuleDto,
+    /// Uncategorized transactions matching the rule on the caller's writable
+    /// accounts, newest first.
+    pub transactions: Vec<TransactionDto>,
+}
+
+/// How many transactions an apply call changed.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ApplyRuleResponse {
+    pub updated: u64,
 }
 
 // --- Instance and session ---------------------------------------------

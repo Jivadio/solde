@@ -46,9 +46,10 @@ pub use model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewCategory, NewConnection, NewInvitation, NewMember,
-    NewSession, NewSyncJob, NewTransaction, NewUser, Session, SessionId, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
+    Session, SessionId, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    UserCredentials,
 };
 pub use solde_core_domain::SyncJobId;
 pub use solde_core_domain::{AccountClaimId, BankApplicationId, ClaimStatus};
