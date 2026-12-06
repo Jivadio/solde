@@ -161,6 +161,7 @@ on_every_backend!(
     connections_belong_to_their_owner,
     bank_applications_belong_to_their_owner,
     transfers_never_leak_the_hidden_side,
+    demoting_yourself_never_opens_a_transfer_probe,
 );
 
 // --- Helpers ----------------------------------------------------------
@@ -419,6 +420,119 @@ async fn transfers_never_leak_the_hidden_side(store: &dyn Store) {
             transaction_id: outflow.id,
         })
     );
+}
+
+/// PR #122 review: Bob types guesses on his own account, hands it to Alice
+/// and demotes himself to read, then triggers detection with another manual
+/// entry. He still sees his guesses, so none may pair with Alice's private
+/// account (a `counterpart: null` badge would confirm the amount).
+async fn demoting_yourself_never_opens_a_transfer_probe(store: &dyn Store) {
+    let (_admin, members) = household(
+        store,
+        &[
+            ("Alice Test", "alice@example.test", Role::Member),
+            ("Bob Test", "bob@example.test", Role::Member),
+        ],
+    )
+    .await;
+    let alice = members[0];
+    let bob = members[1];
+    let private =
+        solde_services::create_account(store, &alice, account("Alice checking", Currency::EUR))
+            .await
+            .expect("private")
+            .account;
+    let joint = solde_services::create_account(store, &alice, account("Joint", Currency::EUR))
+        .await
+        .expect("joint")
+        .account;
+    solde_services::share_account(store, &alice, joint.id, bob.user_id(), Permission::Write)
+        .await
+        .expect("share joint");
+    let probe_account =
+        solde_services::create_account(store, &bob, account("Bob probe", Currency::EUR))
+            .await
+            .expect("probe account")
+            .account;
+
+    // A bank row on Alice's private account, hidden from Bob.
+    let connection = store
+        .create_connection(NewConnection {
+            household_id: alice.household_id(),
+            owner_user_id: alice.user_id(),
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    let day = |d: u8| Date::from_ymd(2026, 6, d).expect("valid date");
+    store
+        .ingest_transactions(
+            connection.id,
+            private.id,
+            vec![IncomingTransaction {
+                remote_id: Some("fake-salary".to_owned()),
+                occurrence_index: Some(0),
+                booking_date: day(10),
+                value_date: None,
+                amount: Money::from_minor(271_828, Currency::EUR),
+                label: "FAKE SALARY".to_owned(),
+                status: TransactionStatus::Booked,
+            }],
+            day(1),
+            day(30),
+            now(),
+        )
+        .await
+        .expect("salary");
+
+    // 1. Bob types his guess while he writes on the probe account.
+    let guess = NewManualTransaction {
+        booking_date: day(10),
+        ..spending(-271_828, "Fake guess")
+    };
+    let guess = solde_services::create_transaction(store, &bob, probe_account.id, guess)
+        .await
+        .expect("guess");
+    // 2. He makes Alice an owner and demotes himself to read.
+    solde_services::share_account(
+        store,
+        &bob,
+        probe_account.id,
+        alice.user_id(),
+        Permission::Owner,
+    )
+    .await
+    .expect("hand over");
+    solde_services::share_account(
+        store,
+        &bob,
+        probe_account.id,
+        bob.user_id(),
+        Permission::Read,
+    )
+    .await
+    .expect("demote himself");
+    // 3. Any booked manual entry reruns detection for the household.
+    solde_services::create_transaction(store, &bob, joint.id, spending(-100, "Fake trigger"))
+        .await
+        .expect("trigger");
+
+    // 4. The guess is still an ordinary transaction, for Bob and for Alice.
+    let listed = solde_services::list_transactions(store, &bob, probe_account.id, 10)
+        .await
+        .expect("bob reads his guesses");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, guess.id);
+    let seen = solde_services::transfer_counterparts(store, &bob, &listed)
+        .await
+        .expect("bob view");
+    assert!(seen.is_empty(), "a demoted member probed a hidden account");
+    let seen = solde_services::transfer_counterparts(store, &alice, &listed)
+        .await
+        .expect("alice view");
+    assert!(seen.is_empty(), "the guess paired: {seen:?}");
 }
 
 /// Rules follow their scope: a personal rule never leaks onto a shared

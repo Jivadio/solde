@@ -34,9 +34,12 @@ nothing he could not see before.
   returned. Sharing an account later reveals the counterpart; unsharing hides
   it again.
 - **No probing with manual entries.** A manual transaction pairs only with an
-  account that every member able to write on the manual transaction's account
-  can already see. Otherwise Bob could type `-123.45` on the joint account and
-  learn, from the badge, that Alice's private account received `123.45`.
+  account that every member holding any grant on the manual transaction's
+  account can already see. Otherwise Bob could type `-123.45` on the joint
+  account and learn, from the badge, that Alice's private account received
+  `123.45`. Readers count, not only writers: Bob could otherwise type guesses,
+  make Alice an owner of that account and demote himself to read, and the
+  next detection run would pair the guesses he still sees.
   Bank-imported rows pair freely: a member cannot fabricate them.
 - A transaction in a transfer is flagged in the API (`transfer` on
   `TransactionDto`) and the web app shows a badge. Totals and future spending
