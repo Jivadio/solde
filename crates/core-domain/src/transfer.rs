@@ -18,14 +18,17 @@
 //! Manual transactions are typed by a member, so they could be used as a
 //! probe: enter `-123.45` on your own account and watch whether it turns into
 //! a hidden transfer. [`pair_transfers`] therefore only pairs a manual
-//! transaction with an account that every member able to write on the manual
-//! transaction's account can already see. Bank-imported transactions come
-//! from the bank, not from a member, and pair freely.
+//! transaction with an account that every member holding any grant on the
+//! manual transaction's account can already see. Readers count too, not only
+//! writers: a writer who demotes themselves (or is demoted) to read keeps
+//! seeing the entries they typed, so pairing them later must not teach them
+//! anything either. Bank-imported transactions come from the bank, not from
+//! a member, and pair freely.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::date::Date;
-use crate::household::{AccountAccess, Permission};
+use crate::household::AccountAccess;
 use crate::ids::{AccountId, TransactionId, UserId};
 use crate::money::Money;
 
@@ -115,54 +118,48 @@ pub fn pair_transfers(
     pairs
 }
 
-/// Who sees and who writes on each account, from explicit grants.
+/// Who sees each account, from explicit grants (any permission).
 struct Visibility {
     viewers: BTreeMap<AccountId, BTreeSet<UserId>>,
-    writers: BTreeMap<AccountId, BTreeSet<UserId>>,
 }
 
 impl Visibility {
     fn new(accesses: &[AccountAccess]) -> Self {
         let mut viewers: BTreeMap<AccountId, BTreeSet<UserId>> = BTreeMap::new();
-        let mut writers: BTreeMap<AccountId, BTreeSet<UserId>> = BTreeMap::new();
         for access in accesses {
             viewers
                 .entry(access.account_id)
                 .or_default()
                 .insert(access.user_id);
-            if access.permission >= Permission::Write {
-                writers
-                    .entry(access.account_id)
-                    .or_default()
-                    .insert(access.user_id);
-            }
         }
-        Visibility { viewers, writers }
+        Visibility { viewers }
     }
 
     fn may_pair(&self, a: &TransferCandidate, b: &TransferCandidate) -> bool {
         self.manual_side_allowed(a, b.account_id) && self.manual_side_allowed(b, a.account_id)
     }
 
-    /// A manual transaction pairs only with an account every writer of its
-    /// own account already sees: no member learns anything from typing it.
+    /// A manual transaction pairs only with an account that every member
+    /// seeing its own account already sees: whoever typed it, and whatever
+    /// their permission is now, learns nothing from the pairing.
     fn manual_side_allowed(&self, side: &TransferCandidate, other: AccountId) -> bool {
         if !side.manual {
             return true;
         }
         let empty = BTreeSet::new();
         let seeing_other = self.viewers.get(&other).unwrap_or(&empty);
-        self.writers
+        self.viewers
             .get(&side.account_id)
             .unwrap_or(&empty)
             .iter()
-            .all(|writer| seeing_other.contains(writer))
+            .all(|member| seeing_other.contains(member))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::household::Permission;
     use crate::money::Currency;
 
     const ALICE: UserId = user(1);
@@ -330,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_transaction_pairs_with_accounts_its_writers_see() {
+    fn a_manual_transaction_pairs_with_accounts_its_viewers_see() {
         // Alice's manual entry on her private account, against the joint
         // account she sees: allowed.
         let candidates = [manual(tx(1, ALICE_PRIVATE, 0, -900)), tx(2, JOINT, 0, 900)];
@@ -338,8 +335,8 @@ mod tests {
         // Bob's manual entry on his private account against the joint one.
         let candidates = [manual(tx(1, BOB_PRIVATE, 0, -900)), tx(2, JOINT, 0, 900)];
         assert_eq!(pair_transfers(&candidates, &household()), [pair(1, 2)]);
-        // A reader of the manual transaction's account does not count: only
-        // writers can type into it.
+        // A reader of the manual transaction's account counts too: they may
+        // have typed it before being demoted to read.
         let mut grants = household();
         grants.push(grant(ALICE_PRIVATE, BOB, Permission::Read));
         let candidates = [
@@ -349,6 +346,29 @@ mod tests {
         assert!(pair_transfers(&candidates, &grants).is_empty());
         grants.push(grant(BOB_PRIVATE, ALICE, Permission::Read));
         assert_eq!(pair_transfers(&candidates, &grants), [pair(1, 2)]);
+    }
+
+    #[test]
+    fn demoting_yourself_to_read_does_not_open_a_probe() {
+        // Bob typed a guess on his own account, then made Alice its owner and
+        // demoted himself to read: he still sees the guess, so it must not
+        // pair with Alice's private account.
+        let grants = vec![
+            grant(ALICE_PRIVATE, ALICE, Permission::Owner),
+            grant(BOB_PRIVATE, ALICE, Permission::Owner),
+            grant(BOB_PRIVATE, BOB, Permission::Read),
+        ];
+        let probe = [
+            manual(tx(1, BOB_PRIVATE, 0, -271_828)),
+            tx(2, ALICE_PRIVATE, 0, 271_828),
+        ];
+        assert!(pair_transfers(&probe, &grants).is_empty());
+        // Once Bob has no access at all, he cannot see the guess any more.
+        let grants = vec![
+            grant(ALICE_PRIVATE, ALICE, Permission::Owner),
+            grant(BOB_PRIVATE, ALICE, Permission::Owner),
+        ];
+        assert_eq!(pair_transfers(&probe, &grants), [pair(1, 2)]);
     }
 
     #[test]
