@@ -27,7 +27,10 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use solde_api::{ApiConfig, BoxFuture, SetupCode, SyncBackend, TrustedProxies};
 use solde_core_domain::{BankApplicationId, ConnectionId};
-use solde_services::{BankApplication, NewBankApplication, NewConnection, Store, default_schedule};
+use solde_services::{
+    BankApplication, IncomingTransaction, NewBankApplication, NewConnection, Store,
+    default_schedule,
+};
 use solde_sync_facade::{
     AspspInfo, ChallengeView, ConnectorInfo, ConnectorStability, ConsentCallback,
     CredentialFieldInfo, CredentialFieldKind, EventStream, FacadeError, NewApplicationInput,
@@ -753,12 +756,176 @@ on_backends!(
     minor_digits_follow_iso_4217,
     categories_and_personal_privacy,
     rule_preview_never_shows_private_transactions,
+    internal_transfers_hide_the_other_side,
     setup_is_rate_limited,
 );
 
 on_backends_sync!(bank_applications_handler_rules);
 
 // --- Tests -------------------------------------------------------------
+
+/// Issue #51: Bob sees the joint side of Alice's transfer as an internal
+/// transfer with no counterpart; Alice sees the counterpart. Entries typed
+/// on an account Bob reads never pair with the hidden account.
+async fn internal_transfers_hide_the_other_side(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let private = api.create_account(&alice, "Alice private").await;
+    let joint = api.create_account(&alice, "Joint account").await;
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "read"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+
+    // A manual entry on the joint account, which Bob reads, never pairs with
+    // Alice's hidden account: Bob would learn its amount from the badge.
+    let typed_in = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{joint}/transactions"),
+                json!({
+                    "booking_date": "2026-03-03",
+                    "amount_minor": 7_777,
+                    "currency": "EUR",
+                    "label": "FAKE TYPED IN",
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(typed_in.status, StatusCode::CREATED, "{:?}", typed_in.body);
+    let typed_out = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{private}/transactions"),
+                transaction("FAKE TYPED OUT", -7_777),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(
+        typed_out.status,
+        StatusCode::CREATED,
+        "{:?}",
+        typed_out.body
+    );
+    assert!(typed_out.body["transfer"].is_null(), "{:?}", typed_out.body);
+
+    // The joint side arrives from Alice's bank.
+    let me = api.send(Req::get("/api/v1/me").cookie(&alice)).await;
+    let alice_id: solde_core_domain::UserId = me.body["user"]["id"]
+        .as_str()
+        .expect("user id")
+        .parse()
+        .expect("uuid");
+    let household = api
+        .store
+        .get_user(alice_id)
+        .await
+        .expect("user")
+        .expect("alice")
+        .household_id;
+    let connection = api
+        .store
+        .create_connection(NewConnection {
+            household_id: household,
+            owner_user_id: alice_id,
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    let day = |d: u8| solde_core_domain::Date::from_ymd(2026, 3, d).expect("valid date");
+    api.store
+        .ingest_transactions(
+            connection.id,
+            joint.parse().expect("account id"),
+            vec![IncomingTransaction {
+                remote_id: Some("fake-in".to_owned()),
+                occurrence_index: Some(0),
+                booking_date: day(3),
+                value_date: None,
+                amount: solde_core_domain::Money::from_minor(
+                    50_000,
+                    solde_core_domain::Currency::EUR,
+                ),
+                label: "FAKE TRANSFER IN".to_owned(),
+                status: solde_core_domain::TransactionStatus::Booked,
+            }],
+            day(1),
+            day(28),
+            chrono::Utc::now(),
+        )
+        .await
+        .expect("ingest");
+
+    // Alice's manual outflow on her private account (only she sees it)
+    // pairs with the bank row, and the creation answer already knows it.
+    let out = api
+        .send(
+            Req::post(
+                &format!("/api/v1/accounts/{private}/transactions"),
+                transaction("FAKE TRANSFER OUT", -50_000),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(out.status, StatusCode::CREATED, "{:?}", out.body);
+    assert_eq!(out.body["transfer"]["counterpart"]["account_id"], joint);
+    let out_id = out.body["id"].as_str().expect("id").to_owned();
+
+    // Bob: an internal transfer, other side hidden, nothing about it.
+    let listed = api
+        .send(Req::get(&format!("/api/v1/accounts/{joint}/transactions")).cookie(&bob))
+        .await;
+    assert_eq!(listed.status, StatusCode::OK, "{:?}", listed.body);
+    let row = |listed: &Value, label: &str| -> Value {
+        listed
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|row| row["label"] == label)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {label} in {listed:?}"))
+    };
+    assert_eq!(
+        row(&listed.body, "FAKE TRANSFER IN")["transfer"],
+        json!({"counterpart": null})
+    );
+    assert!(row(&listed.body, "FAKE TYPED IN")["transfer"].is_null());
+    let text = listed.body.to_string();
+    assert!(
+        !text.contains(&private) && !text.contains(&out_id),
+        "{text}"
+    );
+
+    // Alice: the counterpart, both ways.
+    let listed = api
+        .send(Req::get(&format!("/api/v1/accounts/{joint}/transactions")).cookie(&alice))
+        .await;
+    let inflow = row(&listed.body, "FAKE TRANSFER IN");
+    assert_eq!(inflow["transfer"]["counterpart"]["account_id"], private);
+    assert_eq!(inflow["transfer"]["counterpart"]["transaction_id"], out_id);
+    assert_eq!(
+        out.body["transfer"]["counterpart"]["transaction_id"],
+        inflow["id"]
+    );
+    let listed = api
+        .send(Req::get(&format!("/api/v1/accounts/{private}/transactions")).cookie(&alice))
+        .await;
+    assert_eq!(
+        row(&listed.body, "FAKE TRANSFER OUT")["transfer"]["counterpart"]["account_id"],
+        joint
+    );
+}
 
 /// Rules: a personal rule stays private to its owner, and a shared rule's
 /// preview never counts another member's private transactions.

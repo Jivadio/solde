@@ -12,7 +12,7 @@ use solde_core_domain::{
     AccountClaimId, AccountId, AccountKind, BankApplicationId, CategoryColor, CategoryId,
     CategoryKind, CategoryScope, ClaimStatus, Currency, CustomColor, Date, HouseholdId, Money,
     Role, RuleMatch, RuleScope, SourceState, SyncJobId, SyncJobStatus, SyncSourceKind,
-    SyncTriggerKind, TransactionStatus, User, UserId,
+    SyncTriggerKind, TransactionId, TransactionStatus, User, UserId,
 };
 
 /// A UTC instant, as stored in `TIMESTAMPTZ` (Postgres) or fixed-width text
@@ -358,6 +358,16 @@ pub struct SyncSchedule {
 }
 
 // --- Ingestion --------------------------------------------------------
+
+/// A detected internal transfer, with the account of each side. Read it
+/// through `services`, which hides the side a member cannot see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransferLink {
+    pub outflow: TransactionId,
+    pub outflow_account: AccountId,
+    pub inflow: TransactionId,
+    pub inflow_account: AccountId,
+}
 
 /// One transaction as a connector reported it, ready to be ingested.
 ///

@@ -30,6 +30,7 @@ use solde_storage::{
     NewBankApplication, NewCategorizationRule, NewCategory, NewConnection, NewInvitation,
     NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges, SCHEMA_VERSION,
     SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    TransferLink,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -211,6 +212,7 @@ contracts!(
     categorization_rules,
     ingestion_applies_rules,
     booked_totals,
+    transfers,
     q_date,
     connections_and_sources,
     bank_applications,
@@ -2020,6 +2022,288 @@ async fn booked_totals(store: Arc<dyn Store>) {
             .await
             .expect("unknown household"),
         Default::default()
+    );
+}
+
+async fn transfers(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let alice_private = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("alice private");
+    let bob_private = store
+        .create_account(checking(home, "Bob checking", None), bob)
+        .await
+        .expect("bob private");
+    let joint = store
+        .create_account(checking(home, "Joint", None), alice)
+        .await
+        .expect("joint");
+    store
+        .set_account_access(
+            alice,
+            AccountAccess {
+                account_id: joint.id,
+                user_id: bob,
+                permission: Permission::Write,
+            },
+        )
+        .await
+        .expect("share joint");
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    let now = at_micros(0);
+    let day = |d: u8| date(2026, 4, d);
+    let ingest = |account_id: AccountId, rows: Vec<IncomingTransaction>| {
+        let store = store.clone();
+        async move {
+            store
+                .ingest_transactions(connection.id, account_id, rows, day(1), day(30), now)
+                .await
+                .expect("ingest");
+        }
+    };
+    let only = |account_id: AccountId, remote: &str| {
+        let store = store.clone();
+        let remote = remote.to_owned();
+        async move {
+            store
+                .list_transactions(account_id, 100)
+                .await
+                .expect("list")
+                .into_iter()
+                .find(|t| t.remote_id.as_deref() == Some(remote.as_str()))
+                .expect("transaction")
+        }
+    };
+
+    // Alice's bank moves 500.00 from her private account to the joint one;
+    // the joint account books it two days later.
+    ingest(
+        alice_private.id,
+        vec![incoming(
+            Some(("out-1", 0)),
+            day(10),
+            -50_000,
+            TransactionStatus::Booked,
+        )],
+    )
+    .await;
+    assert!(
+        store
+            .list_account_transfers(joint.id)
+            .await
+            .expect("none yet")
+            .is_empty()
+    );
+    ingest(
+        joint.id,
+        vec![
+            incoming(
+                Some(("in-1", 0)),
+                day(12),
+                50_000,
+                TransactionStatus::Booked,
+            ),
+            // Pending rows never pair.
+            incoming(
+                Some(("in-2", 0)),
+                day(12),
+                7_000,
+                TransactionStatus::Pending,
+            ),
+        ],
+    )
+    .await;
+    let out = only(alice_private.id, "out-1").await;
+    let inflow = only(joint.id, "in-1").await;
+    let expected = TransferLink {
+        outflow: out.id,
+        outflow_account: alice_private.id,
+        inflow: inflow.id,
+        inflow_account: joint.id,
+    };
+    assert_eq!(
+        store.list_account_transfers(joint.id).await.expect("joint"),
+        [expected]
+    );
+    assert_eq!(
+        store
+            .list_account_transfers(alice_private.id)
+            .await
+            .expect("private"),
+        [expected]
+    );
+    assert!(
+        store
+            .list_account_transfers(bob_private.id)
+            .await
+            .expect("bob")
+            .is_empty()
+    );
+
+    // A second copy of the same amount finds no free counterpart, and
+    // re-ingesting changes nothing.
+    ingest(
+        bob_private.id,
+        vec![incoming(
+            Some(("out-2", 0)),
+            day(11),
+            -50_000,
+            TransactionStatus::Booked,
+        )],
+    )
+    .await;
+    ingest(
+        joint.id,
+        vec![incoming(
+            Some(("in-1", 0)),
+            day(12),
+            50_000,
+            TransactionStatus::Booked,
+        )],
+    )
+    .await;
+    assert_eq!(
+        store.list_account_transfers(joint.id).await.expect("joint"),
+        [expected]
+    );
+    assert_eq!(store.detect_transfers(home).await.expect("detect"), 0);
+
+    // A bank row on the joint account pairs with Bob's waiting outflow.
+    ingest(
+        joint.id,
+        vec![
+            incoming(
+                Some(("in-1", 0)),
+                day(12),
+                50_000,
+                TransactionStatus::Booked,
+            ),
+            incoming(
+                Some(("in-5", 0)),
+                day(11),
+                50_000,
+                TransactionStatus::Booked,
+            ),
+        ],
+    )
+    .await;
+    let typed = only(joint.id, "in-5").await;
+    let bob_out = only(bob_private.id, "out-2").await;
+    assert_eq!(
+        store
+            .list_account_transfers(bob_private.id)
+            .await
+            .expect("bob"),
+        [TransferLink {
+            outflow: bob_out.id,
+            outflow_account: bob_private.id,
+            inflow: typed.id,
+            inflow_account: joint.id,
+        }]
+    );
+
+    // Bob's manual entry cannot probe Alice's private account: it never
+    // pairs with an account one of its writers cannot see.
+    ingest(
+        alice_private.id,
+        vec![incoming(
+            Some(("in-3", 0)),
+            day(20),
+            12_345,
+            TransactionStatus::Booked,
+        )],
+    )
+    .await;
+    store
+        .create_transaction(bob, manual(joint.id, day(20), -12_345, "Fake probe"))
+        .await
+        .expect("probe");
+    store
+        .create_transaction(bob, manual(bob_private.id, day(20), -12_345, "Fake probe"))
+        .await
+        .expect("probe");
+    assert_eq!(
+        store
+            .list_account_transfers(alice_private.id)
+            .await
+            .expect("alice")
+            .len(),
+        1
+    );
+
+    // Nor can anyone's entry on the joint account, since Bob writes there
+    // too; Alice's entry on her own private account can.
+    store
+        .create_transaction(alice, manual(joint.id, day(21), -12_345, "Fake move"))
+        .await
+        .expect("alice on joint");
+    assert_eq!(
+        store
+            .list_account_transfers(alice_private.id)
+            .await
+            .expect("alice")
+            .len(),
+        1
+    );
+    ingest(
+        joint.id,
+        vec![incoming(
+            Some(("in-4", 0)),
+            day(22),
+            3_000,
+            TransactionStatus::Booked,
+        )],
+    )
+    .await;
+    store
+        .create_transaction(
+            alice,
+            manual(alice_private.id, day(22), -3_000, "Fake move"),
+        )
+        .await
+        .expect("alice on private");
+    assert_eq!(
+        store
+            .list_account_transfers(alice_private.id)
+            .await
+            .expect("alice")
+            .len(),
+        2
+    );
+
+    // Deleting an account deletes its transfers.
+    assert_eq!(
+        store
+            .list_account_transfers(joint.id)
+            .await
+            .expect("joint")
+            .len(),
+        3
+    );
+    assert!(
+        store
+            .delete_account(bob, bob_private.id)
+            .await
+            .expect("delete")
+    );
+    assert_eq!(
+        store
+            .list_account_transfers(joint.id)
+            .await
+            .expect("joint")
+            .len(),
+        2
+    );
+    assert!(
+        store
+            .list_account_transfers(AccountId::from_u128(7))
+            .await
+            .expect("unknown")
+            .is_empty()
     );
 }
 
@@ -4428,6 +4712,69 @@ async fn sqlite_file_refuses_newer_schema() {
         "{:?}",
         refused.err()
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An upgrade to schema 10 pairs the transactions already stored.
+#[tokio::test]
+async fn sqlite_file_upgrade_pairs_existing_transfers() {
+    let dir = temp_dir();
+    let path = dir.join("solde.db");
+    let store = SqlStore::open_sqlite_file(&path).await.expect("open");
+    let (home, alice, _) = household(&store).await;
+    let from = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("from");
+    let to = store
+        .create_account(checking(home, "Alice savings", None), alice)
+        .await
+        .expect("to");
+    let day = |d: u8| date(2026, 5, d);
+    store
+        .create_transaction(alice, manual(from.id, day(1), -2_000, "Fake out"))
+        .await
+        .expect("out");
+    store
+        .create_transaction(alice, manual(to.id, day(2), 2_000, "Fake in"))
+        .await
+        .expect("in");
+    assert_eq!(
+        store
+            .list_account_transfers(to.id)
+            .await
+            .expect("paired")
+            .len(),
+        1
+    );
+    store.close().await;
+
+    // Roll the database back to schema 9, as an older Solde left it.
+    let raw = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(SqliteConnectOptions::new().filename(&path))
+        .await
+        .expect("raw open");
+    sqlx::raw_sql("DROP TABLE transfer_links; DELETE FROM schema_meta WHERE version = 10;")
+        .execute(&raw)
+        .await
+        .expect("roll back");
+    raw.close().await;
+
+    let store = SqlStore::open_sqlite_file(&path).await.expect("upgrade");
+    assert_eq!(
+        store.schema_version().await.expect("version"),
+        SCHEMA_VERSION
+    );
+    assert_eq!(
+        store
+            .list_account_transfers(from.id)
+            .await
+            .expect("backfilled")
+            .len(),
+        1
+    );
+    store.close().await;
     let _ = std::fs::remove_dir_all(dir);
 }
 

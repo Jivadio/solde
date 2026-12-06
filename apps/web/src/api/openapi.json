@@ -4652,6 +4652,17 @@
           "status": {
             "$ref": "#/components/schemas/TransactionStatusDto"
           },
+          "transfer": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TransferDto",
+                "description": "Set when this transaction is one side of an internal transfer\n(opposite amounts within 3 days between two household accounts): it\nis neither spending nor income. `null` otherwise."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "value_date": {
             "type": [
               "string",
@@ -4668,6 +4679,41 @@
           "pending",
           "booked"
         ]
+      },
+      "TransferCounterpartDto": {
+        "type": "object",
+        "description": "The other side of an internal transfer, on an account the caller sees.",
+        "required": [
+          "account_id",
+          "transaction_id"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "transaction_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "TransferDto": {
+        "type": "object",
+        "description": "One side of an internal transfer, as the caller may see it.",
+        "properties": {
+          "counterpart": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TransferCounterpartDto",
+                "description": "The other side, when the caller can see its account. `null` when it\nis on an account the caller cannot see: shown as \"Internal transfer\n(account not visible)\", and nothing else about it is revealed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
       },
       "UpdateAccountRequest": {
         "type": "object",

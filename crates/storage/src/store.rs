@@ -23,7 +23,8 @@ use crate::model::{
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
     NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
     NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials,
+    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
+    UserCredentials,
 };
 
 /// Which database a [`Store`] talks to.
@@ -295,6 +296,24 @@ pub trait Store: Send + Sync {
         account_id: AccountId,
         limit: u32,
     ) -> Result<Vec<Transaction>, StoreError>;
+
+    /// Every internal transfer with a side on `account_id`, whatever the
+    /// account of the other side. Raw: the caller decides what a member may
+    /// learn about the other side.
+    ///
+    /// Transfers are detected by the store itself, under the write lock:
+    /// after a booked manual transaction is created, after each ingestion,
+    /// and once for every household when the schema reaches version 10
+    /// (see [`solde_core_domain::pair_transfers`]).
+    async fn list_account_transfers(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Vec<TransferLink>, StoreError>;
+
+    /// Pairs the household's booked transactions that are not part of a
+    /// transfer yet. Returns how many transfers it added. Detection already
+    /// runs on every write that can create one; this is for maintenance.
+    async fn detect_transfers(&self, household_id: HouseholdId) -> Result<u64, StoreError>;
 
     /// For every account of the household with at least one booked
     /// transaction in the account's own currency, the sum of those
