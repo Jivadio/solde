@@ -15,6 +15,7 @@ import {
 import { errorMessage } from '../api/errors';
 import {
   allCategoriesQuery,
+  budgetsKey,
   categoriesQuery,
   meQuery,
   rulesQuery,
@@ -363,7 +364,12 @@ function ApplyRuleDialog({
     onSuccess: async (result) => {
       toast(t('rules.applied', { count: result.updated }));
       onClose();
-      await queryClient.invalidateQueries({ queryKey: rulesQuery.queryKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: rulesQuery.queryKey }),
+        // The rule recategorized past transactions across accounts.
+        queryClient.invalidateQueries({ queryKey: ['accounts'] }),
+        queryClient.invalidateQueries({ queryKey: budgetsKey }),
+      ]);
     },
   });
 

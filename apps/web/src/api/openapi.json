@@ -951,6 +951,312 @@
         }
       }
     },
+    "/api/v1/budgets": {
+      "get": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "The caller's budgets for one calendar month, with their spending.",
+        "operationId": "listBudgets",
+        "parameters": [
+          {
+            "name": "year",
+            "in": "query",
+            "description": "0000 to 9999.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "1 to 12.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/BudgetDto"
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid period (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "Creates a recurring monthly budget for the caller.",
+        "operationId": "createBudget",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBudgetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Category not found, or not pickable by the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A budget already exists for this category",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/budgets/{budget_id}": {
+      "delete": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "Deletes one of the caller's budgets.",
+        "operationId": "deleteBudget",
+        "parameters": [
+          {
+            "name": "budget_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "Changes the limit of one of the caller's budgets.",
+        "operationId": "updateBudget",
+        "parameters": [
+          {
+            "name": "budget_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBudgetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/budgets/{budget_id}/transactions": {
+      "get": {
+        "tags": [
+          "budgets"
+        ],
+        "summary": "The booked expenses a budget counts, newest first.",
+        "operationId": "listBudgetTransactions",
+        "parameters": [
+          {
+            "name": "budget_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "year",
+            "in": "query",
+            "description": "0000 to 9999.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "month",
+            "in": "query",
+            "description": "1 to 12.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Rows to skip, for paging (default 0).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 1000, default 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetTransactionsDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or not the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid month or limit (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/categories": {
       "get": {
         "tags": [
@@ -3238,6 +3544,94 @@
           }
         }
       },
+      "BudgetDto": {
+        "type": "object",
+        "description": "One monthly budget and how much of it is spent.",
+        "required": [
+          "id",
+          "category",
+          "currency",
+          "minor_digits",
+          "limit_minor",
+          "spent_minor",
+          "remaining_minor",
+          "year",
+          "month"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/TransactionCategoryDto"
+          },
+          "currency": {
+            "type": "string",
+            "description": "The budget's own currency. Spending from other currencies is never\nconverted or added to it."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "limit_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Positive limit, in minor units."
+          },
+          "minor_digits": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Decimal places of `currency` per ISO 4217.",
+            "minimum": 0
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 12.",
+            "minimum": 0
+          },
+          "remaining_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "`limit_minor - spent_minor`: negative once the budget is exceeded."
+          },
+          "spent_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Booked, categorized spending on the caller's visible accounts, in\nminor units and the same currency. Positive."
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The month this progress is measured over. The budget itself recurs."
+          }
+        }
+      },
+      "BudgetTransactionsDto": {
+        "type": "object",
+        "description": "A budget with the booked expenses it counts.",
+        "required": [
+          "budget",
+          "transactions"
+        ],
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/BudgetDto"
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Offset of the next page, when more rows exist.",
+            "minimum": 0
+          },
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransactionDto"
+            }
+          }
+        }
+      },
       "CategorizeTransactionRequest": {
         "type": "object",
         "description": "Sets or clears the category of a transaction.",
@@ -3608,6 +4002,45 @@
           "name": {
             "type": "string",
             "description": "A label to tell applications apart."
+          }
+        }
+      },
+      "CreateBudgetRequest": {
+        "type": "object",
+        "description": "A monthly budget to create for the caller.",
+        "required": [
+          "category_id",
+          "limit_minor",
+          "year",
+          "month"
+        ],
+        "properties": {
+          "category_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omitted: the reference currency (EUR)."
+          },
+          "limit_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Positive limit in minor units, within 2^53 - 1."
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 12.",
+            "minimum": 0
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Month whose spending the response reports; the budget recurs every\nmonth. 0000 to 9999."
           }
         }
       },
@@ -4734,6 +5167,33 @@
         },
         "additionalProperties": false
       },
+      "UpdateBudgetRequest": {
+        "type": "object",
+        "description": "A new budget limit, with the month whose spending the response reports.",
+        "required": [
+          "limit_minor",
+          "year",
+          "month"
+        ],
+        "properties": {
+          "limit_minor": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Positive limit in minor units, within 2^53 - 1."
+          },
+          "month": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 to 12.",
+            "minimum": 0
+          },
+          "year": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Month whose spending the response reports; the budget recurs every\nmonth. 0000 to 9999."
+          }
+        }
+      },
       "UpdateCategoryRequest": {
         "type": "object",
         "description": "Renames, retypes or recolours a category. Omitted fields stay as they are.",
@@ -4878,6 +5338,10 @@
     {
       "name": "rules",
       "description": "Categorization rules: label words, priority and retroactive application"
+    },
+    {
+      "name": "budgets",
+      "description": "Monthly budgets per member, on visible accounts"
     },
     {
       "name": "tokens",

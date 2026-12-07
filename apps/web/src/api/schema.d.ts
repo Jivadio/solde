@@ -224,6 +224,59 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/budgets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's budgets for one calendar month, with their spending. */
+        get: operations["listBudgets"];
+        put?: never;
+        /** Creates a recurring monthly budget for the caller. */
+        post: operations["createBudget"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/budgets/{budget_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes one of the caller's budgets. */
+        delete: operations["deleteBudget"];
+        options?: never;
+        head?: never;
+        /** Changes the limit of one of the caller's budgets. */
+        patch: operations["updateBudget"];
+        trace?: never;
+    };
+    "/api/v1/budgets/{budget_id}/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The booked expenses a budget counts, newest first. */
+        get: operations["listBudgetTransactions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/categories": {
         parameters: {
             query?: never;
@@ -1019,6 +1072,58 @@ export interface components {
             /** @description The exact bank name to send as `aspsp_name`. */
             name: string;
         };
+        /** @description One monthly budget and how much of it is spent. */
+        BudgetDto: {
+            category: components["schemas"]["TransactionCategoryDto"];
+            /**
+             * @description The budget's own currency. Spending from other currencies is never
+             *     converted or added to it.
+             */
+            currency: string;
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: int64
+             * @description Positive limit, in minor units.
+             */
+            limit_minor: number;
+            /**
+             * Format: int32
+             * @description Decimal places of `currency` per ISO 4217.
+             */
+            minor_digits: number;
+            /**
+             * Format: int32
+             * @description 1 to 12.
+             */
+            month: number;
+            /**
+             * Format: int64
+             * @description `limit_minor - spent_minor`: negative once the budget is exceeded.
+             */
+            remaining_minor: number;
+            /**
+             * Format: int64
+             * @description Booked, categorized spending on the caller's visible accounts, in
+             *     minor units and the same currency. Positive.
+             */
+            spent_minor: number;
+            /**
+             * Format: int32
+             * @description The month this progress is measured over. The budget itself recurs.
+             */
+            year: number;
+        };
+        /** @description A budget with the booked expenses it counts. */
+        BudgetTransactionsDto: {
+            budget: components["schemas"]["BudgetDto"];
+            /**
+             * Format: int32
+             * @description Offset of the next page, when more rows exist.
+             */
+            next_offset?: number | null;
+            transactions: components["schemas"]["TransactionDto"][];
+        };
         /** @description Sets or clears the category of a transaction. */
         CategorizeTransactionRequest: {
             /**
@@ -1179,6 +1284,29 @@ export interface components {
             credential: string;
             /** @description A label to tell applications apart. */
             name: string;
+        };
+        /** @description A monthly budget to create for the caller. */
+        CreateBudgetRequest: {
+            /** Format: uuid */
+            category_id: string;
+            /** @description Omitted: the reference currency (EUR). */
+            currency?: string | null;
+            /**
+             * Format: int64
+             * @description Positive limit in minor units, within 2^53 - 1.
+             */
+            limit_minor: number;
+            /**
+             * Format: int32
+             * @description 1 to 12.
+             */
+            month: number;
+            /**
+             * Format: int32
+             * @description Month whose spending the response reports; the budget recurs every
+             *     month. 0000 to 9999.
+             */
+            year: number;
         };
         /** @description A category to create: personal unless `shared` asks for a household one. */
         CreateCategoryRequest: {
@@ -1672,6 +1800,25 @@ export interface components {
              *     answers `invalid_body`.
              */
             name?: string;
+        };
+        /** @description A new budget limit, with the month whose spending the response reports. */
+        UpdateBudgetRequest: {
+            /**
+             * Format: int64
+             * @description Positive limit in minor units, within 2^53 - 1.
+             */
+            limit_minor: number;
+            /**
+             * Format: int32
+             * @description 1 to 12.
+             */
+            month: number;
+            /**
+             * Format: int32
+             * @description Month whose spending the response reports; the budget recurs every
+             *     month. 0000 to 9999.
+             */
+            year: number;
         };
         /** @description Renames, retypes or recolours a category. Omitted fields stay as they are. */
         UpdateCategoryRequest: {
@@ -2436,6 +2583,213 @@ export interface operations {
                 };
             };
             /** @description `invalid_credential` or `invalid_body` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listBudgets: {
+        parameters: {
+            query: {
+                /** @description 0000 to 9999. */
+                year: number;
+                /** @description 1 to 12. */
+                month: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetDto"][];
+                };
+            };
+            /** @description Invalid period (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetDto"];
+                };
+            };
+            /** @description Category not found, or not pickable by the caller */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description A budget already exists for this category */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                budget_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateBudget: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                budget_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBudgetRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid input (see `code`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listBudgetTransactions: {
+        parameters: {
+            query: {
+                /** @description 0000 to 9999. */
+                year: number;
+                /** @description 1 to 12. */
+                month: number;
+                /** @description Rows to skip, for paging (default 0). */
+                offset?: number;
+                /** @description 1 to 1000, default 100. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                budget_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetTransactionsDto"];
+                };
+            };
+            /** @description Not found, or not the caller's */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid month or limit (see `code`) */
             422: {
                 headers: {
                     [name: string]: unknown;

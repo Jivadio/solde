@@ -20,6 +20,7 @@ import {
   accessQuery,
   accountQuery,
   accountsQuery,
+  budgetsKey,
   meQuery,
   usersQuery,
 } from '../api/queries';
@@ -57,6 +58,8 @@ function useAccessMutations(account: Account) {
         queryKey: accessQuery(account.id).queryKey,
       }),
       queryClient.invalidateQueries({ queryKey: accountsQuery.queryKey }),
+      // A shared account feeds the budgets of every member who sees it.
+      queryClient.invalidateQueries({ queryKey: budgetsKey }),
     ]);
     if (userId === me?.user.id) {
       // The owner changed their own access: the account view changes too.
@@ -98,6 +101,7 @@ function useAccessMutations(account: Account) {
         await queryClient.invalidateQueries({
           queryKey: accountsQuery.queryKey,
         });
+        await queryClient.invalidateQueries({ queryKey: budgetsKey });
         await navigate({ to: '/accounts' });
         return;
       }

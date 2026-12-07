@@ -30,7 +30,8 @@
     "household": "Household",
     "memberMenu": "Account menu for {name}",
     "connections": "Banks",
-    "categories": "Categories"
+    "categories": "Categories",
+    "budgets": "Budgets"
   },
   "insecureCookies": {
     "title": "Your sign-in travels unencrypted",
@@ -109,6 +110,45 @@
     "life_insurance": "Life insurance",
     "loan": "Loan",
     "card": "Card"
+  },
+  "budgets": {
+    "title": "Budgets",
+    "subtitle": "A monthly limit per category, measured on the accounts you can see. Other currencies are never converted.",
+    "add": "Add a budget",
+    "addTitle": "Add a budget",
+    "editTitle": "Edit budget",
+    "category": "Category",
+    "limit": "Monthly limit",
+    "limitHint": "In {currency}.",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "empty": "No budget this month.",
+    "emptyBody": "Set a limit for a category to follow your spending.",
+    "created": "Budget created.",
+    "updated": "Budget updated.",
+    "deleted": "Budget deleted.",
+    "edit": "Edit budget",
+    "addFailed": "The budget wasn’t created",
+    "editFailed": "The budget wasn’t saved",
+    "deleteTitle": "Delete this budget?",
+    "deleteBody": "It stops following this category. Your transactions stay as they are.",
+    "used": "{percent}% used",
+    "almostReached": "Almost reached",
+    "over": "Over by {amount}",
+    "left": "{amount} left",
+    "nothingLeft": "Nothing left",
+    "spentOfLimit": "{spent} of {limit}",
+    "errors": {
+      "amountRequired": "Enter an amount above zero.",
+      "categoryRequired": "Choose a category."
+    },
+    "viewTransactions": "See the transactions for {category}",
+    "back": "Back to budgets",
+    "transactionsSubtitle": "Booked {currency} expenses counted in this budget, in {month}.",
+    "transactionsCaption": "Transactions counted in this budget",
+    "noTransactions": "No transaction counted.",
+    "noTransactionsBody": "This budget has no booked expense on your visible accounts yet.",
+    "daysLeft": "{count, plural, one {# day left} other {# days left}}"
   },
   "categories": {
     "title": "Categories",
@@ -477,7 +517,12 @@
     "source_already_active": "This bank already uses that source.",
     "sync_conflict": "A sync is already running for this bank, or it now syncs through Enable Banking. Wait a moment and try again.",
     "sync_unavailable": "This server doesn’t sync banks.",
-    "unknown_connector": "This server doesn’t offer this bank. Reload the page and choose another one."
+    "unknown_connector": "This server doesn’t offer this bank. Reload the page and choose another one.",
+    "conflict": "This conflicts with what already exists.",
+    "invalid_budget_limit": "A budget limit must be above zero and not too large.",
+    "invalid_budget_period": "Choose a valid month.",
+    "not_an_expense_category": "A budget needs an expense category.",
+    "category_in_use": "A member's budget still uses this category, so its type can't change."
   },
   "overview": {
     "title": "Overview",

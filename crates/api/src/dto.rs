@@ -13,7 +13,10 @@ use solde_core_domain::{
     CategoryScope, Household, Permission, Role, RuleMatch, RuleScope, Transaction,
     TransactionStatus, User,
 };
-use solde_services::{ApiToken, Invitation, Timestamp, TransferCounterpart, VisibleAccount};
+use solde_services::{
+    ApiToken, BudgetProgress, BudgetTransactions, Invitation, Timestamp, TransferCounterpart,
+    VisibleAccount,
+};
 use utoipa::{IntoParams, ToSchema};
 
 pub(crate) fn timestamp(ts: Timestamp) -> String {
@@ -834,6 +837,126 @@ impl TransactionDto {
 #[into_params(parameter_in = Query)]
 pub struct ListTransactionsQuery {
     /// How many of the most recent transactions (1 to 1000, default 100).
+    pub limit: Option<u32>,
+}
+
+// --- Monthly budgets --------------------------------------------------
+
+/// One monthly budget and how much of it is spent.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BudgetDto {
+    #[schema(format = Uuid)]
+    pub id: String,
+    pub category: TransactionCategoryDto,
+    /// The budget's own currency. Spending from other currencies is never
+    /// converted or added to it.
+    pub currency: String,
+    /// Decimal places of `currency` per ISO 4217.
+    pub minor_digits: u32,
+    /// Positive limit, in minor units.
+    pub limit_minor: i64,
+    /// Booked, categorized spending on the caller's visible accounts, in
+    /// minor units and the same currency. Positive.
+    pub spent_minor: i64,
+    /// `limit_minor - spent_minor`: negative once the budget is exceeded.
+    pub remaining_minor: i64,
+    /// The month this progress is measured over. The budget itself recurs.
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+}
+
+impl From<BudgetProgress> for BudgetDto {
+    fn from(progress: BudgetProgress) -> Self {
+        let currency = progress.budget.currency();
+        BudgetDto {
+            id: progress.budget.id.to_string(),
+            category: TransactionCategoryDto::from(progress.category),
+            currency: currency.as_str().to_owned(),
+            minor_digits: currency.minor_digits(),
+            limit_minor: progress.budget.limit.amount_minor(),
+            spent_minor: progress.spent.amount_minor(),
+            remaining_minor: progress.budget.limit.amount_minor() - progress.spent.amount_minor(),
+            year: progress.period.year(),
+            month: progress.period.month(),
+        }
+    }
+}
+
+/// A budget with the booked expenses it counts.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct BudgetTransactionsDto {
+    pub budget: BudgetDto,
+    pub transactions: Vec<TransactionDto>,
+    /// Offset of the next page, when more rows exist.
+    pub next_offset: Option<u32>,
+}
+
+impl From<BudgetTransactions> for BudgetTransactionsDto {
+    fn from(detail: BudgetTransactions) -> Self {
+        let category = detail.budget.category.clone();
+        BudgetTransactionsDto {
+            budget: BudgetDto::from(detail.budget),
+            transactions: detail
+                .transactions
+                .into_iter()
+                .map(|transaction| {
+                    TransactionDto::with_category(transaction, Some(category.clone()))
+                })
+                .collect(),
+            next_offset: detail.next_offset,
+        }
+    }
+}
+
+/// A monthly budget to create for the caller.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateBudgetRequest {
+    #[schema(format = Uuid)]
+    pub category_id: String,
+    /// Omitted: the reference currency (EUR).
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// Positive limit in minor units, within 2^53 - 1.
+    pub limit_minor: i64,
+    /// Month whose spending the response reports; the budget recurs every
+    /// month. 0000 to 9999.
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+}
+
+/// A new budget limit, with the month whose spending the response reports.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateBudgetRequest {
+    /// Positive limit in minor units, within 2^53 - 1.
+    pub limit_minor: i64,
+    /// Month whose spending the response reports; the budget recurs every
+    /// month. 0000 to 9999.
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListBudgetsQuery {
+    /// 0000 to 9999.
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListBudgetTransactionsQuery {
+    /// 0000 to 9999.
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u8,
+    /// Rows to skip, for paging (default 0).
+    pub offset: Option<u32>,
+    /// 1 to 1000, default 100.
     pub limit: Option<u32>,
 }
 

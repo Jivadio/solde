@@ -65,6 +65,15 @@ export function formatDateTime(timestamp: string, locale: string): string {
   }).format(date);
 }
 
+/** A calendar month as "October 2026" in the locale. */
+export function formatMonth(year: number, month: number, locale: string): string {
+  return new Intl.DateTimeFormat(locale, {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+
 /** A moment (RFC 3339) as a medium date, without the time. */
 export function formatDate(timestamp: string, locale: string): string {
   const date = new Date(timestamp);

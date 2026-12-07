@@ -116,6 +116,10 @@ define_id!(
     RuleId,
     "Identifies a [`crate::CategorizationRule`] (a label-matching rule)."
 );
+define_id!(
+    BudgetId,
+    "Identifies a [`crate::Budget`] (one member's monthly spending limit on a category)."
+);
 
 /// Parsing failure for entity ids: the text is neither 32 hex digits without
 /// hyphens nor the canonical 8-4-4-4-12 UUID shape (hyphens exactly at

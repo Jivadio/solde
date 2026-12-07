@@ -43,6 +43,7 @@ interface PageHeaderProps {
   subtitle?: ReactNode;
   back?:
     | { to: '/accounts'; label: string }
+    | { to: '/budgets'; label: string }
     | {
         to: '/accounts/$accountId';
         params: { accountId: string };

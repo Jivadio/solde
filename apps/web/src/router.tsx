@@ -22,6 +22,8 @@ import { meQuery, metaQuery } from './api/queries';
 import { AccountScreen } from './screens/AccountScreen';
 import { AccountsScreen } from './screens/AccountsScreen';
 import { AppLayout } from './screens/AppLayout';
+import { BudgetTransactionsScreen } from './screens/BudgetTransactionsScreen';
+import { BudgetsScreen } from './screens/BudgetsScreen';
 import { CategoriesScreen } from './screens/CategoriesScreen';
 import { ConnectionsScreen } from './screens/ConnectionsScreen';
 import { InvitationsScreen } from './screens/InvitationsScreen';
@@ -154,6 +156,43 @@ const categoriesRoute = createRoute({
   component: CategoriesScreen,
 });
 
+const budgetsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/budgets',
+  component: BudgetsScreen,
+});
+
+const budgetTransactionsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/budgets/$budgetId/transactions',
+  validateSearch: (
+    search: Record<string, unknown>,
+  ): { year: number; month: number } => {
+    const now = new Date();
+    const year = Number(search.year);
+    const month = Number(search.month);
+    return {
+      year: Number.isInteger(year) && year >= 0 ? year : now.getFullYear(),
+      month:
+        Number.isInteger(month) && month >= 1 && month <= 12
+          ? month
+          : now.getMonth() + 1,
+    };
+  },
+  component: function BudgetTransactionsRoute() {
+    const { budgetId } = budgetTransactionsRoute.useParams();
+    const { year, month } = budgetTransactionsRoute.useSearch();
+    return (
+      <BudgetTransactionsScreen
+        key={`${budgetId}-${year}-${month}`}
+        budgetId={budgetId}
+        year={year}
+        month={month}
+      />
+    );
+  },
+});
+
 const invitationsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/invitations',
@@ -181,6 +220,8 @@ const routeTree = rootRoute.addChildren([
     sharingRoute,
     connectionsRoute,
     categoriesRoute,
+    budgetsRoute,
+    budgetTransactionsRoute,
     invitationsRoute,
     tokensRoute,
   ]),

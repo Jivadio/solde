@@ -46,7 +46,7 @@ pub use model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
     NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     Session, SessionId, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
     TransferLink, UserCredentials,
@@ -54,7 +54,7 @@ pub use model::{
 pub use solde_core_domain::SyncJobId;
 pub use solde_core_domain::{AccountClaimId, BankApplicationId, ClaimStatus};
 pub use sql::SqlStore;
-pub use store::{Backend, Store};
+pub use store::{Backend, Page, Store};
 
 /// Opens the database named by `url` and applies pending migrations.
 ///

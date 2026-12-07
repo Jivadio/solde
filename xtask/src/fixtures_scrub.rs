@@ -360,18 +360,23 @@ fn luhn_valid(digits: &str) -> bool {
     sum.is_multiple_of(10)
 }
 
-/// Every file under `crates/connectors/*/fixtures/`.
+/// Every file under `crates/connectors/*/fixtures/` and the shared test data
+/// under `crates/services/tests/data/`.
 fn fixture_files(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let Ok(crates) = std::fs::read_dir(root.join("crates/connectors")) else {
-        return out;
-    };
-    for krate in crates.flatten() {
-        // Skip sync-conflict copies such as "fake-bank 2" (not workspace crates).
-        if krate.file_name().to_string_lossy().contains(" 2") {
-            continue;
+    let mut roots = Vec::new();
+    if let Ok(crates) = std::fs::read_dir(root.join("crates/connectors")) {
+        for krate in crates.flatten() {
+            // Skip sync-conflict copies such as "fake-bank 2" (not workspace crates).
+            if krate.file_name().to_string_lossy().contains(" 2") {
+                continue;
+            }
+            roots.push(krate.path().join("fixtures"));
         }
-        let mut stack = vec![krate.path().join("fixtures")];
+    }
+    roots.push(root.join("crates/services/tests/data"));
+    for start in roots {
+        let mut stack = vec![start];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;

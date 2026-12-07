@@ -755,6 +755,7 @@ on_backends!(
     iban_duplicates_never_leak,
     minor_digits_follow_iso_4217,
     categories_and_personal_privacy,
+    budgets_follow_visibility,
     rule_preview_never_shows_private_transactions,
     internal_transfers_hide_the_other_side,
     setup_is_rate_limited,
@@ -763,6 +764,292 @@ on_backends!(
 on_backends_sync!(bank_applications_handler_rules);
 
 // --- Tests -------------------------------------------------------------
+
+/// Budgets: personal, exact to the minor unit, on the caller's visible
+/// accounts, and never another member's.
+async fn budgets_follow_visibility(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let joint = api.create_account(&alice, "Joint account").await;
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "read"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+
+    let catalog = api
+        .send(Req::get("/api/v1/categories").cookie(&alice))
+        .await;
+    assert_eq!(catalog.status, StatusCode::OK);
+    let groceries = catalog
+        .body
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|category| category["key"] == "groceries")
+        .and_then(|category| category["id"].as_str())
+        .expect("groceries")
+        .to_owned();
+
+    let booking = |date: &str, minor: i64, extra: Value| {
+        let mut body = json!({
+            "booking_date": date,
+            "amount_minor": minor,
+            "currency": "EUR",
+            "label": "Fake entry",
+            "category_id": groceries,
+        });
+        if let (Some(fields), Some(object)) = (extra.as_object(), body.as_object_mut()) {
+            for (key, value) in fields {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+        body
+    };
+    for body in [
+        booking("2026-10-01", -1_000, json!({})),
+        booking("2026-10-31", -2_500, json!({})),
+        // Left out: pending, income, another month.
+        booking("2026-10-05", -9_000, json!({"status": "pending"})),
+        booking("2026-10-06", 5_000, json!({})),
+        booking("2026-11-01", -3_000, json!({})),
+    ] {
+        let res = api
+            .send(Req::post(&format!("/api/v1/accounts/{joint}/transactions"), body).cookie(&alice))
+            .await;
+        assert_eq!(res.status, StatusCode::CREATED, "{:?}", res.body);
+    }
+
+    let create = api
+        .send(
+            Req::post(
+                "/api/v1/budgets",
+                json!({
+                    "category_id": groceries,
+                    "limit_minor": 40_000,
+                    "year": 2026,
+                    "month": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(create.status, StatusCode::CREATED, "{:?}", create.body);
+    assert_eq!(create.body["spent_minor"], 3_500);
+    assert_eq!(create.body["remaining_minor"], 36_500);
+    assert_eq!(create.body["limit_minor"], 40_000);
+    assert_eq!(create.body["currency"], "EUR");
+    assert_eq!(create.body["minor_digits"], 2);
+    assert_eq!(create.body["year"], 2026);
+    assert_eq!(create.body["month"], 10);
+    assert_eq!(create.body["category"]["id"], groceries);
+    let alice_budget = create.body["id"].as_str().expect("id").to_owned();
+
+    let listed = api
+        .send(Req::get("/api/v1/budgets?year=2026&month=10").cookie(&alice))
+        .await;
+    assert_eq!(listed.status, StatusCode::OK);
+    assert_eq!(listed.body.as_array().expect("array").len(), 1);
+    assert_eq!(listed.body[0]["spent_minor"], 3_500);
+
+    let bob_list = api
+        .send(Req::get("/api/v1/budgets?year=2026&month=10").cookie(&bob))
+        .await;
+    assert_eq!(bob_list.status, StatusCode::OK);
+    assert!(
+        bob_list.body.as_array().expect("array").is_empty(),
+        "budgets are personal"
+    );
+
+    let bob_budget = api
+        .send(
+            Req::post(
+                "/api/v1/budgets",
+                json!({
+                    "category_id": groceries,
+                    "currency": "EUR",
+                    "limit_minor": 40_000,
+                    "year": 2026,
+                    "month": 10,
+                }),
+            )
+            .cookie(&bob),
+        )
+        .await;
+    assert_eq!(
+        bob_budget.status,
+        StatusCode::CREATED,
+        "{:?}",
+        bob_budget.body
+    );
+    assert_eq!(
+        bob_budget.body["spent_minor"], 3_500,
+        "the shared account feeds Bob's own budget"
+    );
+    let bob_id_budget = bob_budget.body["id"].as_str().expect("id").to_owned();
+
+    let stolen_update = api
+        .send(
+            Req::new(Method::PATCH, &format!("/api/v1/budgets/{alice_budget}"))
+                .cookie(&bob)
+                .json(json!({"limit_minor": 1, "year": 2026, "month": 10})),
+        )
+        .await;
+    assert_eq!(stolen_update.status, StatusCode::NOT_FOUND);
+    assert_eq!(stolen_update.code(), "not_found");
+    let stolen_delete = api
+        .send(
+            Req::new(Method::DELETE, &format!("/api/v1/budgets/{alice_budget}"))
+                .cookie(&bob)
+                .json(json!({})),
+        )
+        .await;
+    assert_eq!(stolen_delete.status, StatusCode::NOT_FOUND);
+
+    let updated = api
+        .send(
+            Req::new(Method::PATCH, &format!("/api/v1/budgets/{alice_budget}"))
+                .cookie(&alice)
+                .json(json!({"limit_minor": 50_000, "year": 2026, "month": 10})),
+        )
+        .await;
+    assert_eq!(updated.status, StatusCode::OK, "{:?}", updated.body);
+    assert_eq!(updated.body["limit_minor"], 50_000);
+    assert_eq!(updated.body["remaining_minor"], 46_500);
+
+    let next_month = api
+        .send(Req::get("/api/v1/budgets?year=2026&month=11").cookie(&alice))
+        .await;
+    assert_eq!(next_month.status, StatusCode::OK);
+    assert_eq!(
+        next_month.body.as_array().expect("array").len(),
+        1,
+        "a budget recurs every month"
+    );
+    assert_eq!(next_month.body[0]["spent_minor"], 3_000);
+
+    let detail = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=10"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(detail.status, StatusCode::OK, "{:?}", detail.body);
+    assert_eq!(detail.body["budget"]["spent_minor"], 3_500);
+    let rows = detail.body["transactions"]
+        .as_array()
+        .expect("transactions");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["amount_minor"], -2_500);
+    assert_eq!(rows[1]["amount_minor"], -1_000);
+    assert_eq!(rows[0]["category"]["id"], groceries);
+    let second_page = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=10&offset=1&limit=1"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(second_page.status, StatusCode::OK);
+    assert_eq!(second_page.body["transactions"][0]["amount_minor"], -1_000);
+    assert_eq!(second_page.body["next_offset"], Value::Null);
+    assert_eq!(
+        api.send(
+            Req::get(&format!(
+                "/api/v1/budgets/{bob_id_budget}/transactions?year=2026&month=10"
+            ))
+            .cookie(&alice),
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND,
+        "another member's budget never leaks"
+    );
+
+    let duplicate = api
+        .send(
+            Req::post(
+                "/api/v1/budgets",
+                json!({
+                    "category_id": groceries,
+                    "limit_minor": 1,
+                    "year": 2026,
+                    "month": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(duplicate.status, StatusCode::CONFLICT);
+    assert_eq!(duplicate.code(), "conflict");
+
+    let retyped = api
+        .send(
+            Req::new(Method::PATCH, &format!("/api/v1/categories/{groceries}"))
+                .cookie(&alice)
+                .json(json!({"kind": "income"})),
+        )
+        .await;
+    assert_eq!(retyped.status, StatusCode::CONFLICT);
+    assert_eq!(retyped.code(), "category_in_use");
+
+    let bad_period = api
+        .send(Req::get("/api/v1/budgets?year=2026&month=13").cookie(&alice))
+        .await;
+    assert_eq!(bad_period.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(bad_period.code(), "invalid_budget_period");
+
+    let income = api
+        .send(
+            Req::post(
+                "/api/v1/categories",
+                json!({"name": "Fake salary", "kind": "income", "color": "pine",
+                       "shared": true}),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(income.status, StatusCode::CREATED, "{:?}", income.body);
+    let income_id = income.body["id"].as_str().expect("id");
+    let refused = api
+        .send(
+            Req::post(
+                "/api/v1/budgets",
+                json!({
+                    "category_id": income_id,
+                    "limit_minor": 1,
+                    "year": 2026,
+                    "month": 10,
+                }),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(refused.code(), "not_an_expense_category");
+
+    let deleted = api
+        .send(
+            Req::new(Method::DELETE, &format!("/api/v1/budgets/{bob_id_budget}"))
+                .cookie(&bob)
+                .json(json!({})),
+        )
+        .await;
+    assert_eq!(deleted.status, StatusCode::NO_CONTENT);
+    let bob_list = api
+        .send(Req::get("/api/v1/budgets?year=2026&month=10").cookie(&bob))
+        .await;
+    assert!(bob_list.body.as_array().expect("array").is_empty());
+}
 
 /// Issue #51: Bob sees the joint side of Alice's transfer as an internal
 /// transfer with no counterpart; Alice sees the counterpart. Entries typed

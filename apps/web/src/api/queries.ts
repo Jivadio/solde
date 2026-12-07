@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // TanStack Query definitions for every read, shared by route guards and
 // screens so both hit the same cache.
-import { queryOptions } from '@tanstack/react-query';
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query';
 import { ApiError, api, call, type Connection, type Me } from './client';
 
 export const metaQuery = queryOptions({
@@ -46,6 +46,47 @@ export const rulesQuery = queryOptions({
   queryKey: ['rules'],
   queryFn: () => call(api.GET('/api/v1/rules')),
 });
+
+/** Prefix of every budget month, for invalidation. */
+export const budgetsKey = ['budgets'] as const;
+
+/** The signed-in member's budgets for one calendar month. */
+export const budgetsQuery = (year: number, month: number) =>
+  queryOptions({
+    queryKey: [...budgetsKey, year, month],
+    queryFn: () =>
+      call(
+        api.GET('/api/v1/budgets', {
+          params: { query: { year, month } },
+        }),
+      ),
+    // Spending follows transactions: never serve a cached total after a
+    // transaction was added or recategorized.
+    staleTime: 0,
+  });
+
+/** The booked expenses a budget counts, newest first, in pages. */
+export const budgetTransactionsQuery = (
+  budgetId: string,
+  year: number,
+  month: number,
+  limit = 100,
+) =>
+  infiniteQueryOptions({
+    queryKey: ['budgets', budgetId, 'transactions', year, month, limit],
+    queryFn: ({ pageParam }) =>
+      call(
+        api.GET('/api/v1/budgets/{budget_id}/transactions', {
+          params: {
+            path: { budget_id: budgetId },
+            query: { year, month, offset: pageParam, limit },
+          },
+        }),
+      ),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_offset ?? undefined,
+    staleTime: 0,
+  });
 
 export const accountQuery = (accountId: string) =>
   queryOptions({

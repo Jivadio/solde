@@ -112,8 +112,8 @@ fn build(
     sync: Option<Arc<dyn SyncBackend>>,
 ) -> Result<Router, InitError> {
     use routes::{
-        accounts, applications, categories, connections, connectors, household, rules, session,
-        tokens,
+        accounts, applications, budgets, categories, connections, connectors, household, rules,
+        session, tokens,
     };
 
     let api = Router::new()
@@ -177,6 +177,15 @@ fn build(
         )
         .route("/rules/{rule_id}/preview", get(rules::preview))
         .route("/rules/{rule_id}/apply", post(rules::apply))
+        .route("/budgets", get(budgets::list).post(budgets::create))
+        .route(
+            "/budgets/{budget_id}",
+            patch(budgets::update).delete(budgets::delete),
+        )
+        .route(
+            "/budgets/{budget_id}/transactions",
+            get(budgets::transactions),
+        )
         .route("/tokens", get(tokens::list).post(tokens::create))
         .route("/tokens/{token_id}", axum::routing::delete(tokens::delete))
         .route("/connectors", get(connections::connectors))
@@ -328,6 +337,11 @@ async fn api_headers(mut response: Response) -> Response {
         routes::rules::delete,
         routes::rules::preview,
         routes::rules::apply,
+        routes::budgets::list,
+        routes::budgets::create,
+        routes::budgets::update,
+        routes::budgets::delete,
+        routes::budgets::transactions,
         routes::tokens::list,
         routes::tokens::create,
         routes::tokens::delete,
@@ -372,6 +386,10 @@ async fn api_headers(mut response: Response) -> Response {
         dto::UpdateRuleRequest,
         dto::RulePreviewDto,
         dto::ApplyRuleResponse,
+        dto::BudgetDto,
+        dto::BudgetTransactionsDto,
+        dto::CreateBudgetRequest,
+        dto::UpdateBudgetRequest,
     )),
     modifiers(&Security),
     security(("session" = []), ("bearer" = [])),
@@ -384,6 +402,7 @@ async fn api_headers(mut response: Response) -> Response {
         (name = "transactions", description = "Manual transactions"),
         (name = "categories", description = "Flat budget categories: household-wide or personal"),
         (name = "rules", description = "Categorization rules: label words, priority and retroactive application"),
+        (name = "budgets", description = "Monthly budgets per member, on visible accounts"),
         (name = "tokens", description = "API tokens for bearer authentication"),
         (name = "connections", description = "Bank connections, sync jobs, 2FA challenges and sync events"),
         (name = "connectors", description = "Bank consent callbacks and bank lists"),

@@ -2052,6 +2052,89 @@ html.sd-modal-open {
   color: var(--ink-muted);
 }
 
+/* BudgetGauge: a category budget's progress, in DESIGN.md tokens. */
+.sd-budget-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.sd-budget-card__link {
+  flex: 1;
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--radius-md);
+}
+
+.sd-budget-card__link:hover .sd-budget__track {
+  filter: brightness(0.95);
+}
+
+.sd-budget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.sd-budget__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+}
+
+.sd-budget__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sd-budget__status--highlight {
+  color: var(--ink-muted);
+}
+
+.sd-budget__status--warning {
+  color: var(--warning);
+}
+
+.sd-budget__status--negative {
+  color: var(--negative);
+}
+
+.sd-budget__track {
+  height: var(--space-2);
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+}
+
+.sd-budget__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition: width var(--motion-fast) ease-out;
+}
+
+.sd-budget__track--highlight .sd-budget__fill {
+  background: var(--highlight);
+}
+
+.sd-budget__track--warning .sd-budget__fill {
+  background: var(--warning);
+}
+
+.sd-budget__track--negative .sd-budget__fill {
+  background: var(--negative);
+}
+
+.sd-budget__meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

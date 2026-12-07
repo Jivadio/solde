@@ -93,7 +93,7 @@ No logo yet: the name is set in Inter 600, `ink`.
 
 All monetary props (`amount`, `value`, `delta`, `spent`, `limit`, chart values) are integer minor units. Every component that shows money takes a required `currency` prop (ISO 4217 code, e.g. `'EUR'`) and a required `digits` prop (the API's `minor_digits`) from the account or transaction it belongs to; the formatter needs the currency for the symbol and the digits for the minor-unit scale.
 
-`Button`, `Amount`, `Badge`, `Icon`, `Card`, `SegmentedControl`, `AmountField`, `Select`, `TransactionRow`, `BalanceCard`, `SummaryCard`, `AccountCard`, `DataTable`, `BudgetGauge`, `CategoryBar`, `Notice`, `EmptyState`, `Skeleton`, `Toast`, `Dialog`, `Menu`, `PageHeader`, `AppShell`, `TabBar`, and the **Home** and **Overview** reference screens. They are React components whose styles read only the token variables, in `apps/web/src/components/` (the shell in `apps/web/src/screens/AppLayout.tsx`). `BudgetGauge`, `CategoryBar` and `BalanceCard`'s sync freshness wait for budgets and bank sync.
+`Button`, `Amount`, `Badge`, `Icon`, `Card`, `SegmentedControl`, `AmountField`, `Select`, `TransactionRow`, `BalanceCard`, `SummaryCard`, `AccountCard`, `DataTable`, `BudgetGauge`, `CategoryBar`, `Notice`, `EmptyState`, `Skeleton`, `Toast`, `Dialog`, `Menu`, `PageHeader`, `AppShell`, `TabBar`, and the **Home** and **Overview** reference screens. They are React components whose styles read only the token variables, in `apps/web/src/components/` (the shell in `apps/web/src/screens/AppLayout.tsx`). `BudgetGauge` is implemented on the Budgets screen (one gauge per category budget); `CategoryBar` and `BalanceCard`'s sync freshness are still waiting for their screens.
 
 ## Accessibility
 
@@ -564,6 +564,7 @@ interface BudgetGaugeProps {
   label: string;
   spent: number;           // integer minor units
   currency: string;
+  digits: number;          // the API's minor_digits
   limit: number;
   icon?: IconName;
   warnAt?: number;

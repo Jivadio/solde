@@ -27,10 +27,10 @@ use solde_core_domain::{
 use solde_storage::{
     AccountChanges, Backend, CategoryChanges, ClaimDisposition, ConnectionSourceState,
     IncomingTransaction, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken,
-    NewBankApplication, NewCategorizationRule, NewCategory, NewConnection, NewInvitation,
-    NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges, SCHEMA_VERSION,
-    SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
-    TransferLink,
+    NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Page, RuleChanges,
+    SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule,
+    Timestamp, TransferLink,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -213,6 +213,7 @@ contracts!(
     ingestion_applies_rules,
     booked_totals,
     transfers,
+    budgets,
     q_date,
     connections_and_sources,
     bank_applications,
@@ -2305,6 +2306,368 @@ async fn transfers(store: Arc<dyn Store>) {
             .expect("unknown")
             .is_empty()
     );
+}
+
+async fn budgets(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let joint = store
+        .create_account(checking(home, "Joint checking", None), alice)
+        .await
+        .expect("joint");
+    let dollars = store
+        .create_account(
+            NewAccount {
+                household_id: home,
+                kind: AccountKind::Checking,
+                name: "Dollar wallet".to_owned(),
+                iban: None,
+                currency: Currency::USD,
+                balance_minor: None,
+            },
+            alice,
+        )
+        .await
+        .expect("dollar account");
+    let savings = store
+        .create_account(checking(home, "Savings", None), alice)
+        .await
+        .expect("savings");
+    for account in [joint.id, dollars.id, savings.id] {
+        store
+            .set_account_access(
+                alice,
+                AccountAccess {
+                    account_id: account,
+                    user_id: bob,
+                    permission: Permission::Read,
+                },
+            )
+            .await
+            .expect("share");
+    }
+    let courses = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Household,
+            key: None,
+            name: "Courses".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Pine,
+            custom_color: None,
+        })
+        .await
+        .expect("category");
+    let budget = store
+        .create_budget(NewBudget {
+            user_id: alice,
+            category_id: courses.id,
+            currency: Currency::EUR,
+            limit_minor: 40_000,
+        })
+        .await
+        .expect("budget");
+    assert_eq!(budget.limit.amount_minor(), 40_000);
+
+    let entry = |account_id, day, minor, status, currency| NewTransaction {
+        account_id,
+        booking_date: date(2026, 10, day),
+        value_date: None,
+        amount: Money::from_minor(minor, currency),
+        label: "Fake entry".to_owned(),
+        status,
+        category: Some(courses.id),
+    };
+    for (day, minor) in [(1, -10_000), (15, -2_500)] {
+        store
+            .create_transaction(
+                alice,
+                entry(
+                    joint.id,
+                    day,
+                    minor,
+                    TransactionStatus::Booked,
+                    Currency::EUR,
+                ),
+            )
+            .await
+            .expect("spending");
+    }
+    // Left out: income, pending, another currency, another month.
+    for (day, minor, status, currency) in [
+        (2, 5_000, TransactionStatus::Booked, Currency::EUR),
+        (3, -9_000, TransactionStatus::Pending, Currency::EUR),
+        (4, -1_000, TransactionStatus::Booked, Currency::USD),
+        (20, -3_000, TransactionStatus::Booked, Currency::EUR),
+    ] {
+        let account = if currency == Currency::USD {
+            dollars.id
+        } else {
+            joint.id
+        };
+        let booking = if day == 20 {
+            NewTransaction {
+                booking_date: date(2026, 11, 1),
+                ..entry(account, 1, minor, status, currency)
+            }
+        } else {
+            entry(account, day, minor, status, currency)
+        };
+        store
+            .create_transaction(alice, booking)
+            .await
+            .expect("other entry");
+    }
+
+    // A paired internal transfer never counts: the joint-side debit and the
+    // savings-side credit are both in the budget's category.
+    for (account_id, day, minor) in [(joint.id, 5, -4_000), (savings.id, 6, 4_000)] {
+        store
+            .create_transaction(
+                alice,
+                entry(
+                    account_id,
+                    day,
+                    minor,
+                    TransactionStatus::Booked,
+                    Currency::EUR,
+                ),
+            )
+            .await
+            .expect("transfer side");
+    }
+    assert_eq!(
+        store
+            .list_account_transfers(joint.id)
+            .await
+            .expect("paired")
+            .len(),
+        1,
+        "the test needs a detected internal transfer"
+    );
+
+    let ids = [budget.id];
+    let start = date(2026, 10, 1);
+    let end = Some(date(2026, 11, 1));
+    let accounts = [joint.id, dollars.id, savings.id];
+    let spent = store
+        .budget_spending(&ids, &accounts, start, end)
+        .await
+        .expect("spending");
+    assert_eq!(spent.get(&budget.id), Some(&-12_500));
+
+    assert_eq!(
+        store
+            .get_budget(alice, budget.id)
+            .await
+            .expect("get budget"),
+        Some(budget.clone())
+    );
+    assert_eq!(
+        store.get_budget(bob, budget.id).await.expect("not theirs"),
+        None
+    );
+    let rows = store
+        .list_budget_transactions(
+            alice,
+            budget.id,
+            &accounts,
+            start,
+            end,
+            Page {
+                offset: 0,
+                limit: 100,
+            },
+        )
+        .await
+        .expect("budget rows");
+    assert_eq!(
+        rows.iter()
+            .map(|transaction| transaction.amount.amount_minor())
+            .collect::<Vec<_>>(),
+        vec![-2_500, -10_000],
+        "booked negative rows of the budget's month, newest first"
+    );
+    let second_page = store
+        .list_budget_transactions(
+            alice,
+            budget.id,
+            &accounts,
+            start,
+            end,
+            Page {
+                offset: 1,
+                limit: 1,
+            },
+        )
+        .await
+        .expect("second page");
+    assert_eq!(second_page.len(), 1);
+    assert_eq!(second_page[0].amount.amount_minor(), -10_000);
+    assert!(
+        store
+            .list_budget_transactions(
+                bob,
+                budget.id,
+                &accounts,
+                start,
+                end,
+                Page {
+                    offset: 0,
+                    limit: 100,
+                },
+            )
+            .await
+            .expect("not theirs")
+            .is_empty(),
+        "the store never lists another member's budget"
+    );
+
+    assert_eq!(
+        store
+            .list_budgets(alice)
+            .await
+            .expect("alice budgets")
+            .len(),
+        1
+    );
+    assert!(
+        store
+            .list_budgets(bob)
+            .await
+            .expect("bob budgets")
+            .is_empty(),
+        "budgets are personal"
+    );
+
+    let bob_budget = store
+        .create_budget(NewBudget {
+            user_id: bob,
+            category_id: courses.id,
+            currency: Currency::EUR,
+            limit_minor: 20_000,
+        })
+        .await
+        .expect("bob budget");
+    let retyped = store
+        .update_category(
+            courses.id,
+            CategoryChanges {
+                kind: Some(CategoryKind::Income),
+                ..Default::default()
+            },
+        )
+        .await;
+    assert!(
+        matches!(retyped, Err(StoreError::CategoryInUse)),
+        "{retyped:?}"
+    );
+    assert_eq!(
+        store
+            .get_category(courses.id)
+            .await
+            .expect("category")
+            .expect("exists")
+            .kind,
+        CategoryKind::Expense,
+        "the refused retype changed nothing"
+    );
+    let bob_spent = store
+        .budget_spending(&[bob_budget.id], &[joint.id, dollars.id], start, end)
+        .await
+        .expect("bob spending");
+    assert_eq!(
+        bob_spent.get(&bob_budget.id),
+        Some(&-12_500),
+        "a shared account feeds every member's budget"
+    );
+
+    let duplicate = store
+        .create_budget(NewBudget {
+            user_id: alice,
+            category_id: courses.id,
+            currency: Currency::EUR,
+            limit_minor: 1,
+        })
+        .await;
+    assert!(
+        matches!(duplicate, Err(StoreError::Conflict)),
+        "{duplicate:?}"
+    );
+
+    let stolen = store.update_budget_limit(bob, budget.id, 1).await;
+    assert!(matches!(stolen, Err(StoreError::NotFound)), "{stolen:?}");
+    assert_eq!(
+        store
+            .update_budget_limit(alice, budget.id, 30_000)
+            .await
+            .expect("own budget")
+            .limit
+            .amount_minor(),
+        30_000
+    );
+
+    assert!(
+        !store
+            .delete_budget(bob, budget.id)
+            .await
+            .expect("not theirs")
+    );
+    assert!(
+        store
+            .delete_budget(alice, budget.id)
+            .await
+            .expect("deleted")
+    );
+    assert!(!store.delete_budget(alice, budget.id).await.expect("gone"));
+    assert!(
+        store
+            .delete_budget(bob, bob_budget.id)
+            .await
+            .expect("delete bob budget")
+    );
+    store
+        .archive_category(courses.id)
+        .await
+        .expect("archive empty category");
+    let archived = store
+        .create_budget(NewBudget {
+            user_id: alice,
+            category_id: courses.id,
+            currency: Currency::EUR,
+            limit_minor: 1,
+        })
+        .await;
+    assert!(
+        matches!(archived, Err(StoreError::NotFound)),
+        "{archived:?}"
+    );
+    store
+        .unarchive_category(courses.id)
+        .await
+        .expect("restore category");
+    assert_eq!(
+        store
+            .update_category(
+                courses.id,
+                CategoryChanges {
+                    kind: Some(CategoryKind::Income),
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("no budget left")
+            .kind,
+        CategoryKind::Income
+    );
+    let refused = store
+        .create_budget(NewBudget {
+            user_id: alice,
+            category_id: courses.id,
+            currency: Currency::EUR,
+            limit_minor: 1,
+        })
+        .await;
+    assert!(matches!(refused, Err(StoreError::NotFound)), "{refused:?}");
 }
 
 async fn q_date(store: Arc<dyn Store>) {
@@ -4755,10 +5118,13 @@ async fn sqlite_file_upgrade_pairs_existing_transfers() {
         .connect_with(SqliteConnectOptions::new().filename(&path))
         .await
         .expect("raw open");
-    sqlx::raw_sql("DROP TABLE transfer_links; DELETE FROM schema_meta WHERE version = 10;")
-        .execute(&raw)
-        .await
-        .expect("roll back");
+    sqlx::raw_sql(
+        "DROP TABLE transfer_links; DROP TABLE budgets; \
+         DELETE FROM schema_meta WHERE version >= 10;",
+    )
+    .execute(&raw)
+    .await
+    .expect("roll back");
     raw.close().await;
 
     let store = SqlStore::open_sqlite_file(&path).await.expect("upgrade");

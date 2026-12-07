@@ -187,6 +187,21 @@ pub struct CategoryChanges {
     pub custom_color: Option<Option<CustomColor>>,
 }
 
+// --- Monthly budgets --------------------------------------------------
+
+/// A monthly budget to create. `services` checks the member may pick the
+/// category; the store checks that member and category share a household.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBudget {
+    pub user_id: UserId,
+    pub category_id: CategoryId,
+    /// The budget's own currency. Transactions in another currency never
+    /// count towards it.
+    pub currency: Currency,
+    /// Positive limit, in minor units of `currency`.
+    pub limit_minor: i64,
+}
+
 // --- Categorization rules ---------------------------------------------
 
 /// A categorization rule to create. `terms` are already normalized single

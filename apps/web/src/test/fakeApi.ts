@@ -7,6 +7,7 @@ import type {
   Account,
   ApiToken,
   Application,
+  Budget,
   Category,
   Connection,
   Connector,
@@ -47,6 +48,8 @@ export interface FakeState {
   categories: Category[];
   /** Categorization rules the signed-in member manages. */
   rules: Rule[];
+  /** Monthly budgets of the signed-in member. */
+  budgets: Budget[];
   invitations: Invitation[];
   /** Invitation tokens that `/invitations/accept` takes (once each). */
   inviteTokens: string[];
@@ -200,6 +203,7 @@ export function emptyState(): FakeState {
       },
     ],
     rules: [],
+    budgets: [],
     invitations: [],
     inviteTokens: [],
     tokens: [],
@@ -280,6 +284,38 @@ export function installFakeApi(state: FakeState) {
       permission: entry.permission,
       current_balance_minor:
         total == null || total > max || total < -max ? null : Number(total),
+    };
+  };
+
+  const budgetRows = (budget: Budget, year: number, month: number): Transaction[] => {
+    const prefix = `${year}-${String(month).padStart(2, '0')}`;
+    return Object.entries(state.transactions)
+      .filter(([accountId]) =>
+        state.access[accountId]?.some((entry) => entry.user_id === state.session),
+      )
+      .flatMap(([, rows]) => rows)
+      .filter(
+        (tx) =>
+          tx.category?.id === budget.category.id &&
+          tx.currency === budget.currency &&
+          tx.status === 'booked' &&
+          tx.amount_minor < 0 &&
+          tx.booking_date.startsWith(prefix),
+      );
+  };
+
+  const budgetView = (budget: Budget, year: number, month: number): Budget => {
+    const spent = budgetRows(budget, year, month).reduce(
+      (sum, tx) => sum - BigInt(tx.amount_minor),
+      0n,
+    );
+    const minor = Number(spent);
+    return {
+      ...budget,
+      year,
+      month,
+      spent_minor: minor,
+      remaining_minor: budget.limit_minor - minor,
     };
   };
 
@@ -543,6 +579,97 @@ export function installFakeApi(state: FakeState) {
       }
       if (method === 'DELETE' && action === '') {
         state.rules = state.rules.filter((r) => r.id !== rule.id);
+        return json(204);
+      }
+    }
+    if (method === 'GET' && path === '/budgets') {
+      const year = Number(url.searchParams.get('year'));
+      const month = Number(url.searchParams.get('month'));
+      return json(
+        200,
+        state.budgets.map((budget) => budgetView(budget, year, month)),
+      );
+    }
+    if (method === 'POST' && path === '/budgets') {
+      const category = state.categories.find(
+        (candidate) => candidate.id === b.category_id,
+      );
+      if (!category) return error(404, 'not_found');
+      if (category.kind !== 'expense') {
+        return error(422, 'not_an_expense_category');
+      }
+      if (
+        state.budgets.some(
+          (budget) => budget.category.id === category.id,
+        )
+      ) {
+        return error(409, 'conflict');
+      }
+      const currency = String(b.currency ?? 'EUR');
+      const year = Number(b.year);
+      const month = Number(b.month);
+      const budget: Budget = {
+        id: newId(),
+        category: {
+          id: category.id,
+          key: category.key,
+          name: category.name,
+          kind: category.kind,
+          color: category.color,
+          archived: category.archived,
+          scope: category.scope,
+          owner_user_id: category.owner_user_id,
+        },
+        currency,
+        minor_digits: MINOR_DIGITS[currency] ?? 2,
+        limit_minor: Number(b.limit_minor),
+        spent_minor: 0,
+        remaining_minor: Number(b.limit_minor),
+        year,
+        month,
+      };
+      state.budgets.push(budget);
+      return json(201, budgetView(budget, year, month));
+    }
+    const budgetTransactionsMatch =
+      /^\/budgets\/([^/]+)\/transactions$/.exec(path);
+    if (method === 'GET' && budgetTransactionsMatch) {
+      const budget = state.budgets.find(
+        (candidate) => candidate.id === budgetTransactionsMatch[1],
+      );
+      if (!budget) return error(404, 'not_found');
+      const year = Number(url.searchParams.get('year'));
+      const month = Number(url.searchParams.get('month'));
+      const offset = Number(url.searchParams.get('offset') ?? 0);
+      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const rows = budgetRows(budget, year, month).sort(
+        (a, b) =>
+          b.booking_date.localeCompare(a.booking_date) ||
+          b.id.localeCompare(a.id),
+      );
+      const next = offset + limit;
+      return json(200, {
+        budget: budgetView(budget, year, month),
+        transactions: rows.slice(offset, next),
+        next_offset: next < rows.length ? next : null,
+      });
+    }
+    const budgetMatch = /^\/budgets\/([^/]+)$/.exec(path);
+    if (budgetMatch) {
+      const budget = state.budgets.find(
+        (candidate) => candidate.id === budgetMatch[1],
+      );
+      if (!budget) return error(404, 'not_found');
+      if (method === 'PATCH') {
+        budget.limit_minor = Number(b.limit_minor);
+        const year = Number(b.year);
+        const month = Number(b.month);
+        return json(200, budgetView(budget, year, month));
+      }
+      if (method === 'DELETE') {
+        state.budgets = state.budgets.filter(
+          (candidate) => candidate.id !== budget.id,
+        );
         return json(204);
       }
     }
