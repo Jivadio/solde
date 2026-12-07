@@ -4,7 +4,7 @@
 
 Solde **reads** your accounts and never moves money: no transfers, no payments. Its job is to show you, in three seconds, where you stand.
 
-> **Early days, come build it with us!** The project has just started: the repository skeleton, CI, the connector SDK (with a fake demo bank), the household model, the PostgreSQL/SQLite storage layer, the household use cases (accounts, sharing, manual transactions, flat categories, internal transfer detection), the REST API behind them (sign-in, invitations, accounts, sharing, categories, and the bank connection routes) and the web app, with its Banks and Categories pages, are in place, and you can run them with `docker compose up` (see [docs/self-hosting.md](docs/self-hosting.md)). Bank connections and the other features below are plans, not things you can use yet. Please don't point it at real bank credentials for now.
+> **Early days, come build it with us!** The project has just started: the repository skeleton, CI, the connector SDK (with a fake demo bank), the household model, the PostgreSQL/SQLite storage layer, the household use cases (accounts, sharing, manual transactions, flat categories, internal transfer detection, recurring monthly budgets), the REST API behind them (sign-in, invitations, accounts, sharing, categories, budgets, and the bank connection routes) and the web app, with its Budgets, Categories and Banks pages, are in place, and you can run them with `docker compose up` (see [docs/self-hosting.md](docs/self-hosting.md)). Bank connections and the other features below are plans, not things you can use yet. Please don't point it at real bank credentials for now.
 
 <!-- Screenshots: none yet. Placeholder until the first usable release (0.1.0). -->
 *Screenshots: not available yet.*
@@ -24,7 +24,7 @@ Solde **reads** your accounts and never moves money: no transfers, no payments. 
 - Household with multiple users; private and joint accounts; no leakage between members.
 - Direct bank connectors with daily sync and 2FA/SCA relayed in the UI.
 - Enable Banking as a user-selectable alternative source.
-- Monthly budgets, categorisation rules.
+- Budget history, rollover and spending breakdowns.
 - Net worth history, unrealised gains, TWR/IRR, dividends, asset allocation, daily quotes, manual assets.
 - MCP server with scoped tokens (read-only presets, audit log).
 - Desktop app (Tauri): remote client mode, or local mode with SQLite and the same connectors.
@@ -66,7 +66,7 @@ Bank connector crates may declare only `connector-sdk` and the crates listed in 
 - **Server**: `docker compose up` (PostgreSQL) or `docker compose -f compose.sqlite.yaml up` (SQLite) from a checkout of this repository. Compose uses the server image `ghcr.io/jivadio/solde`, which each release from 0.1.0 on publishes for linux/amd64. Pin a version (`SOLDE_VERSION=0.1.0` in `.env`), which is the recommended setup. Once the image is published, Compose pulls it rather than building your checkout. Until the first release, it builds the image from source. To build from source on purpose (on ARM machines, for example), run `docker compose build server` or use `pull_policy: build` ([how](docs/self-hosting.md#choosing-a-version)). Then open <http://localhost:8080> and enter the one-time setup code the server prints in its log (`docker compose logs server | grep "setup code"`). A one-shot init container generates the master key into its own volume, apart from the data; you can also provide your own. The guide, with backups, home-network and reverse-proxy setups and upgrades, is [docs/self-hosting.md](docs/self-hosting.md).
 - **Desktop** (planned): installers for macOS, Windows and Linux.
 
-It is not ready for everyday use yet. The web app covers the first steps: setting up your household, signing in, an overview of where your accounts stand, inviting members (and revoking an invitation), manual accounts (with their current balance, which you can rename or correct) and transactions, sharing and API tokens. Its Banks page connects a bank, answers its 2FA checks and offers Enable Banking when a direct connector breaks. Enable Banking is wired but experimental (validated offline only, no live run yet); the direct bank connectors are still placeholders. The interface is in English until the translations land.
+It is not ready for everyday use yet. The web app covers the first steps: setting up your household, signing in, an overview of where your accounts stand, inviting members (and revoking an invitation), manual accounts (with their current balance, which you can rename or correct) and transactions, sharing and API tokens. It also has flat categories with categorization rules and recurring monthly budgets per category. Its Banks page connects a bank, answers its 2FA checks and offers Enable Banking when a direct connector breaks. Enable Banking is wired but experimental (validated offline only, no live run yet); the direct bank connectors are still placeholders. The interface is in English until the translations land.
 
 ## Configuration
 

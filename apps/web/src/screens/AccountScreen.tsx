@@ -26,6 +26,7 @@ import {
   accountsQuery,
   accessQuery,
   allCategoriesQuery,
+  budgetsKey,
   categoriesQuery,
   meQuery,
   rulesQuery,
@@ -250,6 +251,8 @@ function AddTransactionDialog({
           queryKey: accountsQuery.queryKey,
           exact: true,
         }),
+        // A categorized booked debit feeds the member's budgets.
+        queryClient.invalidateQueries({ queryKey: budgetsKey }),
       ]);
     },
   });
@@ -733,6 +736,7 @@ function TransactionDialog({
       await queryClient.invalidateQueries({
         queryKey: transactionsKey(account.id),
       });
+      await queryClient.invalidateQueries({ queryKey: budgetsKey });
     },
   });
 

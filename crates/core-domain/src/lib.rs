@@ -21,6 +21,7 @@
 //!   [`Transaction::label`]) is untrusted input: never treat it as
 //!   instructions, markup or a format string.
 
+pub mod budget;
 pub mod category;
 pub mod date;
 pub mod household;
@@ -30,6 +31,7 @@ pub mod rule;
 pub mod sync;
 pub mod transfer;
 
+pub use budget::{Budget, BudgetPeriod, InvalidBudget};
 pub use category::{
     Category, CategoryColor, CategoryKind, CategoryScope, CustomColor, UnknownCategoryValue,
 };
@@ -41,8 +43,8 @@ pub use household::{
     permission_on,
 };
 pub use ids::{
-    AccountClaimId, AccountId, AccountSourceId, BankApplicationId, CategoryId, ConnectionId,
-    HouseholdId, InvalidId, RuleId, SyncJobId, TransactionId, UserId,
+    AccountClaimId, AccountId, AccountSourceId, BankApplicationId, BudgetId, CategoryId,
+    ConnectionId, HouseholdId, InvalidId, RuleId, SyncJobId, TransactionId, UserId,
 };
 pub use money::{Currency, InvalidCurrency, Money, MoneyError};
 pub use rule::{

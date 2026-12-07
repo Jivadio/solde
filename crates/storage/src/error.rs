@@ -25,6 +25,10 @@ pub enum StoreError {
     /// already holds a grant on an account of the household with the same
     /// normalized IBAN. Checked inside the write transaction.
     DuplicateIban,
+    /// [`Store::update_category`](crate::Store::update_category): a category
+    /// with budgets attached cannot become an income category. Checked inside
+    /// the write transaction.
+    CategoryInUse,
     /// The acting member's own grant on the account does not allow the
     /// change (sharing needs [`Owner`](solde_core_domain::Permission::Owner)).
     /// Checked inside the write transaction, so a permission revoked a
@@ -65,6 +69,7 @@ impl fmt::Display for StoreError {
             StoreError::DuplicateIban => {
                 f.write_str("the owner already has an account with this IBAN")
             }
+            StoreError::CategoryInUse => f.write_str("the category is still used by a budget"),
             StoreError::Forbidden => f.write_str("the acting member may not make this change"),
             StoreError::DateOutOfRange(_) => {
                 f.write_str("date out of range (only years 0000 to 9999 can be stored)")
@@ -109,6 +114,7 @@ impl StoreError {
             StoreError::MissingReference => "missing_reference",
             StoreError::LastOwner => "last_owner",
             StoreError::DuplicateIban => "duplicate_iban",
+            StoreError::CategoryInUse => "category_in_use",
             StoreError::Forbidden => "forbidden",
             StoreError::DateOutOfRange(_) => "date_out_of_range",
             StoreError::InvalidIngestion(_) => "invalid_ingestion",

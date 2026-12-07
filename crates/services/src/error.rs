@@ -27,6 +27,8 @@ pub enum ServiceError {
     DuplicateIban,
     /// The change would leave the account without any owner.
     LastOwner,
+    /// A category still used by a budget cannot become an income category.
+    CategoryInUse,
     /// The entity changed state since it was read, so the request no longer
     /// applies (for example accepting a claim that was already refused).
     Conflict,
@@ -77,6 +79,12 @@ pub enum ValidationError {
     RuleTermTooLong,
     /// A rule priority outside the allowed range.
     InvalidPriority,
+    /// A budget period outside years 0000-9999 or months 1-12.
+    InvalidBudgetPeriod,
+    /// A budget limit that is zero, negative or too large.
+    InvalidBudgetLimit,
+    /// A budget must target an expense category.
+    NotAnExpenseCategory,
 }
 
 impl fmt::Display for ServiceError {
@@ -91,6 +99,7 @@ impl fmt::Display for ServiceError {
                 f.write_str("you already have an account with this IBAN")
             }
             ServiceError::LastOwner => f.write_str("an account must keep at least one owner"),
+            ServiceError::CategoryInUse => f.write_str("the category is still used by a budget"),
             ServiceError::Conflict => f.write_str("conflicts with the current state"),
             ServiceError::InvitationAccepted => f.write_str("the invitation was already used"),
             ServiceError::RandomUnavailable => f.write_str("random source unavailable"),
@@ -119,6 +128,9 @@ impl fmt::Display for ValidationError {
             ValidationError::TooManyRuleTerms => "too many rule words",
             ValidationError::RuleTermTooLong => "a rule word is too long",
             ValidationError::InvalidPriority => "rule priority out of range",
+            ValidationError::InvalidBudgetPeriod => "budget period out of range",
+            ValidationError::InvalidBudgetLimit => "budget limit out of range",
+            ValidationError::NotAnExpenseCategory => "a budget needs an expense category",
         })
     }
 }
@@ -146,6 +158,7 @@ impl From<StoreError> for ServiceError {
         match err {
             StoreError::NotFound => ServiceError::NotFound,
             StoreError::LastOwner => ServiceError::LastOwner,
+            StoreError::CategoryInUse => ServiceError::CategoryInUse,
             StoreError::DuplicateIban => ServiceError::DuplicateIban,
             StoreError::Forbidden => ServiceError::Forbidden,
             StoreError::Conflict => ServiceError::Conflict,

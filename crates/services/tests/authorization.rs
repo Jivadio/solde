@@ -21,8 +21,9 @@ use solde_core_domain::{
 };
 use solde_services::TransferCounterpart;
 use solde_services::{
-    AccountUpdate, CategoryUpdate, ColorChoice, INVITATION_TTL, MAX_AMOUNT_MINOR, NewCategoryInput,
-    NewManualAccount, NewManualTransaction, NewMemberInput, ServiceError, ValidationError, Viewer,
+    AccountUpdate, CategoryUpdate, ColorChoice, INVITATION_TTL, MAX_AMOUNT_MINOR, NewBudgetInput,
+    NewCategoryInput, NewManualAccount, NewManualTransaction, NewMemberInput, ServiceError,
+    ValidationError, Viewer,
 };
 use solde_storage::{
     IncomingTransaction, NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection,
@@ -162,6 +163,7 @@ on_every_backend!(
     bank_applications_belong_to_their_owner,
     transfers_never_leak_the_hidden_side,
     demoting_yourself_never_opens_a_transfer_probe,
+    budgets_are_personal_and_use_visible_accounts,
 );
 
 // --- Helpers ----------------------------------------------------------
@@ -2602,4 +2604,246 @@ async fn random_households_sqlite() {
 #[tokio::test]
 async fn random_households_postgres() {
     random_households(Db::Postgres).await;
+}
+
+/// Budgets are personal and aggregate only what the member may see. A shared
+/// account feeds each of its members; a private account feeds only its owner.
+async fn budgets_are_personal_and_use_visible_accounts(store: &dyn Store) {
+    let (admin, members) = household(
+        store,
+        &[
+            ("Alice Test", "alice@example.test", Role::Member),
+            ("Bob Test", "bob@example.test", Role::Member),
+        ],
+    )
+    .await;
+    let (alice, bob) = (members[0], members[1]);
+
+    let joint = solde_services::create_account(store, &alice, account("Joint", Currency::EUR))
+        .await
+        .expect("joint account")
+        .account;
+    solde_services::share_account(store, &alice, joint.id, bob.user_id(), Permission::Read)
+        .await
+        .expect("share joint");
+    let private = solde_services::create_account(store, &alice, account("Private", Currency::EUR))
+        .await
+        .expect("private account")
+        .account;
+    let courses = solde_services::create_household_category(
+        store,
+        &admin,
+        NewCategoryInput {
+            name: "Courses".to_owned(),
+            kind: CategoryKind::Expense,
+            color: ColorChoice::Palette(CategoryColor::Pine),
+        },
+    )
+    .await
+    .expect("household category");
+    let income = solde_services::create_household_category(
+        store,
+        &admin,
+        NewCategoryInput {
+            name: "Salary".to_owned(),
+            kind: CategoryKind::Income,
+            color: ColorChoice::Palette(CategoryColor::Pine),
+        },
+    )
+    .await
+    .expect("income category");
+    for (account_id, minor) in [(joint.id, -1_000), (private.id, -500)] {
+        solde_services::create_transaction(
+            store,
+            &alice,
+            account_id,
+            NewManualTransaction {
+                booking_date: Date::from_ymd(2026, 10, 5).expect("valid date"),
+                category: Some(courses.id),
+                ..spending(minor, "Fake grocer")
+            },
+        )
+        .await
+        .expect("transaction");
+    }
+
+    let alice_budget = solde_services::create_budget(
+        store,
+        &alice,
+        NewBudgetInput {
+            category_id: courses.id,
+            currency: None,
+            limit_minor: 40_000,
+            year: 2026,
+            month: 10,
+        },
+    )
+    .await
+    .expect("alice budget");
+    assert_eq!(alice_budget.budget.currency(), Currency::EUR, "EUR default");
+    assert_eq!(alice_budget.spent.amount_minor(), 1_500);
+
+    // A second member starts with no budget at all.
+    assert!(
+        solde_services::list_budgets(store, &bob, 2026, 10)
+            .await
+            .expect("bob budgets")
+            .is_empty()
+    );
+    let bob_budget = solde_services::create_budget(
+        store,
+        &bob,
+        NewBudgetInput {
+            category_id: courses.id,
+            currency: Some(Currency::EUR),
+            limit_minor: 40_000,
+            year: 2026,
+            month: 10,
+        },
+    )
+    .await
+    .expect("bob budget");
+    assert_eq!(
+        bob_budget.spent.amount_minor(),
+        1_000,
+        "the shared account counts, Alice's private one never does"
+    );
+    let bob_rows = solde_services::list_budget_transactions(
+        store,
+        &bob,
+        bob_budget.budget.id,
+        2026,
+        10,
+        0,
+        100,
+    )
+    .await
+    .expect("bob budget rows");
+    assert_eq!(bob_rows.transactions.len(), 1);
+    assert_eq!(
+        bob_rows.transactions[0].amount.amount_minor(),
+        -1_000,
+        "never Alice's private transaction"
+    );
+    let alice_rows = solde_services::list_budget_transactions(
+        store,
+        &alice,
+        alice_budget.budget.id,
+        2026,
+        10,
+        0,
+        100,
+    )
+    .await
+    .expect("alice budget rows");
+    assert_eq!(alice_rows.transactions.len(), 2);
+    assert_not_found(
+        solde_services::list_budget_transactions(
+            store,
+            &bob,
+            alice_budget.budget.id,
+            2026,
+            10,
+            0,
+            100,
+        )
+        .await,
+        "another member's budget transactions",
+    );
+
+    assert_eq!(
+        solde_services::list_budgets(store, &alice, 2026, 10)
+            .await
+            .expect("alice list")
+            .len(),
+        1,
+        "budgets are personal"
+    );
+    assert_eq!(
+        solde_services::list_budgets(store, &alice, 2026, 11)
+            .await
+            .expect("next month")
+            .len(),
+        1,
+        "a budget recurs every month"
+    );
+    assert_not_found(
+        solde_services::update_budget(store, &bob, alice_budget.budget.id, 1, 2026, 10).await,
+        "another member's budget",
+    );
+    assert_not_found(
+        solde_services::delete_budget(store, &bob, alice_budget.budget.id).await,
+        "another member's budget",
+    );
+    assert_eq!(
+        solde_services::update_budget(store, &alice, alice_budget.budget.id, 50_000, 2026, 10)
+            .await
+            .expect("own budget")
+            .budget
+            .limit
+            .amount_minor(),
+        50_000
+    );
+
+    expect_error(
+        solde_services::create_budget(
+            store,
+            &alice,
+            NewBudgetInput {
+                category_id: courses.id,
+                currency: None,
+                limit_minor: 1,
+                year: 2026,
+                month: 10,
+            },
+        )
+        .await,
+        |err| matches!(err, ServiceError::Conflict),
+        "duplicate budget",
+    );
+    expect_error(
+        solde_services::create_budget(
+            store,
+            &alice,
+            NewBudgetInput {
+                category_id: income.id,
+                currency: None,
+                limit_minor: 1,
+                year: 2026,
+                month: 10,
+            },
+        )
+        .await,
+        |err| {
+            matches!(
+                err,
+                ServiceError::Invalid(ValidationError::NotAnExpenseCategory)
+            )
+        },
+        "income category",
+    );
+    expect_error(
+        solde_services::create_budget(
+            store,
+            &bob,
+            NewBudgetInput {
+                category_id: courses.id,
+                currency: None,
+                limit_minor: 1,
+                year: 2026,
+                month: 13,
+            },
+        )
+        .await,
+        |err| {
+            matches!(
+                err,
+                ServiceError::Invalid(ValidationError::InvalidBudgetPeriod)
+            )
+        },
+        "invalid month",
+    );
+    solde_services::delete_budget(store, &bob, bob_budget.budget.id)
+        .await
+        .expect("delete own");
 }

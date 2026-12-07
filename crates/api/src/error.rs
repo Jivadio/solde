@@ -115,11 +115,19 @@ impl ApiError {
                     "last_owner",
                     "an account must keep at least one owner",
                 ),
+                ServiceError::CategoryInUse => (
+                    S::CONFLICT,
+                    "category_in_use",
+                    "the category is still used by a budget",
+                ),
                 ServiceError::InvitationAccepted => (
                     S::CONFLICT,
                     "invitation_accepted",
                     "the invitation was already used",
                 ),
+                ServiceError::Conflict => {
+                    (S::CONFLICT, "conflict", "conflicts with the current state")
+                }
                 _ => (S::INTERNAL_SERVER_ERROR, "internal", "internal error"),
             },
             ApiError::Unauthorized => (
@@ -291,6 +299,16 @@ fn validation(err: ValidationError) -> (&'static str, &'static str) {
         ValidationError::TooManyRuleTerms => ("too_many_rule_terms", "too many rule words"),
         ValidationError::RuleTermTooLong => ("rule_term_too_long", "a rule word is too long"),
         ValidationError::InvalidPriority => ("invalid_priority", "rule priority out of range"),
+        ValidationError::InvalidBudgetPeriod => {
+            ("invalid_budget_period", "budget period out of range")
+        }
+        ValidationError::InvalidBudgetLimit => {
+            ("invalid_budget_limit", "budget limit out of range")
+        }
+        ValidationError::NotAnExpenseCategory => (
+            "not_an_expense_category",
+            "a budget needs an expense category",
+        ),
         _ => ("invalid_input", "invalid input"),
     }
 }

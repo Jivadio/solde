@@ -5,8 +5,12 @@ import design from '../../../../DESIGN.md?raw';
 import tokens from './tokens.css?raw';
 
 it('matches the tokens in DESIGN.md', () => {
-  const block = /## Tokens in CSS[\s\S]*?```css\n([\s\S]*?)```/.exec(design);
+  const block = /## Tokens in CSS[\s\S]*?```css\r?\n([\s\S]*?)```/.exec(
+    design,
+  );
   expect(block?.[1]).toBeDefined();
   const body = tokens.replace(/^\/\*.*\*\/\n/gm, '');
-  expect(body).toBe(block?.[1]);
+  expect(body.replace(/\r\n/g, '\n')).toBe(
+    block?.[1]?.replace(/\r\n/g, '\n'),
+  );
 });

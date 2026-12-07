@@ -10,8 +10,8 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use solde_core_domain::{
-    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId,
-    CategorizationRule, Category, CategoryId, Connection, ConnectionId, Date, Household,
+    Account, AccountAccess, AccountClaimId, AccountId, AccountSource, BankApplicationId, Budget,
+    BudgetId, CategorizationRule, Category, CategoryId, Connection, ConnectionId, Date, Household,
     HouseholdId, Permission, RuleId, SyncJobId, SyncSourceKind, Transaction, TransactionId, User,
     UserId,
 };
@@ -21,11 +21,18 @@ use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
     NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
     UserCredentials,
 };
+
+/// One page of a list query: how many rows to skip, and the maximum to return.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page {
+    pub offset: u32,
+    pub limit: u32,
+}
 
 /// Which database a [`Store`] talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,6 +333,67 @@ pub trait Store: Send + Sync {
         &self,
         household_id: HouseholdId,
     ) -> Result<HashMap<AccountId, i128>, StoreError>;
+
+    // --- Monthly budgets ---------------------------------------------
+
+    /// Records a recurring budget. [`StoreError::Conflict`] when the member
+    /// already has a budget on that category; [`StoreError::NotFound`] when
+    /// the category is unknown, not in the member's household, no longer an
+    /// expense category, or archived. The category condition is checked by
+    /// the insert itself under the same exclusive write lock as category
+    /// changes, so a concurrent retype or archive cannot slip through.
+    async fn create_budget(&self, budget: NewBudget) -> Result<Budget, StoreError>;
+
+    /// One member's recurring budgets, oldest first.
+    async fn list_budgets(&self, user_id: UserId) -> Result<Vec<Budget>, StoreError>;
+
+    /// One budget of `user_id`, if it exists and belongs to them.
+    async fn get_budget(&self, user_id: UserId, id: BudgetId)
+    -> Result<Option<Budget>, StoreError>;
+
+    /// The booked expenses of `accounts` counted by one of `user_id`'s
+    /// budgets: category and currency match, the date falls in `[start, end)`
+    /// (`end` `None` means no upper bound), the amount is negative, and the
+    /// row is not one side of a detected internal transfer (ADR-0004: neither
+    /// spending nor income). Another member's budget yields no row. Newest
+    /// first, at most `limit`, skipping the first `offset`. Callers pass only
+    /// accounts the viewer may see.
+    async fn list_budget_transactions(
+        &self,
+        user_id: UserId,
+        id: BudgetId,
+        account_ids: &[AccountId],
+        start: Date,
+        end: Option<Date>,
+        page: Page,
+    ) -> Result<Vec<Transaction>, StoreError>;
+
+    /// Replaces one of `user_id`'s budgets' limit. [`StoreError::NotFound`]
+    /// for a budget of another member too.
+    async fn update_budget_limit(
+        &self,
+        user_id: UserId,
+        id: BudgetId,
+        limit_minor: i64,
+    ) -> Result<Budget, StoreError>;
+
+    /// Deletes one of `user_id`'s budgets. Returns whether it existed; a
+    /// budget of another member is never touched.
+    async fn delete_budget(&self, user_id: UserId, id: BudgetId) -> Result<bool, StoreError>;
+
+    /// For each budget, the sum of the negative booked amounts of `accounts`
+    /// whose category and currency match, dated in `[start, end)` (`end`
+    /// `None` means no upper bound), as signed minor units. Internal transfer
+    /// sides are left out (ADR-0004: neither spending nor income). Exact over
+    /// the whole `i64` range of each amount (hence `i128`); range checks are
+    /// the caller's job. Callers pass only the accounts the viewer may see.
+    async fn budget_spending(
+        &self,
+        budget_ids: &[BudgetId],
+        account_ids: &[AccountId],
+        start: Date,
+        end: Option<Date>,
+    ) -> Result<HashMap<BudgetId, i128>, StoreError>;
 
     // --- Categories ---------------------------------------------------
 

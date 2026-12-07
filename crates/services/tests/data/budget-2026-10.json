@@ -1,0 +1,372 @@
+{
+  "month": "2026-10",
+  "currency": "EUR",
+  "label_rule": "CARREFOUR",
+  "category": {
+    "name": "Courses",
+    "kind": "expense"
+  },
+  "budget_limit_minor": 40000,
+  "transactions": [
+    {
+      "booking_date": "2026-10-02",
+      "amount_minor": -1234,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-05",
+      "amount_minor": -5678,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-09",
+      "amount_minor": -9012,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-12",
+      "amount_minor": -3456,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-17",
+      "amount_minor": -7890,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-21",
+      "amount_minor": -2345,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-26",
+      "amount_minor": -6789,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-29",
+      "amount_minor": -2625,
+      "label": "CARREFOUR MARKET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-01",
+      "amount_minor": -450,
+      "label": "BOULANGERIE MARTIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-02",
+      "amount_minor": -1890,
+      "label": "PHARMACIE CENTRALE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-03",
+      "amount_minor": -5500,
+      "label": "SNCF BILLET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-04",
+      "amount_minor": -95000,
+      "label": "LOYER OCTOBRE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-05",
+      "amount_minor": -7320,
+      "label": "ELECTRICITE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-06",
+      "amount_minor": -380,
+      "label": "CAFE DU COIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-07",
+      "amount_minor": -2190,
+      "label": "LIBRAIRIE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-08",
+      "amount_minor": -6140,
+      "label": "ESSENCE",
+      "status": "pending"
+    },
+    {
+      "booking_date": "2026-10-09",
+      "amount_minor": 250000,
+      "label": "VIREMENT SALAIRE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-10",
+      "amount_minor": -4210,
+      "label": "ASSURANCE HABITATION",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-11",
+      "amount_minor": -2999,
+      "label": "INTERNET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-12",
+      "amount_minor": -1599,
+      "label": "TELEPHONE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-13",
+      "amount_minor": -520,
+      "label": "BOULANGERIE MARTIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-14",
+      "amount_minor": -1240,
+      "label": "PHARMACIE CENTRALE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-15",
+      "amount_minor": -3200,
+      "label": "SNCF BILLET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-16",
+      "amount_minor": -420,
+      "label": "CAFE DU COIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-17",
+      "amount_minor": -1890,
+      "label": "LIBRAIRIE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-18",
+      "amount_minor": -5870,
+      "label": "ESSENCE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-19",
+      "amount_minor": -6310,
+      "label": "ASSURANCE AUTO",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-20",
+      "amount_minor": -2999,
+      "label": "INTERNET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-21",
+      "amount_minor": -1599,
+      "label": "TELEPHONE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-22",
+      "amount_minor": -480,
+      "label": "BOULANGERIE MARTIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-23",
+      "amount_minor": -2175,
+      "label": "PHARMACIE CENTRALE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-24",
+      "amount_minor": -4780,
+      "label": "SNCF BILLET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-25",
+      "amount_minor": -360,
+      "label": "CAFE DU COIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-26",
+      "amount_minor": -2450,
+      "label": "LIBRAIRIE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-27",
+      "amount_minor": -6010,
+      "label": "ESSENCE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-28",
+      "amount_minor": -3450,
+      "label": "MUTUELLE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-29",
+      "amount_minor": -2999,
+      "label": "INTERNET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-30",
+      "amount_minor": -1599,
+      "label": "TELEPHONE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-01",
+      "amount_minor": -510,
+      "label": "BOULANGERIE MARTIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-02",
+      "amount_minor": -980,
+      "label": "PHARMACIE CENTRALE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-03",
+      "amount_minor": -2890,
+      "label": "SNCF BILLET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-04",
+      "amount_minor": -400,
+      "label": "CAFE DU COIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-05",
+      "amount_minor": -1620,
+      "label": "LIBRAIRIE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-06",
+      "amount_minor": -5780,
+      "label": "ESSENCE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-07",
+      "amount_minor": -4210,
+      "label": "ASSURANCE HABITATION",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-08",
+      "amount_minor": -2999,
+      "label": "INTERNET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-09",
+      "amount_minor": -1599,
+      "label": "TELEPHONE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-10",
+      "amount_minor": -470,
+      "label": "BOULANGERIE MARTIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-11",
+      "amount_minor": -1340,
+      "label": "PHARMACIE CENTRALE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-12",
+      "amount_minor": -3650,
+      "label": "SNCF BILLET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-13",
+      "amount_minor": -390,
+      "label": "CAFE DU COIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-14",
+      "amount_minor": -2100,
+      "label": "LIBRAIRIE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-15",
+      "amount_minor": -6240,
+      "label": "ESSENCE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-16",
+      "amount_minor": -3450,
+      "label": "MUTUELLE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-17",
+      "amount_minor": -2999,
+      "label": "INTERNET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-18",
+      "amount_minor": -1599,
+      "label": "TELEPHONE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-19",
+      "amount_minor": -530,
+      "label": "BOULANGERIE MARTIN",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-20",
+      "amount_minor": -1560,
+      "label": "PHARMACIE CENTRALE",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-21",
+      "amount_minor": -4100,
+      "label": "SNCF BILLET",
+      "status": "booked"
+    },
+    {
+      "booking_date": "2026-10-22",
+      "amount_minor": -370,
+      "label": "CAFE DU COIN",
+      "status": "booked"
+    }
+  ]
+}

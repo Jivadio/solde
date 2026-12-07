@@ -28,7 +28,7 @@ import {
   type SyncEvent,
   type SyncJobStatus,
 } from '../api/client';
-import { connectionsQuery } from '../api/queries';
+import { budgetsKey, connectionsQuery } from '../api/queries';
 
 /** No event for a sync the member started within this delay: poll. */
 export const FALLBACK_AFTER_MS = 5_000;
@@ -140,9 +140,13 @@ export function SyncEventsProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(
     () =>
-      void queryClient.invalidateQueries({
-        queryKey: connectionsQuery.queryKey,
-      }),
+      void Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: connectionsQuery.queryKey,
+        }),
+        // A finished sync may have ingested transactions into budgets.
+        queryClient.invalidateQueries({ queryKey: budgetsKey }),
+      ]),
     [queryClient],
   );
 

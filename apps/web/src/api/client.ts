@@ -38,6 +38,8 @@ export type Rule = Schemas['RuleDto'];
 export type RuleMatch = Schemas['RuleMatchDto'];
 export type RuleScope = Schemas['RuleScopeDto'];
 export type RulePreview = Schemas['RulePreviewDto'];
+export type Budget = Schemas['BudgetDto'];
+export type BudgetTransactions = Schemas['BudgetTransactionsDto'];
 
 /** A failed API call, reduced to the server's stable error `code`. */
 export class ApiError extends Error {

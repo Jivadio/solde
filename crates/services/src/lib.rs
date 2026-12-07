@@ -33,6 +33,7 @@
 
 mod accounts;
 mod auth;
+mod budgets;
 mod categories;
 mod claims;
 mod connections;
@@ -53,6 +54,10 @@ pub use accounts::{
 pub use auth::{
     CreatedApiToken, OpenedSession, SESSION_TTL, api_token_viewer, close_session, create_api_token,
     delete_api_token, find_credentials, list_api_tokens, open_session, session_viewer,
+};
+pub use budgets::{
+    BudgetProgress, BudgetTransactions, DEFAULT_REFERENCE_CURRENCY, NewBudgetInput, create_budget,
+    delete_budget, list_budget_transactions, list_budgets, update_budget,
 };
 pub use categories::{
     CategoryUpdate, ColorChoice, NewCategoryInput, archive_category, categorize_transaction,
@@ -96,7 +101,8 @@ pub use solde_storage::{
     AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, BankApplication,
     BankApplicationId, BankApplicationSecrets, ClaimDisposition, ClaimStatus, ConnectionSecrets,
     ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewBankApplication, NewCategorizationRule, NewConnection,
-    NewSyncJob, RuleChanges, SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob,
-    SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, UserCredentials, connect,
+    NewAccountClaim, NewAccountSource, NewBankApplication, NewBudget, NewCategorizationRule,
+    NewConnection, NewSyncJob, Page, RuleChanges, SCHEMA_VERSION, Session, Store, StoreError,
+    StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    UserCredentials, connect,
 };

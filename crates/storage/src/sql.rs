@@ -13,11 +13,12 @@ use async_trait::async_trait;
 use chrono::{NaiveDate, Utc};
 use solde_core_domain::{
     Account, AccountAccess, AccountClaimId, AccountId, AccountKind, AccountSource, Action,
-    BankApplicationId, CategorizationRule, Category, CategoryId, CategoryScope, CategorySource,
-    ClaimStatus, Connection, ConnectionId, Currency, CustomColor, Date, Household, HouseholdId,
-    Money, Permission, Role, RuleId, RuleScope, SourceState, SyncJobId, SyncJobStatus,
-    SyncSourceKind, SyncTriggerKind, Transaction, TransactionId, TransactionStatus,
-    TransferCandidate, User, UserId, normalize_iban, pair_transfers, permission_on, select_rule,
+    BankApplicationId, Budget, BudgetId, CategorizationRule, Category, CategoryId, CategoryKind,
+    CategoryScope, CategorySource, ClaimStatus, Connection, ConnectionId, Currency, CustomColor,
+    Date, Household, HouseholdId, Money, Permission, Role, RuleId, RuleScope, SourceState,
+    SyncJobId, SyncJobStatus, SyncSourceKind, SyncTriggerKind, Transaction, TransactionId,
+    TransactionStatus, TransferCandidate, User, UserId, normalize_iban, pair_transfers,
+    permission_on, select_rule,
 };
 use sqlx::{ColumnIndex, Executor, IntoArguments, Pool, Row};
 
@@ -36,13 +37,13 @@ use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewCategorizationRule, NewCategory, NewConnection,
+    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
     NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
     UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
-use crate::store::{Backend, Store};
+use crate::store::{Backend, Page, Store};
 
 /// The schema version that introduced `transfer_links`.
 const TRANSFER_LINKS_VERSION: i64 = 10;
@@ -111,6 +112,16 @@ macro_rules! transaction_columns {
          remote_id, occurrence_index, category_id, category_source"
     };
 }
+/// The same columns, qualified for a join where `budgets` shares names.
+macro_rules! joined_transaction_columns {
+    () => {
+        "t.id AS id, t.account_id AS account_id, t.booking_date AS booking_date, \
+         t.value_date AS value_date, t.amount_minor AS amount_minor, \
+         t.currency AS currency, t.label AS label, t.status AS status, \
+         t.remote_id AS remote_id, t.occurrence_index AS occurrence_index, \
+         t.category_id AS category_id, t.category_source AS category_source"
+    };
+}
 macro_rules! connection_columns {
     () => {
         "id, household_id, owner_user_id, connector_id"
@@ -125,6 +136,11 @@ macro_rules! rule_columns {
     () => {
         "id, household_id, owner_user_id, account_id, category_id, terms, match_mode, \
          CAST(priority AS BIGINT) AS priority"
+    };
+}
+macro_rules! budget_columns {
+    () => {
+        "id, user_id, category_id, currency, limit_minor"
     };
 }
 macro_rules! bank_application_columns {
@@ -193,6 +209,14 @@ fn new_id() -> u128 {
 
 fn now() -> Timestamp {
     truncate(Utc::now())
+}
+
+/// `$first, $first+1, ...` for an `IN (...)` list, in binding order.
+fn placeholders(count: usize, first: usize) -> String {
+    (0..count)
+        .map(|index| format!("${}", first + index))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Same rule as `AccountIdentity::for_account`: a blank IBAN is no IBAN.
@@ -456,6 +480,18 @@ where
                 .map_err(|_| StoreError::Corrupt("custom colour"))?,
             archived: Self::get_opt_ts(row, "archived_at")?.is_some(),
         })
+    }
+
+    fn decode_budget(row: &DB::Row) -> Result<Budget, StoreError> {
+        let currency = Currency::new(&row.try_get::<String, _>("currency")?)
+            .map_err(|_| StoreError::Corrupt("currency"))?;
+        Budget::new(
+            BudgetId::from_u128(Self::get_id(row, "id")?),
+            UserId::from_u128(Self::get_id(row, "user_id")?),
+            CategoryId::from_u128(Self::get_id(row, "category_id")?),
+            Money::from_minor(row.try_get("limit_minor")?, currency),
+        )
+        .map_err(|_| StoreError::Corrupt("budget limit"))
     }
 
     fn decode_rule(row: &DB::Row) -> Result<CategorizationRule, StoreError> {
@@ -1697,6 +1733,213 @@ where
         .collect()
     }
 
+    // --- Monthly budgets ---------------------------------------------
+
+    async fn create_budget(&self, budget: NewBudget) -> Result<Budget, StoreError> {
+        let id = new_id();
+        let mut tx = self.begin_exclusive().await?;
+        let row = sqlx::query(concat!(
+            "INSERT INTO budgets (id, user_id, category_id, currency, limit_minor, created_at) \
+             SELECT $1, $2, $3, $4, $5, $6 \
+             FROM users u JOIN categories c ON c.household_id = u.household_id \
+             WHERE u.id = $2 AND c.id = $3 \
+               AND c.kind = 'expense' AND c.archived_at IS NULL \
+             RETURNING ",
+            budget_columns!()
+        ))
+        .bind(Self::id(id))
+        .bind(Self::id(budget.user_id.as_u128()))
+        .bind(Self::id(budget.category_id.as_u128()))
+        .bind(budget.currency.as_str().to_owned())
+        .bind(budget.limit_minor)
+        .bind(Self::ts(now()))
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        let budget = Self::decode_budget(&row)?;
+        tx.commit().await?;
+        Ok(budget)
+    }
+
+    async fn list_budgets(&self, user_id: UserId) -> Result<Vec<Budget>, StoreError> {
+        sqlx::query(select!(
+            budget_columns,
+            "FROM budgets WHERE user_id = $1 ORDER BY created_at, id"
+        ))
+        .bind(Self::id(user_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(Self::decode_budget)
+        .collect()
+    }
+
+    async fn get_budget(
+        &self,
+        user_id: UserId,
+        id: BudgetId,
+    ) -> Result<Option<Budget>, StoreError> {
+        sqlx::query(select!(
+            budget_columns,
+            "FROM budgets WHERE id = $1 AND user_id = $2"
+        ))
+        .bind(Self::id(id.as_u128()))
+        .bind(Self::id(user_id.as_u128()))
+        .fetch_optional(&self.reader)
+        .await?
+        .as_ref()
+        .map(Self::decode_budget)
+        .transpose()
+    }
+
+    async fn list_budget_transactions(
+        &self,
+        user_id: UserId,
+        id: BudgetId,
+        account_ids: &[AccountId],
+        start: Date,
+        end: Option<Date>,
+        page: Page,
+    ) -> Result<Vec<Transaction>, StoreError> {
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let status_param = 3 + account_ids.len();
+        let start_param = status_param + 1;
+        let end_param = start_param + 1;
+        let limit_param = end_param + usize::from(end.is_some());
+        let offset_param = limit_param + 1;
+        let end_filter = if end.is_some() {
+            format!(" AND t.booking_date < ${end_param}")
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT {} FROM transactions t \
+             JOIN budgets b ON b.category_id = t.category_id AND b.currency = t.currency \
+             WHERE b.id = $1 AND b.user_id = $2 AND t.account_id IN ({}) \
+               AND t.status = ${status_param} AND t.amount_minor < 0 \
+               AND NOT EXISTS (SELECT 1 FROM transfer_links l \
+                               WHERE l.outflow_id = t.id OR l.inflow_id = t.id) \
+               AND t.booking_date >= ${start_param}{end_filter} \
+             ORDER BY t.booking_date DESC, t.id DESC \
+             LIMIT ${limit_param} OFFSET ${offset_param}",
+            joined_transaction_columns!(),
+            placeholders(account_ids.len(), 3),
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        query = query
+            .bind(Self::id(id.as_u128()))
+            .bind(Self::id(user_id.as_u128()));
+        for account_id in account_ids {
+            query = query.bind(Self::id(account_id.as_u128()));
+        }
+        query = query
+            .bind(status_to_text(TransactionStatus::Booked).to_owned())
+            .bind(date_to_db(start)?);
+        if let Some(end) = end {
+            query = query.bind(date_to_db(end)?);
+        }
+        query
+            .bind(i64::from(page.limit))
+            .bind(i64::from(page.offset))
+            .fetch_all(&self.reader)
+            .await?
+            .iter()
+            .map(Self::decode_transaction)
+            .collect()
+    }
+
+    async fn update_budget_limit(
+        &self,
+        user_id: UserId,
+        id: BudgetId,
+        limit_minor: i64,
+    ) -> Result<Budget, StoreError> {
+        let row = sqlx::query(concat!(
+            "UPDATE budgets SET limit_minor = $1 \
+             WHERE id = $2 AND user_id = $3 RETURNING ",
+            budget_columns!()
+        ))
+        .bind(limit_minor)
+        .bind(Self::id(id.as_u128()))
+        .bind(Self::id(user_id.as_u128()))
+        .fetch_optional(&self.writer)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        Self::decode_budget(&row)
+    }
+
+    async fn delete_budget(&self, user_id: UserId, id: BudgetId) -> Result<bool, StoreError> {
+        let result = sqlx::query("DELETE FROM budgets WHERE id = $1 AND user_id = $2")
+            .bind(Self::id(id.as_u128()))
+            .bind(Self::id(user_id.as_u128()))
+            .execute(&self.writer)
+            .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn budget_spending(
+        &self,
+        budget_ids: &[BudgetId],
+        account_ids: &[AccountId],
+        start: Date,
+        end: Option<Date>,
+    ) -> Result<HashMap<BudgetId, i128>, StoreError> {
+        if budget_ids.is_empty() || account_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        // Same overflow-free split as `booked_totals`: a plain
+        // `SUM(amount_minor)` can leave the `i64` range once amounts add up.
+        let status_param = 1 + budget_ids.len() + account_ids.len();
+        let start_param = status_param + 1;
+        let end_param = start_param + 1;
+        // A NULL parameter in `IS NULL` has no type PostgreSQL can infer, so
+        // an open-ended range simply omits the upper bound.
+        let end_filter = if end.is_some() {
+            format!(" AND t.booking_date < ${end_param}")
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT b.id AS budget_id, \
+                    CAST(SUM(t.amount_minor >> 32) AS BIGINT) AS high, \
+                    CAST(SUM(t.amount_minor & 4294967295) AS BIGINT) AS low \
+             FROM budgets b \
+             JOIN transactions t ON t.category_id = b.category_id AND t.currency = b.currency \
+             WHERE b.id IN ({}) AND t.account_id IN ({}) \
+               AND t.status = ${status_param} AND t.amount_minor < 0 \
+               AND NOT EXISTS (SELECT 1 FROM transfer_links l \
+                               WHERE l.outflow_id = t.id OR l.inflow_id = t.id) \
+               AND t.booking_date >= ${start_param}{end_filter} \
+             GROUP BY b.id",
+            placeholders(budget_ids.len(), 1),
+            placeholders(account_ids.len(), 1 + budget_ids.len()),
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for id in budget_ids {
+            query = query.bind(Self::id(id.as_u128()));
+        }
+        for id in account_ids {
+            query = query.bind(Self::id(id.as_u128()));
+        }
+        query = query
+            .bind(status_to_text(TransactionStatus::Booked).to_owned())
+            .bind(date_to_db(start)?);
+        if let Some(end) = end {
+            query = query.bind(date_to_db(end)?);
+        }
+        let rows = query.fetch_all(&self.reader).await?;
+        rows.iter()
+            .map(|row| {
+                let budget_id = BudgetId::from_u128(Self::get_id(row, "budget_id")?);
+                let high: i64 = row.try_get("high")?;
+                let low: i64 = row.try_get("low")?;
+                Ok((budget_id, (i128::from(high) << 32) + i128::from(low)))
+            })
+            .collect()
+    }
+
     // --- Categories ---------------------------------------------------
 
     async fn create_category(&self, category: NewCategory) -> Result<Category, StoreError> {
@@ -1775,6 +2018,7 @@ where
             .await?
             .ok_or(StoreError::NotFound)?;
         let current = Self::decode_category(&row)?;
+        let was_expense = current.kind == CategoryKind::Expense;
         let updated = Category {
             name: changes.name.unwrap_or(current.name),
             kind: changes.kind.unwrap_or(current.kind),
@@ -1782,6 +2026,18 @@ where
             custom_color: changes.custom_color.unwrap_or(current.custom_color),
             ..current
         };
+        if was_expense && updated.kind == CategoryKind::Income {
+            // Any member's budget on the category would become meaningless.
+            // The probe is deliberately household-wide: changing the kind is
+            // an admin action, and the refusal must hold for every member.
+            let budget = sqlx::query("SELECT 1 FROM budgets WHERE category_id = $1 LIMIT 1")
+                .bind(Self::id(updated.id.as_u128()))
+                .fetch_optional(&mut *tx)
+                .await?;
+            if budget.is_some() {
+                return Err(StoreError::CategoryInUse);
+            }
+        }
         sqlx::query(
             "UPDATE categories SET name = $1, kind = $2, color = $3, custom_color = $4 \
              WHERE id = $5",

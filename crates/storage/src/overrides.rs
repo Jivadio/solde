@@ -136,6 +136,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "transfer_links",
         sql: include_str!("../migrations/postgres/0010_transfer_links.sql"),
     },
+    Migration {
+        version: 11,
+        name: "budgets",
+        sql: include_str!("../migrations/postgres/0011_budgets.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -188,6 +193,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 10,
         name: "transfer_links",
         sql: include_str!("../migrations/sqlite/0010_transfer_links.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "budgets",
+        sql: include_str!("../migrations/sqlite/0011_budgets.sql"),
     },
 ];
 
