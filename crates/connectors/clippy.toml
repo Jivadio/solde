@@ -75,6 +75,7 @@ disallowed-methods = [
     { path = "solde_connector_sdk::http::HttpClient::replay", reason = "the HTTP client comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::LoginContext::interactive", reason = "only the sync engine builds login contexts", allow-invalid = true },
     { path = "solde_connector_sdk::LoginContext::with_redirect_target", reason = "only the sync engine builds login contexts", allow-invalid = true },
+    { path = "solde_connector_sdk::LoginContext::unattended_relogin", reason = "only the sync engine builds login contexts; tests use testkit::login_relogin", allow-invalid = true },
     { path = "solde_connector_sdk::browser::BrowserClient::new", reason = "the browser comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::browser::BrowserClient::from_env", reason = "the browser comes from the ConnectorEnv", allow-invalid = true },
     { path = "solde_connector_sdk::browser::BrowserClient::from_backend", reason = "the browser comes from the ConnectorEnv; tests use testkit::ScriptedBrowser::client", allow-invalid = true },

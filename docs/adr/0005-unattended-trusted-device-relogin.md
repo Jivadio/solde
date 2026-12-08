@@ -1,7 +1,8 @@
 # ADR-0005: Unattended Password Re-Login on a Trusted Device
 
-- Status: accepted (decided by the maintainer on 2026-12-08; not implemented,
-  and not enabled in any release until the conditions in "Activation" hold)
+- Status: accepted (decided by the maintainer on 2026-12-08; partly
+  implemented, see "Implementation", and not enabled in any release until the
+  conditions in "Activation" hold)
 - Date: 2026-12-08
 - Amends: the `Unattended` rule of [ADR-0001](0001-architecture-v1.md)
 - Builds on: [ADR-0002](0002-crypto-rotation.md) (vault and key rotation)
@@ -310,6 +311,31 @@ Negative:
   and its testkit, and one more schema change (both backends).
 - The bank's access token carries write scopes (S2 § 3). Read-only still holds
   only through the connector code and its host allow-list.
+
+## Implementation
+
+Built (schema v13):
+
+- the third `LoginContext` kind, `LoginContext::unattended_relogin`, with
+  `Capabilities::unattended_relogin`, `record_password_only_step`,
+  `record_password_accepted` and the `ReloginLedger` the engine implements;
+  the testkit's `login_relogin` and `RecordingLedger`
+  ([writing-a-connector.md § 4](../connectors/writing-a-connector.md#4-2fa-the-one-rule-you-must-not-break));
+- the per-job `sent` / `accepted` markers (`sync_jobs.relogin_marker`,
+  `Store::mark_sync_job_relogin`, fenced by the job's token), the § 3
+  outcomes and the fail-closed reclaim
+  ([engine.md](../sync/engine.md#unattended-re-login-adr-0005));
+- the `relogin` vault domain and its column (`bank_connections.sealed_relogin`,
+  both migrations), erased as § 4 lists, and covered by the rotation flow;
+- the owner's opt-in as engine methods (`SyncEngine::set_unattended_relogin`,
+  `unattended_relogin_enabled`);
+- Fake Bank declares the capability and shows the flow with its `relogin*`
+  fixtures.
+
+Not built yet: the opt-in in the API (browser session only) and the web app,
+the "device trust expired" reason on `needs_user_action` (today such a job
+reports the generic strong-authentication reason), and the Banque Populaire
+connector.
 
 ## Follow-ups
 

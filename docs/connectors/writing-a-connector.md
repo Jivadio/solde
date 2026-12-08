@@ -167,7 +167,8 @@ Data rules:
   `ctx.challenge` always returns `ScaRequired`. A connector therefore cannot
   start a password login, the usual OTP trigger, by construction.
 
-**Trusted-device re-login (decided, not implemented yet).**
+**Trusted-device re-login (implemented in the SDK and the engine; no bank
+connector declares it yet).**
 [ADR-0005](../adr/0005-unattended-trusted-device-relogin.md) amends the
 Unattended rule for banks whose session cannot outlive a schedule (Banque
 Populaire, [S2](../spikes/S2-banque-populaire.md)). It adds a third context,
@@ -175,8 +176,13 @@ Populaire, [S2](../spikes/S2-banque-populaire.md)). It adds a third context,
 sealed blob) but still no interaction. The engine builds it only for a
 scheduled sync, of a connector whose manifest declares the capability, on a
 connection whose owner opted in, when the saved session carries a device
-identity the bank already trusts. Never for MCP or API-token syncs. In that
-context your connector:
+identity the bank already trusts. Never for MCP or API-token syncs.
+
+You declare it with `Capabilities::none()....with_unattended_relogin()`, and
+recognise the context with `ctx.is_relogin()` (it is also
+`ctx.is_unattended()`, and `ctx.credentials()` is `Some` with the identifier
+and password only). Fake Bank's `relogin` is the reference. In that context
+your connector:
 
 - reads the bank's announced next step, with requests **not** marked
   `triggers_sca()`, **before** sending the password, and returns
@@ -184,12 +190,14 @@ context your connector:
   password alone (or if reading it needs a marked request);
 - sends the password submit as the **only** marked request the context lets
   through: recording on the context that the next step is the password alone
-  lets exactly **one** password submit through `ctx.send` per job, the engine's
+  (`ctx.record_password_only_step()`) lets exactly **one** password submit
+  through `ctx.send` per job, the engine's
   retries and a reclaim after a restart included (the engine records
   "password sent" on the job before the submit leaves, and refuses the submit
   if it cannot);
 - records on the context that the bank accepted the password, as soon as it
-  recognises the answer as a success;
+  recognises the answer as a success (`ctx.record_password_accepted().await?`),
+  and stops if that fails;
 - stops at once with `ScaRequired` if a second factor shows up after the
   password, and with `AuthFailed` if the password is refused: a wrong attempt
   can lock the user's online access;
@@ -204,8 +212,8 @@ context your connector:
   [ADR-0005 § 5](../adr/0005-unattended-trusted-device-relogin.md#5-activation-the-three-conditions-of-the-conditional-go)
   before the capability is enabled in a release.
 
-Until the SDK ships that context, every unattended context holds no
-credentials, as described above, and no connector declares the capability.
+A connector that does not declare the capability never gets this context:
+its unattended context holds no credentials, as described above.
 
 **Redirect consent** (Enable Banking style) is available in the SDK: the
 app gives an interactive context a `RedirectTarget` (its callback URL and a
@@ -406,6 +414,14 @@ Copy `crates/connectors/fake-bank/tests/connector.rs` and keep each check:
 - identical twins kept (`assert_twins_preserved`) and ids stable across runs
   (`assert_ids_stable`);
 - a pending transaction becoming booked (`assert_pending_became_booked`);
+- if you declare `unattended_relogin`: `testkit::login_relogin` with a
+  `RecordingLedger` (it checks no challenge, no refused marked request, at
+  most one password submit and its marker first) for an expired session (one
+  submit, accepted), a second factor announced (no submit), one after the
+  password (`ScaRequired`), a refused password (`AuthFailed`), a ledger that
+  cannot commit a marker (`RecordingLedger::refusing_sent` /
+  `refusing_accepted`), no trusted device (nothing sent), and the canary in
+  the logs;
 - edge cases: an empty page, broken pagination, an unknown currency, a
   rejected code.
 

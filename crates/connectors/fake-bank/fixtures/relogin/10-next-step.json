@@ -1,0 +1,4 @@
+{
+  "request": { "method": "GET", "path": "/api/login/next-step" },
+  "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "factors": ["password"] } }
+}

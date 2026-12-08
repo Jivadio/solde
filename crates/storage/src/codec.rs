@@ -9,6 +9,7 @@ use solde_core_domain::{
 };
 
 use crate::StoreError;
+use crate::model::ReloginMarker;
 
 pub(crate) fn role_to_text(role: Role) -> &'static str {
     match role {
@@ -145,6 +146,21 @@ pub(crate) fn sync_source_from_text(text: &str) -> Result<SyncSourceKind, StoreE
         "direct" => Ok(SyncSourceKind::Direct),
         "enable_banking" => Ok(SyncSourceKind::EnableBanking),
         _ => Err(StoreError::Corrupt("connection sync source")),
+    }
+}
+
+pub(crate) fn relogin_marker_to_text(marker: ReloginMarker) -> &'static str {
+    match marker {
+        ReloginMarker::Sent => "sent",
+        ReloginMarker::Accepted => "accepted",
+    }
+}
+
+pub(crate) fn relogin_marker_from_text(text: &str) -> Result<ReloginMarker, StoreError> {
+    match text {
+        "sent" => Ok(ReloginMarker::Sent),
+        "accepted" => Ok(ReloginMarker::Accepted),
+        _ => Err(StoreError::Corrupt("sync job relogin marker")),
     }
 }
 

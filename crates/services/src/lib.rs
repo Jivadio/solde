@@ -103,8 +103,8 @@ pub use solde_storage::{
     BankApplicationId, BankApplicationSecrets, BudgetTransactionsQuery, ClaimDisposition,
     ClaimStatus, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
     InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewBankApplication, NewBudget,
-    NewCategorizationRule, NewConnection, NewSyncJob, Page, RuleChanges, SCHEMA_VERSION, Session,
-    Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome,
-    SyncSchedule, Timestamp, TransactionCategoryFilter, TransactionCursor, TransactionListFilters,
-    UserCredentials, connect,
+    NewCategorizationRule, NewConnection, NewSyncJob, Page, ReloginMarker, RuleChanges,
+    SCHEMA_VERSION, Session, Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, TransactionCategoryFilter, TransactionCursor,
+    TransactionListFilters, UserCredentials, connect,
 };

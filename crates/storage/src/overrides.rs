@@ -146,6 +146,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "transaction_pagination",
         sql: include_str!("../migrations/postgres/0012_transaction_pagination.sql"),
     },
+    Migration {
+        version: 13,
+        name: "unattended_relogin",
+        sql: include_str!("../migrations/postgres/0013_unattended_relogin.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -208,6 +213,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 12,
         name: "transaction_pagination",
         sql: include_str!("../migrations/sqlite/0012_transaction_pagination.sql"),
+    },
+    Migration {
+        version: 13,
+        name: "unattended_relogin",
+        sql: include_str!("../migrations/sqlite/0013_unattended_relogin.sql"),
     },
 ];
 
