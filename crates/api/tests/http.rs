@@ -1370,7 +1370,8 @@ async fn all_transactions_follow_visibility(api: &TestApi) {
     assert_eq!(mismatched.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(mismatched.code(), "invalid_cursor");
 
-    // A personal category filters only for its owner.
+    // A personal category filters only for its owner, but every reader of a
+    // transaction still sees the category on it.
     let created = api
         .send(
             Req::post(
@@ -1382,18 +1383,31 @@ async fn all_transactions_follow_visibility(api: &TestApi) {
         .await;
     assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
     let category = created.body["id"].as_str().expect("id").to_owned();
-    let shared_id = first.body["transactions"][0]["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    let categorized = api
-        .send(
-            Req::new(Method::PATCH, &format!("/api/v1/transactions/{shared_id}"))
-                .cookie(&alice)
-                .json(json!({"category_id": category})),
-        )
+    let listed = api
+        .send(Req::get("/api/v1/transactions").cookie(&alice))
         .await;
-    assert_eq!(categorized.status, StatusCode::OK, "{:?}", categorized.body);
+    let row_id = |label: &str| {
+        listed.body["transactions"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["label"] == label)
+            .and_then(|row| row["id"].as_str())
+            .expect("row id")
+            .to_owned()
+    };
+    let private_id = row_id("Fake Alice only");
+    let shared_id = row_id("Fake shared middle");
+    for id in [&private_id, &shared_id] {
+        let categorized = api
+            .send(
+                Req::new(Method::PATCH, &format!("/api/v1/transactions/{id}"))
+                    .cookie(&alice)
+                    .json(json!({"category_id": category})),
+            )
+            .await;
+        assert_eq!(categorized.status, StatusCode::OK, "{:?}", categorized.body);
+    }
 
     let alice_filtered = api
         .send(Req::get(&format!("/api/v1/transactions?category_id={category}")).cookie(&alice))
@@ -1404,8 +1418,27 @@ async fn all_transactions_follow_visibility(api: &TestApi) {
             .as_array()
             .expect("rows")
             .len(),
-        1
+        2
     );
+
+    // Bob sees Alice's personal category on the shared row, never her private
+    // one, and cannot use the category as a filter.
+    let bob_list = api
+        .send(Req::get("/api/v1/transactions").cookie(&bob))
+        .await;
+    assert_eq!(bob_list.status, StatusCode::OK);
+    let bob_rows = bob_list.body["transactions"].as_array().expect("rows");
+    let shared_row = bob_rows
+        .iter()
+        .find(|row| row["id"] == shared_id.as_str())
+        .expect("the shared row");
+    assert_eq!(shared_row["category"]["id"], category.as_str());
+    assert_eq!(shared_row["category"]["scope"], "personal");
+    assert!(
+        bob_rows.iter().all(|row| row["id"] != private_id.as_str()),
+        "Alice's private row never reaches Bob"
+    );
+
     let bob_filtered = api
         .send(Req::get(&format!("/api/v1/transactions?category_id={category}")).cookie(&bob))
         .await;
