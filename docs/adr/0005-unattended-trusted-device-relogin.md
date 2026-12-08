@@ -55,9 +55,13 @@ only when, all of the following hold:
    re-login: the first trust is always created by an interactive sync of the
    owner, with the owner approving the second factor.
 4. **The bank announces no second factor before the password is sent.** The
-   connector reads the bank's announcement of the next step first. If it
-   names anything other than the password alone, the connector stops there
-   (see § 3). It never sends the password and then looks.
+   connector reads the bank's announcement of the next step first, and only
+   through requests **not** marked `triggers_sca()`, which cannot make the
+   bank send a second factor. If it names anything other than the password
+   alone, the connector stops there (see § 3). It never sends the password and
+   then looks. The password submit is the only marked request the re-login
+   context lets through (§ 2); if reading the announcement needs a marked
+   request, the connector cannot re-login and returns `ScaRequired`.
 5. **The trigger is the schedule.** Scheduled syncs may re-login. A retry
    of a scheduled job, or its reclaim after a lost lease, a restart or a
    shutdown, may re-login only while the job holds no "password sent" marker
@@ -83,12 +87,19 @@ ADR adds a third, **unattended re-login**, built by the engine only under § 1:
   connection's interactive credentials;
 - `ctx.challenge(..)` always returns `ScaRequired`, as in unattended mode;
 - `redirect_target()` is `None`;
-- a request marked `triggers_sca()` goes through `ctx.send` only after the
-  connector has recorded, on the context, that the bank's announced next step
-  is the password alone; it then lets **one** password submit through and
-  refuses every further marked request. The SDK cannot read the bank's
-  protocol, so whether the connector records that fact honestly is checked in
-  review and by the connector's tests, as request marking is today;
+- the connector reads the bank's announced next step with requests **not**
+  marked `triggers_sca()` only. The one marked request the context lets
+  through is the password submit, and it is the one the write-ahead
+  "password sent" marker below covers: a marked request goes through
+  `ctx.send` only after the connector has recorded, on the context, that the
+  announced next step is the password alone; the context then lets **one**
+  password submit through and refuses every other marked request, before or
+  after it. A bank whose announcement can only be read with a marked request
+  cannot re-login: the connector returns `ScaRequired`. The SDK cannot read
+  the bank's protocol, so whether the connector records that fact honestly,
+  and whether its unmarked requests really send nothing to the user, is
+  checked in review and by the connector's tests, as request marking is
+  today;
 - the budget is **one password submit per job**, the engine's retries and a
   reclaim after a lost lease, a restart or a shutdown included, not one per
   run. The job's marker is therefore **written ahead**: an aborted run never
@@ -207,7 +218,13 @@ in that study. For Banque Populaire they are the open items of
    device, the bank's first step must say that a second factor will follow,
    before the password is sent (`bp-spike relogin`). If the Sécur'Pass only
    shows up after the password, the conditional go fails: an unattended run
-   could not stop without pushing a notification to the owner's phone.
+   could not stop without pushing a notification to the owner's phone. The
+   same run must also show that, on an untrusted device, the first
+   `authenticate` call (the one that carries the announcement, in its
+   `MetadataCallback.factors`, S2 § 2.1 step 5) sends nothing to the owner's
+   phone: only then may the connector send it **unmarked** in the re-login
+   context (§ 1.4, § 2). Until that is proven, S2 § 3 marks it
+   `triggers_sca()` as a precaution, and the re-login context refuses it.
 2. **The keypad images are stable per digit.** The same digit must give the
    same image across sessions (`login` / `relogin` hashes); otherwise the
    password cannot be typed without the user.
@@ -252,9 +269,8 @@ there.
   the maintainer: Banque Populaire would have no direct automatic sync).
 - **Reuse `sealed_credentials`** for unattended logins (rejected: the
   interactive login fields, not just a signing key, would become openable by
-  every scheduled run; a
-  separate blob under its own domain keeps the unattended path narrow and lets
-  the opt-in erase exactly what it created).
+  every scheduled run; a separate blob under its own domain keeps the
+  unattended path narrow and lets the opt-in erase exactly what it created).
 - **Keep the bank session alive** by pinging it every few minutes (rejected:
   it fights the bank's 10-minute idle limit and 4-hour cap, and still dies at
   4 hours).

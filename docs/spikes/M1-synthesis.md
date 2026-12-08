@@ -66,10 +66,10 @@ the others are still open.
    - A scheduled sync may log in again with the password, with no second
      factor, only on a device the bank already trusts, for a connection whose
      owner opted in. The password is sealed by `solde-secrets` under its own
-     AAD domain, never reaches the API or MCP, and is erased when the option
-     is turned off or the connection goes away. If the bank announces a second
-     factor, the unattended run stops before the password, the job waits for
-     the owner and the owner is notified.
+     AAD domain, never reaches the API or MCP, and is erased in the cases
+     listed in [ADR-0005 § 4](../adr/0005-unattended-trusted-device-relogin.md#4-custody-of-the-password).
+     If the bank announces a second factor, the unattended run stops before
+     the password, the job waits for the owner and the owner is notified.
    - This is a **conditional go**: no release enables it before the probe
      proves three facts (a second factor is announced before the password;
      keypad images are stable per digit; device trust lasts long enough),

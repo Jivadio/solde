@@ -178,11 +178,13 @@ connection whose owner opted in, when the saved session carries a device
 identity the bank already trusts. Never for MCP or API-token syncs. In that
 context your connector:
 
-- reads the bank's announced next step **before** sending the password, and
-  returns `ScaRequired` without sending the password if it names more than
-  the password alone;
-- records on the context that the next step is the password alone, which lets
-  exactly **one** password submit through `ctx.send` per job, the engine's
+- reads the bank's announced next step, with requests **not** marked
+  `triggers_sca()`, **before** sending the password, and returns
+  `ScaRequired` without sending the password if it names more than the
+  password alone (or if reading it needs a marked request);
+- sends the password submit as the **only** marked request the context lets
+  through: recording on the context that the next step is the password alone
+  lets exactly **one** password submit through `ctx.send` per job, the engine's
   retries and a reclaim after a restart included (the engine records
   "password sent" on the job before the submit leaves, and refuses the submit
   if it cannot);

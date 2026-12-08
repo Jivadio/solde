@@ -269,7 +269,9 @@ What the measurements settle:
   `ctx.send`; Sécur'Pass is `Challenge::AppValidation` plus a poll at the
   interval the bank announces. The probe already does exactly this with the
   real SDK. An unattended context refuses both requests before they leave the
-  machine.
+  machine, and so does the re-login context of
+  [ADR-0005](../adr/0005-unattended-trusted-device-relogin.md) for the first
+  call, as long as it stays marked (§ 7 item 1).
 - **The keypad needs no browser.** The ten images arrive in JSON, and the
   password goes back as key ids. A connector maps each image to its digit
   (the probe asks the user for positions instead, which is fine for a spike and
@@ -449,7 +451,12 @@ answers only.
    shows up *after* the password, condition 1 fails and so does the
    conditional go. The older flow did expose it up front (a security level
    read before the password) **[woob]**; the IAG tree has not been seen doing
-   it yet.
+   it yet. Same run: on an untrusted device, does the first `authenticate`
+   call (the one that carries `MetadataCallback.factors`) push anything to the
+   user's phone? If it does not, a re-login can send it unmarked
+   ([ADR-0005 § 5](../adr/0005-unattended-trusted-device-relogin.md#5-activation-the-three-conditions-of-the-conditional-go),
+   condition 1); until then § 3 keeps it `triggers_sca()`, and the re-login
+   context refuses it.
 2. **Are the keypad images stable per digit?** — the same ten images in every
    session (in any order) mean a connector can type the password from a
    mapping learned once; changing images mean it would have to recognise the
