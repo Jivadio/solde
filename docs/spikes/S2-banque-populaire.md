@@ -5,6 +5,11 @@
 `spikes/banque-populaire/` turns each measurement into a repeatable command;
 the rows marked **[to measure]** wait for its runs (§ 7).*
 
+*Decision (2026-12-08): the maintainer amended the `Unattended` rule by
+[ADR-0005](../adr/0005-unattended-trusted-device-relogin.md), which opens the
+conditional go of § 0. Its three conditions (§ 7, items 1 to 3) still have to
+be proven before a release enables the unattended re-login.*
+
 Provenance: the protocol notes come from four sources, tagged where they are
 used:
 
