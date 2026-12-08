@@ -26,7 +26,10 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use solde_api::{ApiConfig, BoxFuture, SetupCode, SyncBackend, TrustedProxies};
-use solde_core_domain::{BankApplicationId, ConnectionId};
+use solde_core_domain::{
+    AccountId, BankApplicationId, ConnectionId, Currency, Date, HouseholdId, Money,
+    TransactionStatus, UserId,
+};
 use solde_services::{
     BankApplication, IncomingTransaction, NewBankApplication, NewConnection, Store,
     default_schedule,
@@ -3692,4 +3695,159 @@ async fn the_consent_callback_is_public_and_neutral() {
         .await;
     assert_eq!(unwired.status, StatusCode::NOT_FOUND);
     assert_eq!(unwired.code(), "not_found");
+}
+
+// --- Manual benchmark --------------------------------------------------
+
+/// Manual benchmark, not part of CI: p95 of a 100-row page of
+/// `GET /transactions` over 50,000 transactions, for a warm first page, the
+/// uncategorized filter, a date range and a deep page (~10,000 rows in).
+/// It runs in-process against a local database, so it measures the route,
+/// not network or a cold cache.
+///
+/// ```sh
+/// cargo test --release -p solde-api --test http bench_all_transactions_ \
+///   -- --ignored --nocapture
+/// ```
+#[ignore = "manual 50,000-row benchmark"]
+#[tokio::test]
+async fn bench_all_transactions_sqlite() {
+    let Some(api) = TestApi::open(Db::Sqlite, Default::default()).await else {
+        return;
+    };
+    bench_all_transactions(&api).await;
+    api.finish().await;
+}
+
+/// The same benchmark on PostgreSQL; skipped without
+/// `SOLDE_TEST_DATABASE_URL`, like every other PostgreSQL test.
+#[ignore = "manual 50,000-row benchmark"]
+#[tokio::test]
+async fn bench_all_transactions_postgres() {
+    let Some(api) = TestApi::open(Db::Postgres, Default::default()).await else {
+        return;
+    };
+    bench_all_transactions(&api).await;
+    api.finish().await;
+}
+
+async fn bench_all_transactions(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let account = api.create_account(&alice, "Fake benchmark account").await;
+    let me = api.send(Req::get("/api/v1/me").cookie(&alice)).await;
+    let user: UserId = me.body["user"]["id"]
+        .as_str()
+        .expect("user id")
+        .parse()
+        .expect("user id");
+    let household: HouseholdId = me.body["household"]["id"]
+        .as_str()
+        .expect("household id")
+        .parse()
+        .expect("household id");
+    let account_id: AccountId = account.parse().expect("account id");
+    let connection = api
+        .store
+        .create_connection(NewConnection {
+            household_id: household,
+            owner_user_id: user,
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+
+    let start = Date::from_ymd(2024, 1, 1).expect("date");
+    let covered = start.checked_add_days(700).expect("date");
+    let rows: Vec<IncomingTransaction> = (0..50_000)
+        .map(|i| IncomingTransaction {
+            remote_id: Some(format!("bench-{i}")),
+            occurrence_index: Some(0),
+            booking_date: start.checked_add_days(i % 700).expect("booking date"),
+            value_date: None,
+            amount: Money::from_minor(-(1_000 + i64::from(i)), Currency::EUR),
+            label: format!("Fake benchmark {i}"),
+            status: TransactionStatus::Booked,
+        })
+        .collect();
+    let seeding = std::time::Instant::now();
+    api.store
+        .ingest_transactions(
+            connection.id,
+            account_id,
+            rows,
+            start,
+            covered,
+            chrono::Utc::now(),
+        )
+        .await
+        .expect("seed");
+    println!("seeded 50,000 rows in {:?}", seeding.elapsed());
+
+    page_p95(api, &alice, "any", "").await;
+    page_p95(api, &alice, "uncategorized", "&uncategorized=true").await;
+    page_p95(
+        api,
+        &alice,
+        "date range",
+        "&date_from=2024-10-01&date_to=2025-06-30",
+    )
+    .await;
+
+    // A page deep in the walk: follow 100 cursors, then time that page.
+    let mut cursor: Option<String> = None;
+    for _ in 0..100 {
+        let path = match &cursor {
+            Some(value) => format!(
+                "/api/v1/transactions?limit=100&cursor={}",
+                query_value(value)
+            ),
+            None => "/api/v1/transactions?limit=100".to_owned(),
+        };
+        let res = api.send(Req::get(&path).cookie(&alice)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        cursor = res.body["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if let Some(deep) = cursor {
+        let query = format!("&cursor={}", query_value(&deep));
+        page_p95(api, &alice, "deep page", &query).await;
+    }
+}
+
+/// Percent-encodes one query value. Cursors only carry ASCII, but encoding
+/// keeps the benchmark honest if their alphabet ever changes.
+fn query_value(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Times `rounds` identical 100-row requests and prints p50/p95/max.
+async fn page_p95(api: &TestApi, alice: &str, label: &str, query: &str) {
+    let path = format!("/api/v1/transactions?limit=100{query}");
+    let mut times = Vec::with_capacity(30);
+    for _ in 0..30 {
+        let began = std::time::Instant::now();
+        let res = api.send(Req::get(&path).cookie(alice)).await;
+        times.push(began.elapsed());
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    }
+    times.sort();
+    let rank = (times.len() * 95).div_ceil(100);
+    println!(
+        "{label}: p50={:?} p95={:?} max={:?}",
+        times[times.len() / 2],
+        times[rank - 1],
+        times.last().expect("times")
+    );
 }
