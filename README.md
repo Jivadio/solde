@@ -36,7 +36,7 @@ Solde **reads** your accounts and never moves money: no transfers, no payments. 
 | Bank | Direct connector | Enable Banking | File import | V1 route | Status |
 |------|------------------|----------------|-------------|----------|--------|
 | Trade Republic (incl. positions) | Go, with a sign-in again about every 24 hours ([study](docs/spikes/S1-trade-republic.md)) | Alternative; coverage to confirm, no labels and likely no positions | Statements (planned) | **Direct** | Go |
-| Banque Populaire (BPCE) | Works for syncs you start; unattended syncs fail the current rule ([study](docs/spikes/S2-banque-populaire.md)) | Covered | OFX/CSV (planned) | **Direct or Enable Banking**, decision pending | Open: maintainer decision, waiver drafted |
+| Banque Populaire (BPCE) | Works for syncs you start; scheduled syncs may sign in again with your password on a device the bank already trusts, if you opt in ([study](docs/spikes/S2-banque-populaire.md), [ADR-0005](docs/adr/0005-unattended-trusted-device-relogin.md)) | Covered | OFX/CSV (planned) | **Direct**, Enable Banking if a condition fails | Conditional go: three facts still to prove |
 | La Banque Postale | Protocol documented ([notes](docs/connectors/banque-postale/protocol.md)), no go/no-go yet | Alternative; coverage to confirm | OFX/CSV (planned) | Undecided | Feasibility study pending |
 
 The go/no-go matrix and its open decisions are in [docs/spikes/M1-synthesis.md](docs/spikes/M1-synthesis.md); waivers live in [docs/release/waivers.md](docs/release/waivers.md). Nothing in this table is built yet: it says which route each bank is planned to take in V1.

@@ -167,6 +167,46 @@ Data rules:
   `ctx.challenge` always returns `ScaRequired`. A connector therefore cannot
   start a password login, the usual OTP trigger, by construction.
 
+**Trusted-device re-login (decided, not implemented yet).**
+[ADR-0005](../adr/0005-unattended-trusted-device-relogin.md) amends the
+Unattended rule for banks whose session cannot outlive a schedule (Banque
+Populaire, [S2](../spikes/S2-banque-populaire.md)). It adds a third context,
+**unattended re-login**: credentials (identifier and password, from their own
+sealed blob) but still no interaction. The engine builds it only for a
+scheduled sync, of a connector whose manifest declares the capability, on a
+connection whose owner opted in, when the saved session carries a device
+identity the bank already trusts. Never for MCP or API-token syncs. In that
+context your connector:
+
+- reads the bank's announced next step, with requests **not** marked
+  `triggers_sca()`, **before** sending the password, and returns
+  `ScaRequired` without sending the password if it names more than the
+  password alone (or if reading it needs a marked request);
+- sends the password submit as the **only** marked request the context lets
+  through: recording on the context that the next step is the password alone
+  lets exactly **one** password submit through `ctx.send` per job, the engine's
+  retries and a reclaim after a restart included (the engine records
+  "password sent" on the job before the submit leaves, and refuses the submit
+  if it cannot);
+- records on the context that the bank accepted the password, as soon as it
+  recognises the answer as a success;
+- stops at once with `ScaRequired` if a second factor shows up after the
+  password, and with `AuthFailed` if the password is refused: a wrong attempt
+  can lock the user's online access;
+- knows that any other answer to the password submit (`Network`,
+  `RateLimited`, an answer it does not recognise), or a run aborted before
+  the success was recorded, ends the job without retry and switches re-login
+  off, as a refusal does: the engine never sends the password a second time
+  on its own. Once the submit is accepted, later errors follow the normal
+  retry table, and those retries reuse the opened session with no second
+  submit;
+- proves, in its `protocol.md`, the three facts of
+  [ADR-0005 § 5](../adr/0005-unattended-trusted-device-relogin.md#5-activation-the-three-conditions-of-the-conditional-go)
+  before the capability is enabled in a release.
+
+Until the SDK ships that context, every unattended context holds no
+credentials, as described above, and no connector declares the capability.
+
 **Redirect consent** (Enable Banking style) is available in the SDK: the
 app gives an interactive context a `RedirectTarget` (its callback URL and a
 single-use `state`). Build the consent URL from `ctx.redirect_target()`, ask

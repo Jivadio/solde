@@ -3,7 +3,8 @@
 *Milestone M1 of the V1 plan (issue #38). Status: written on 2026-12-01 from the
 reports in this folder. This page adds no measurement of its own: every verdict
 below is quoted from its report, and where a report leaves the decision to the
-maintainer, it stays open here.*
+maintainer, it stays open here until the maintainer takes it (decision 1, taken
+on 2026-12-08, § 3).*
 
 M1 asks for seven reports with an explicit decision, a waiver in
 [`docs/release/waivers.md`](../release/waivers.md) for every no-go, and the
@@ -23,7 +24,7 @@ plan and carries no S number.
 | Spike | Subject | Report | Verdict, as the report states it |
 |---|---|---|---|
 | S1 | Trade Republic | [S1-trade-republic.md](S1-trade-republic.md) | **Go, with a daily re-authentication** (§ 0): login, 2FA, positions, history and quotes work with no anti-bot bypass; the session lasts about 24 h, then the connection owner has to sign in again. |
-| S2 | Banque Populaire | [S2-banque-populaire.md](S2-banque-populaire.md) | **No-go under the current rule, with a conditional go that only the maintainer can open** (§ 0). Login, keypad, Sécur'Pass, accounts and transactions work; the `Unattended` criterion (AC3) fails. |
+| S2 | Banque Populaire | [S2-banque-populaire.md](S2-banque-populaire.md) | **No-go under the current rule, with a conditional go that only the maintainer can open** (§ 0). Login, keypad, Sécur'Pass, accounts and transactions work; the `Unattended` criterion (AC3) fails. The maintainer opened the conditional go on 2026-12-08 ([ADR-0005](../adr/0005-unattended-trusted-device-relogin.md)). |
 | S3 | — | **missing** | No report in the repository carries this number. |
 | S4 | — | **missing** | No report in the repository carries this number. |
 | S5 | One SQLx store for PostgreSQL and SQLite | [S5-sqlx-dual-backend.md](S5-sqlx-dual-backend.md) | **Go for A1** (one generic `Store`); plan B (SeaORM) is not needed. |
@@ -51,30 +52,39 @@ not assign them a number or a verdict they do not state.
 | Bank | Direct connector | Enable Banking | Decision |
 |---|---|---|---|
 | Trade Republic | **Go**, re-authentication about every 24 h (S1) | Coverage row **[to confirm]**; the integration returns no label and, inferred, no positions ([enable-banking.md § 5](enable-banking.md)) | **Go.** The plan is not re-opened. |
-| Banque Populaire | Works for user-initiated syncs; **AC3 not met under the current rule** (S2) | Covered: regional brands read as integrated ([enable-banking.md § 5](enable-banking.md)) | **Open — maintainer decision** (§ 3). |
+| Banque Populaire | Works for user-initiated syncs; **AC3 not met under the ADR-0001 rule** (S2) | Covered: regional brands read as integrated ([enable-banking.md § 5](enable-banking.md)) | **Conditional go** (§ 3, decision 1): rule amended by [ADR-0005](../adr/0005-unattended-trusted-device-relogin.md) on 2026-12-08; enabled in a release only once S2's three conditions are proven. |
 | La Banque Postale | Protocol documented (T1), **no go/no-go report** | Coverage row **[to confirm]** ([enable-banking.md § 10](enable-banking.md), item 11) | **Open — no report.** |
 
 ## 3. Open decisions
 
-These are listed, not taken. Each one names the report that hands it over.
+These are listed as each report handed them over. Decision 1 has been taken;
+the others are still open.
 
 1. **Banque Populaire: keep the `Unattended` rule, or amend it by ADR**
-   ([S2 § 0, § 6](S2-banque-populaire.md)).
-   - **If the rule stays:** AC3 is not met for the direct Banque Populaire
-     connector; the waiver drafted in
-     [`waivers.md`](../release/waivers.md#banque-populaire-direct-connector)
-     takes effect; Banque Populaire users get automatic syncs through Enable
-     Banking; M5b is triggered for them. A direct connector may still exist for
-     user-initiated syncs only.
-   - **If an ADR amends the rule** to allow an unattended password re-login on
-     a device the bank already trusts: a **conditional go**, which holds only
-     if the probe proves three facts (a second factor is announced before the
-     password; keypad images are stable per digit; device trust lasts long
-     enough), and the ADR defines how the password is held.
+   ([S2 § 0, § 6](S2-banque-populaire.md)). **Taken on 2026-12-08: the rule
+   is amended** by [ADR-0005](../adr/0005-unattended-trusted-device-relogin.md).
+   - A scheduled sync may log in again with the password, with no second
+     factor, only on a device the bank already trusts, for a connection whose
+     owner opted in. The password is sealed by `solde-secrets` under its own
+     AAD domain, never reaches the API or MCP, and is erased in the cases
+     listed in [ADR-0005 § 4](../adr/0005-unattended-trusted-device-relogin.md#4-custody-of-the-password).
+     If the bank announces a second factor, the unattended run stops before
+     the password, the job waits for the owner and the owner is notified.
+   - This is a **conditional go**: no release enables it before the probe
+     proves three facts (a second factor is announced before the password;
+     keypad images are stable per digit; device trust lasts long enough),
+     [ADR-0005 § 5](../adr/0005-unattended-trusted-device-relogin.md#5-activation-the-three-conditions-of-the-conditional-go).
+   - The waiver drafted for the other outcome is dropped from
+     [`waivers.md`](../release/waivers.md). It comes back only if condition 1
+     or 2 fails, or condition 3 if the maintainer judges the device trust too
+     short; then Banque Populaire users get automatic syncs through
+     Enable Banking and M5b is triggered for them.
 2. **M5b trigger.** M1's rule triggers M5b at the first no-go. No no-go is
-   final yet: S1 is a go, and S2's no-go depends on decision 1. M5b is
-   therefore **not triggered yet**; it is triggered by decision 1 if the rule
-   stays, or by a future no-go for La Banque Postale.
+   final yet: S1 is a go, and decision 1 gave S2 a conditional go. M5b is
+   therefore **not triggered yet**; it is triggered if condition 1 or 2 of
+   ADR-0005 fails for Banque Populaire (or condition 3, if the maintainer
+   judges the device trust too short), or by a future no-go for La Banque
+   Postale.
 3. **La Banque Postale.** No go/no-go report exists. The maintainer's live run
    of the protocol is pending.
 4. **S3 and S4.** Two of the seven reports are missing (§ 1).
