@@ -332,10 +332,18 @@ Built (schema v13):
 - Fake Bank declares the capability and shows the flow with its `relogin*`
   fixtures.
 
+- the Banque Populaire connector's re-login
+  ([protocol.md § 6](../connectors/banque-populaire/protocol.md#6-unattended-re-login-adr-0005)):
+  the first step read before the password, a stop on anything but the
+  password alone or on a keypad it cannot read, one marked submit, the
+  acceptance recorded first. It is **switched off**
+  (`RELOGIN_ACTIVATED = false`): its manifest does not declare the capability
+  until the three facts of § 5 are recorded here, and turning it on is also
+  what sends the first `authenticate` call unmarked.
+
 Not built yet: the opt-in in the API (browser session only) and the web app,
-the "device trust expired" reason on `needs_user_action` (today such a job
-reports the generic strong-authentication reason), and the Banque Populaire
-connector.
+and the "device trust expired" reason on `needs_user_action` (today such a job
+reports the generic strong-authentication reason).
 
 ## Follow-ups
 
@@ -348,5 +356,5 @@ connector.
   vault domain and its column (both migrations, schema parity, rotation);
   the per-connection opt-in in the API and the web app; the
   "device trust expired" reason on `needs_user_action`; the Banque Populaire
-  connector.
+  connector (built, switched off, see "Implementation").
 - `docs/security-model.md` gains the custody rules once the column exists.

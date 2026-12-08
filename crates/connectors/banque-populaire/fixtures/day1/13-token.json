@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/api/oauth/v2/token"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "access_token": "tok-CANARY-7f3a9c",
+      "expires_in": 269,
+      "scope": "fake"
+    }
+  }
+}

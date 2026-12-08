@@ -1,0 +1,872 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=0&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-chk-0001"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-total-count": "55"
+    },
+    "body": {
+      "data": [
+        {
+          "id": "tx-chk-0000",
+          "amount": 2150,
+          "currency": "EUR",
+          "text": "SALARY ACME CORP",
+          "date": "2026-01-14T00:00:00",
+          "dueDate": "2026-01-14T00:00:00",
+          "originalDate": "2026-01-14T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-14",
+            "originalText": "SALARY ACME CORP"
+          }
+        },
+        {
+          "id": "tx-chk-0001",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2026-01-14T00:00:00",
+          "dueDate": "2026-01-14T00:00:00",
+          "originalDate": "2026-01-14T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-14",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0002",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2026-01-13T00:00:00",
+          "dueDate": "2026-01-13T00:00:00",
+          "originalDate": "2026-01-13T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-13",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0003",
+          "amount": -100,
+          "currency": "EUR",
+          "text": "TRANSFER TO SAVINGS",
+          "date": "2026-01-12T00:00:00",
+          "dueDate": "2026-01-12T00:00:00",
+          "originalDate": "2026-01-12T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-12",
+            "originalText": "TRANSFER TO SAVINGS"
+          }
+        },
+        {
+          "id": "tx-chk-0004",
+          "amount": -40,
+          "currency": "EUR",
+          "text": "ATM WITHDRAWAL",
+          "date": "2026-01-11T00:00:00",
+          "dueDate": "2026-01-11T00:00:00",
+          "originalDate": "2026-01-11T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-11",
+            "originalText": "ATM WITHDRAWAL"
+          }
+        },
+        {
+          "id": "tx-chk-0005",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2026-01-10T00:00:00",
+          "dueDate": "2026-01-10T00:00:00",
+          "originalDate": "2026-01-10T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-10",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0006",
+          "amount": -29.99,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT INTERNET",
+          "date": "2026-01-09T00:00:00",
+          "dueDate": "2026-01-09T00:00:00",
+          "originalDate": "2026-01-09T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-09",
+            "originalText": "DIRECT DEBIT INTERNET"
+          }
+        },
+        {
+          "id": "tx-chk-0007",
+          "amount": -23.5,
+          "currency": "EUR",
+          "text": "CARD PAYMENT RESTAURANT",
+          "date": "2026-01-09T00:00:00",
+          "dueDate": "2026-01-09T00:00:00",
+          "originalDate": "2026-01-09T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-09",
+            "originalText": "CARD PAYMENT RESTAURANT"
+          }
+        },
+        {
+          "id": "tx-chk-0008",
+          "amount": -42.9,
+          "currency": "EUR",
+          "text": "CARD PAYMENT SUPERMARKET",
+          "date": "2026-01-08T00:00:00",
+          "dueDate": "2026-01-08T00:00:00",
+          "originalDate": "2026-01-08T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-08",
+            "originalText": "CARD PAYMENT SUPERMARKET"
+          }
+        },
+        {
+          "id": "tx-chk-0009",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2026-01-07T00:00:00",
+          "dueDate": "2026-01-07T00:00:00",
+          "originalDate": "2026-01-07T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-07",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0010",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2026-01-06T00:00:00",
+          "dueDate": "2026-01-06T00:00:00",
+          "originalDate": "2026-01-06T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-06",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0011",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2026-01-06T00:00:00",
+          "dueDate": "2026-01-06T00:00:00",
+          "originalDate": "2026-01-06T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-06",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0012",
+          "amount": -40,
+          "currency": "EUR",
+          "text": "ATM WITHDRAWAL",
+          "date": "2026-01-04T00:00:00",
+          "dueDate": "2026-01-04T00:00:00",
+          "originalDate": "2026-01-04T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-04",
+            "originalText": "ATM WITHDRAWAL"
+          }
+        },
+        {
+          "id": "tx-chk-0013",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2026-01-04T00:00:00",
+          "dueDate": "2026-01-04T00:00:00",
+          "originalDate": "2026-01-04T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-04",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0014",
+          "amount": -29.99,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT INTERNET",
+          "date": "2026-01-03T00:00:00",
+          "dueDate": "2026-01-03T00:00:00",
+          "originalDate": "2026-01-03T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-03",
+            "originalText": "DIRECT DEBIT INTERNET"
+          }
+        },
+        {
+          "id": "tx-chk-0015",
+          "amount": -23.5,
+          "currency": "EUR",
+          "text": "CARD PAYMENT RESTAURANT",
+          "date": "2026-01-02T00:00:00",
+          "dueDate": "2026-01-02T00:00:00",
+          "originalDate": "2026-01-02T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-02",
+            "originalText": "CARD PAYMENT RESTAURANT"
+          }
+        },
+        {
+          "id": "tx-chk-0016",
+          "amount": -42.9,
+          "currency": "EUR",
+          "text": "CARD PAYMENT SUPERMARKET",
+          "date": "2026-01-01T00:00:00",
+          "dueDate": "2026-01-01T00:00:00",
+          "originalDate": "2026-01-01T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-01",
+            "originalText": "CARD PAYMENT SUPERMARKET"
+          }
+        },
+        {
+          "id": "tx-chk-0017",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2025-12-31T00:00:00",
+          "dueDate": "2025-12-31T00:00:00",
+          "originalDate": "2025-12-31T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-31",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0018",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2025-12-30T00:00:00",
+          "dueDate": "2025-12-30T00:00:00",
+          "originalDate": "2025-12-30T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-30",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0019",
+          "amount": -100,
+          "currency": "EUR",
+          "text": "TRANSFER TO SAVINGS",
+          "date": "2025-12-30T00:00:00",
+          "dueDate": "2025-12-30T00:00:00",
+          "originalDate": "2025-12-30T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-30",
+            "originalText": "TRANSFER TO SAVINGS"
+          }
+        },
+        {
+          "amount": -15,
+          "currency": "EUR",
+          "text": "CHEQUE",
+          "date": "2025-12-29T00:00:00",
+          "dueDate": "2025-12-29T00:00:00",
+          "originalDate": "2025-12-29T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-29",
+            "originalText": "CHEQUE"
+          }
+        },
+        {
+          "id": "tx-chk-0021",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2025-12-28T00:00:00",
+          "dueDate": "2025-12-28T00:00:00",
+          "originalDate": "2025-12-28T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-28",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0022",
+          "amount": -29.99,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT INTERNET",
+          "date": "2025-12-27T00:00:00",
+          "dueDate": "2025-12-27T00:00:00",
+          "originalDate": "2025-12-27T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-27",
+            "originalText": "DIRECT DEBIT INTERNET"
+          }
+        },
+        {
+          "id": "tx-chk-0023",
+          "amount": -23.5,
+          "currency": "EUR",
+          "text": "CARD PAYMENT RESTAURANT",
+          "date": "2025-12-26T00:00:00",
+          "dueDate": "2025-12-26T00:00:00",
+          "originalDate": "2025-12-26T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-26",
+            "originalText": "CARD PAYMENT RESTAURANT"
+          }
+        },
+        {
+          "id": "tx-chk-0024",
+          "amount": -42.9,
+          "currency": "EUR",
+          "text": "CARD PAYMENT SUPERMARKET",
+          "date": "2025-12-25T00:00:00",
+          "dueDate": "2025-12-25T00:00:00",
+          "originalDate": "2025-12-25T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-25",
+            "originalText": "CARD PAYMENT SUPERMARKET"
+          }
+        },
+        {
+          "id": "tx-chk-0025",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2025-12-25T00:00:00",
+          "dueDate": "2025-12-25T00:00:00",
+          "originalDate": "2025-12-25T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-25",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0026",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2025-12-24T00:00:00",
+          "dueDate": "2025-12-24T00:00:00",
+          "originalDate": "2025-12-24T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-24",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0027",
+          "amount": -100,
+          "currency": "EUR",
+          "text": "TRANSFER TO SAVINGS",
+          "date": "2025-12-23T00:00:00",
+          "dueDate": "2025-12-23T00:00:00",
+          "originalDate": "2025-12-23T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-23",
+            "originalText": "TRANSFER TO SAVINGS"
+          }
+        },
+        {
+          "id": "tx-chk-0028",
+          "amount": -40,
+          "currency": "EUR",
+          "text": "ATM WITHDRAWAL",
+          "date": "2025-12-22T00:00:00",
+          "dueDate": "2025-12-22T00:00:00",
+          "originalDate": "2025-12-22T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-22",
+            "originalText": "ATM WITHDRAWAL"
+          }
+        },
+        {
+          "id": "tx-chk-0029",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2025-12-21T00:00:00",
+          "dueDate": "2025-12-21T00:00:00",
+          "originalDate": "2025-12-21T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-21",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0030",
+          "amount": -29.99,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT INTERNET",
+          "date": "2025-12-20T00:00:00",
+          "dueDate": "2025-12-20T00:00:00",
+          "originalDate": "2025-12-20T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-20",
+            "originalText": "DIRECT DEBIT INTERNET"
+          }
+        },
+        {
+          "id": "tx-chk-0031",
+          "amount": -23.5,
+          "currency": "EUR",
+          "text": "CARD PAYMENT RESTAURANT",
+          "date": "2025-12-20T00:00:00",
+          "dueDate": "2025-12-20T00:00:00",
+          "originalDate": "2025-12-20T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-20",
+            "originalText": "CARD PAYMENT RESTAURANT"
+          }
+        },
+        {
+          "id": "tx-chk-0032",
+          "amount": -42.9,
+          "currency": "EUR",
+          "text": "CARD PAYMENT SUPERMARKET",
+          "date": "2025-12-19T00:00:00",
+          "dueDate": "2025-12-19T00:00:00",
+          "originalDate": "2025-12-19T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-19",
+            "originalText": "CARD PAYMENT SUPERMARKET"
+          }
+        },
+        {
+          "id": "tx-chk-0033",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2025-12-18T00:00:00",
+          "dueDate": "2025-12-18T00:00:00",
+          "originalDate": "2025-12-18T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-18",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0034",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2025-12-17T00:00:00",
+          "dueDate": "2025-12-17T00:00:00",
+          "originalDate": "2025-12-17T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-17",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0035",
+          "amount": -100,
+          "currency": "EUR",
+          "text": "TRANSFER TO SAVINGS",
+          "date": "2025-12-16T00:00:00",
+          "dueDate": "2025-12-16T00:00:00",
+          "originalDate": "2025-12-16T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-16",
+            "originalText": "TRANSFER TO SAVINGS"
+          }
+        },
+        {
+          "id": "tx-chk-0036",
+          "amount": -40,
+          "currency": "EUR",
+          "text": "ATM WITHDRAWAL",
+          "date": "2025-12-15T00:00:00",
+          "dueDate": "2025-12-15T00:00:00",
+          "originalDate": "2025-12-15T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-15",
+            "originalText": "ATM WITHDRAWAL"
+          }
+        },
+        {
+          "id": "tx-chk-0037",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2025-12-15T00:00:00",
+          "dueDate": "2025-12-15T00:00:00",
+          "originalDate": "2025-12-15T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-15",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0038",
+          "amount": -29.99,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT INTERNET",
+          "date": "2025-12-14T00:00:00",
+          "dueDate": "2025-12-14T00:00:00",
+          "originalDate": "2025-12-14T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-14",
+            "originalText": "DIRECT DEBIT INTERNET"
+          }
+        },
+        {
+          "id": "tx-chk-0039",
+          "amount": -23.5,
+          "currency": "EUR",
+          "text": "CARD PAYMENT RESTAURANT",
+          "date": "2025-12-13T00:00:00",
+          "dueDate": "2025-12-13T00:00:00",
+          "originalDate": "2025-12-13T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-13",
+            "originalText": "CARD PAYMENT RESTAURANT"
+          }
+        },
+        {
+          "id": "tx-chk-0040",
+          "amount": -42.9,
+          "currency": "EUR",
+          "text": "CARD PAYMENT SUPERMARKET",
+          "date": "2025-12-12T00:00:00",
+          "dueDate": "2025-12-12T00:00:00",
+          "originalDate": "2025-12-12T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-12",
+            "originalText": "CARD PAYMENT SUPERMARKET"
+          }
+        },
+        {
+          "id": "tx-chk-0041",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2025-12-11T00:00:00",
+          "dueDate": "2025-12-11T00:00:00",
+          "originalDate": "2025-12-11T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-11",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0042",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2025-12-10T00:00:00",
+          "dueDate": "2025-12-10T00:00:00",
+          "originalDate": "2025-12-10T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-10",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0043",
+          "amount": -100,
+          "currency": "EUR",
+          "text": "TRANSFER TO SAVINGS",
+          "date": "2025-12-10T00:00:00",
+          "dueDate": "2025-12-10T00:00:00",
+          "originalDate": "2025-12-10T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-10",
+            "originalText": "TRANSFER TO SAVINGS"
+          }
+        },
+        {
+          "id": "tx-chk-0044",
+          "amount": -40,
+          "currency": "EUR",
+          "text": "ATM WITHDRAWAL",
+          "date": "2025-12-09T00:00:00",
+          "dueDate": "2025-12-09T00:00:00",
+          "originalDate": "2025-12-09T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-09",
+            "originalText": "ATM WITHDRAWAL"
+          }
+        },
+        {
+          "id": "tx-chk-0045",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2025-12-08T00:00:00",
+          "dueDate": "2025-12-08T00:00:00",
+          "originalDate": "2025-12-08T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-08",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0046",
+          "amount": -29.99,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT INTERNET",
+          "date": "2025-12-07T00:00:00",
+          "dueDate": "2025-12-07T00:00:00",
+          "originalDate": "2025-12-07T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-07",
+            "originalText": "DIRECT DEBIT INTERNET"
+          }
+        },
+        {
+          "id": "tx-chk-0047",
+          "amount": -23.5,
+          "currency": "EUR",
+          "text": "CARD PAYMENT RESTAURANT",
+          "date": "2025-12-06T00:00:00",
+          "dueDate": "2025-12-06T00:00:00",
+          "originalDate": "2025-12-06T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-06",
+            "originalText": "CARD PAYMENT RESTAURANT"
+          }
+        },
+        {
+          "id": "tx-chk-0048",
+          "amount": -42.9,
+          "currency": "EUR",
+          "text": "CARD PAYMENT SUPERMARKET",
+          "date": "2025-12-05T00:00:00",
+          "dueDate": "2025-12-05T00:00:00",
+          "originalDate": "2025-12-05T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-05",
+            "originalText": "CARD PAYMENT SUPERMARKET"
+          }
+        },
+        {
+          "id": "tx-chk-0049",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2025-12-05T00:00:00",
+          "dueDate": "2025-12-05T00:00:00",
+          "originalDate": "2025-12-05T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-05",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        }
+      ],
+      "meta": {
+        "totalCount": 55,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}

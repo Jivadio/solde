@@ -1,0 +1,91 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=0&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-chk-0001"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-total-count": "4"
+    },
+    "body": {
+      "data": [
+        {
+          "id": "tx-chk-0055",
+          "amount": -18.4,
+          "currency": "EUR",
+          "text": "CARD PAYMENT GROCERY",
+          "date": "2026-01-15T00:00:00",
+          "dueDate": "2026-01-15T00:00:00",
+          "originalDate": "2026-01-15T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-15",
+            "originalText": "CARD PAYMENT GROCERY"
+          }
+        },
+        {
+          "id": "tx-chk-0000",
+          "amount": 2150,
+          "currency": "EUR",
+          "text": "SALARY ACME CORP",
+          "date": "2026-01-14T00:00:00",
+          "dueDate": "2026-01-14T00:00:00",
+          "originalDate": "2026-01-14T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-14",
+            "originalText": "SALARY ACME CORP"
+          }
+        },
+        {
+          "id": "tx-chk-0001",
+          "amount": -61.35,
+          "currency": "EUR",
+          "text": "DIRECT DEBIT ELECTRICITY",
+          "date": "2026-01-14T00:00:00",
+          "dueDate": "2026-01-14T00:00:00",
+          "originalDate": "2026-01-14T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-14",
+            "originalText": "DIRECT DEBIT ELECTRICITY"
+          }
+        },
+        {
+          "id": "tx-chk-0002",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2026-01-13T00:00:00",
+          "dueDate": "2026-01-13T00:00:00",
+          "originalDate": "2026-01-13T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-13",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        }
+      ],
+      "meta": {
+        "totalCount": 4,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}

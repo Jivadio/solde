@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/api/oauth/v2/authorize"
+  },
+  "response": {
+    "status": 302,
+    "headers": {
+      "location": "https://www.banquepopulaire.fr/espace-client/?code=asx-CANARY-7f3a9c&state=SCRUBBED"
+    }
+  }
+}

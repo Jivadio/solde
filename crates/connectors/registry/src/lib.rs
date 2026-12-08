@@ -6,8 +6,9 @@
 //! [`ConnectorEnv`] (HTTP client and rate limiter, optional browser, clock).
 //!
 //! Only connectors that actually implement [`BankConnector`] are registered.
-//! Enable Banking is registered (behind its `bank-*` feature). Trade Republic,
-//! Banque Populaire and La Banque Postale are placeholders for now: their
+//! Enable Banking and Banque Populaire are registered (each behind its
+//! `bank-*` feature, both `Experimental`). Trade Republic and La Banque
+//! Postale are placeholders for now: their
 //! `bank-*` features exist so builds stay stable, but they register nothing
 //! until their connector lands. `bank-fake` (the demo bank, which always
 //! replays its embedded fixtures) is off by default.
@@ -30,7 +31,7 @@ pub struct ConnectorEntry {
 /// Every enabled connector.
 pub fn entries() -> Vec<ConnectorEntry> {
     // The placeholder banks add nothing until their connector lands.
-    let entries: [Option<ConnectorEntry>; 2] = [
+    let entries: [Option<ConnectorEntry>; 3] = [
         #[cfg(feature = "bank-fake")]
         Some(ConnectorEntry {
             manifest: solde_connector_fake_bank::manifest(),
@@ -50,6 +51,17 @@ pub fn entries() -> Vec<ConnectorEntry> {
             },
         }),
         #[cfg(not(feature = "bank-enable-banking"))]
+        None,
+        #[cfg(feature = "bank-banque-populaire")]
+        Some(ConnectorEntry {
+            manifest: solde_connector_banque_populaire::manifest(),
+            build: |env| {
+                Ok(Box::new(
+                    solde_connector_banque_populaire::BanquePopulaire::new(env)?,
+                ))
+            },
+        }),
+        #[cfg(not(feature = "bank-banque-populaire"))]
         None,
     ];
     entries.into_iter().flatten().collect()
@@ -104,6 +116,23 @@ mod tests {
                 .all(|e| e.manifest.stability != Stability::Planned)
         );
         assert!(by_id("banque-postale").is_none());
+    }
+
+    #[cfg(feature = "bank-banque-populaire")]
+    #[test]
+    fn banque_populaire_is_registered_without_relogin() {
+        use solde_connector_sdk::Tz;
+        use solde_connector_sdk::http::{HttpClient, HttpConfig};
+        let entry = by_id("banque-populaire").unwrap();
+        assert_eq!(entry.manifest.stability, Stability::Experimental);
+        // ADR-0005 § 5: declared only once the study proved its three facts.
+        assert!(!entry.manifest.capabilities.unattended_relogin);
+        let env = ConnectorEnv::new(
+            HttpClient::new(HttpConfig::live()).unwrap(),
+            Clock::system(Tz::Europe__Paris),
+        );
+        let connector = (entry.build)(env).unwrap();
+        assert_eq!(connector.manifest(), entry.manifest);
     }
 
     #[cfg(feature = "bank-fake")]

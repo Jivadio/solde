@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/am/oauth2/access_token"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "id_token": "idt-CANARY-7f3a9c",
+      "access_token": "iag-CANARY-7f3a9c"
+    }
+  }
+}

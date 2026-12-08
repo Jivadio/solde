@@ -168,7 +168,8 @@ Data rules:
   start a password login, the usual OTP trigger, by construction.
 
 **Trusted-device re-login (implemented in the SDK and the engine; no bank
-connector declares it yet).**
+connector declares it yet: Banque Populaire implements it behind a switch that
+stays off until its study proves the activation facts).**
 [ADR-0005](../adr/0005-unattended-trusted-device-relogin.md) amends the
 Unattended rule for banks whose session cannot outlive a schedule (Banque
 Populaire, [S2](../spikes/S2-banque-populaire.md)). It adds a third context,
@@ -272,10 +273,18 @@ List every OTP trigger of your bank in its `protocol.md`.
   `http://`, caps responses at 16 MiB, does not follow redirects (you see the
   `3xx`), turns `429` into `RateLimited`, and calls the connection's
   `RateLimiter`. Modes: `Live`, `Replay(FixtureSet)` and `Record`.
-- **Cookies**: there is no cookie jar yet. Read `set-cookie` with
+- **Cookies**: there is no cookie jar in the SDK. Read `set-cookie` with
   `response.header_all("set-cookie")`, keep the `name=value` pairs you need in
   your `SessionBlob`, and send them with `.header("cookie", ..)`. After a
-  browser login, `BrowserState::cookie_header(host)` builds that header.
+  browser login, `BrowserState::cookie_header(host)` builds that header. A
+  login that bounces across several hosts (Banque Populaire's) keeps a small
+  jar of its own with domain, path and expiry matching
+  (`banque-populaire/src/session.rs`).
+- **Crypto and waiting**: `solde_connector_sdk::crypto` gives SHA-256, random
+  values (`random_token`, `uuid_v4`), base64 and an OAuth PKCE pair (`Pkce`),
+  so a connector needs no crypto crate of its own; `solde_connector_sdk::sleep`
+  waits between two polls (an app approval) at the interval the bank
+  announces.
 - **Request signing**: a bank that authenticates each call with a key (an
   aggregator's application key, say) declares that field as
   `CredentialKind::SigningKey`. The app opens it for every sync, unattended
@@ -354,7 +363,9 @@ Tests replay JSON fixtures (format in the `solde_connector_sdk::http` docs):
 one file per request, matched on method, path and query, served once each in
 file-name order (strict: running out is an error). Group them by scenario
 (`day1/`, `expired/`...) and overlay scenarios with `testkit::replay_env`.
-`FixtureSet::ignore_query_params` drops cache-busters from the match, and a
+`FixtureSet::ignore_query_params` drops cache-busters from the match
+(`testkit::replay_env_ignoring` builds the environment with it, for the random
+`state`, `nonce` or PKCE challenge a login puts in a URL), and a
 hand-written `body_sha256` tells apart two POSTs to the same URL.
 
 To capture real responses, run your connector locally in Record mode

@@ -1,0 +1,90 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/contract/v2/augmentedSynthesisViews",
+    "query": "pfmCharacteristicsIndicator=true&productFamilyPFM=1,2,3,4,6,7,17,18,20,19"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/hal+json"
+    },
+    "body": {
+      "_links": {
+        "self": {
+          "href": "/bapi/contract/v2/augmentedSynthesisViews"
+        }
+      },
+      "_embedded": {
+        "augmentedSynthesisViews": [
+          {
+            "contractPfmId": "pfm-chk-0001",
+            "identification": {
+              "contractId": "ctr-chk-0001",
+              "iban": "FR7600000000000000000000000"
+            },
+            "label": "Current account",
+            "productFamilyPFM": "1",
+            "productTypePFM": "01",
+            "balance": {
+              "value": 1523.47,
+              "currencyCode": "ZZZ"
+            },
+            "augmentedCards": [
+              {
+                "contractPfmId": "pfm-card-0001",
+                "label": "Visa card",
+                "productFamilyPFM": "1",
+                "cardCreditIndicator": true
+              }
+            ]
+          },
+          {
+            "contractPfmId": "pfm-sav-0001",
+            "label": "Livret A",
+            "productFamilyPFM": "3",
+            "productTypePFM": "01",
+            "balance": {
+              "value": 4200.1,
+              "currencyCode": "EUR"
+            },
+            "ceiling": {
+              "value": 22950,
+              "currencyCode": "EUR"
+            }
+          },
+          {
+            "contractPfmId": "pfm-sav-0002",
+            "label": "Livret Jeune",
+            "productFamilyPFM": "3",
+            "productTypePFM": "01",
+            "balance": {
+              "value": 150,
+              "currencyCode": "EUR"
+            }
+          },
+          {
+            "contractPfmId": null,
+            "identification": {
+              "contractId": "ctr-crd-0001"
+            },
+            "label": "Revolving credit",
+            "productFamilyPFM": "2",
+            "productTypePFM": "11",
+            "balance": null
+          },
+          {
+            "contractPfmId": "pfm-per-0001",
+            "label": "Retirement savings plan",
+            "productFamilyPFM": "4",
+            "productTypePFM": "05",
+            "balance": {
+              "value": 999.99,
+              "currencyCode": "EUR"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,129 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/am/json/authenticate",
+    "query": "authIndexType=service&authIndexValue=authent"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "authId": "auth-id-fake-0001",
+      "callbacks": [
+        {
+          "type": "PasswordCallback",
+          "output": [
+            {
+              "name": "prompt",
+              "value": "PASSWORD"
+            }
+          ],
+          "input": [
+            {
+              "name": "IDToken1",
+              "value": ""
+            }
+          ]
+        },
+        {
+          "type": "ConfirmationCallback",
+          "output": [
+            {
+              "name": "prompt",
+              "value": "Action"
+            },
+            {
+              "name": "options",
+              "value": [
+                "submit",
+                "cancel",
+                "fallback"
+              ]
+            }
+          ],
+          "input": [
+            {
+              "name": "IDToken2",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "type": "MetadataCallback",
+          "output": [
+            {
+              "name": "data",
+              "value": {
+                "phase": {
+                  "state": "AUTHENTICATION",
+                  "fallback": false,
+                  "retry_counter": 0
+                },
+                "factors": [
+                  {
+                    "type": "password",
+                    "min_size": 8,
+                    "max_size": 8,
+                    "keyboard": [
+                      {
+                        "id": "key-id-0",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktMA=="
+                      },
+                      {
+                        "id": "key-id-1",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktNw=="
+                      },
+                      {
+                        "id": "key-id-2",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktNA=="
+                      },
+                      {
+                        "id": "key-id-3",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktMQ=="
+                      },
+                      {
+                        "id": "key-id-4",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktOA=="
+                      },
+                      {
+                        "id": "key-id-5",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktNQ=="
+                      },
+                      {
+                        "id": "key-id-6",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktMg=="
+                      },
+                      {
+                        "id": "key-id-7",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktOQ=="
+                      },
+                      {
+                        "id": "key-id-8",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktNg=="
+                      },
+                      {
+                        "id": "key-id-9",
+                        "image": "data:image/png;base64,ZmFrZS1rZXktMw=="
+                      }
+                    ]
+                  }
+                ],
+                "context": {
+                  "desc_key": {
+                    "term_id": "",
+                    "typ_tech": "out-band",
+                    "device_name": "Fake Device"
+                  },
+                  "texte_sms": "",
+                  "send_notif_key": ""
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

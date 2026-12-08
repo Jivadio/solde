@@ -2,7 +2,7 @@
 
 Thanks for trying Solde! This page walks you through running your own instance with Docker Compose, keeping it safe, and upgrading it.
 
-A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections (Enable Banking, or the demo bank) work. Enable Banking is experimental: it has run against its sandbox and restricted-production Trade Republic (which provides no labels) and La Banque Postale accounts; no joint account was tested, and the direct bank connectors other than the demo bank are placeholders. Please don't rely on it as your only record of anything just yet.
+A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections (Enable Banking, or the demo bank) work. Enable Banking is experimental: it has run against its sandbox and restricted-production Trade Republic (which provides no labels) and La Banque Postale accounts; no joint account was tested. The Banque Populaire direct connector is built and listed, but has only been tested offline: it cannot sign in to a real account until its virtual keypad table is recorded, so use Enable Banking for that bank for now. The other direct bank connectors are placeholders. Please don't rely on it as your only record of anything just yet.
 
 ## Quickstart
 
@@ -76,6 +76,20 @@ bank, exactly as written.
 - The callback is public by nature (the browser comes from the bank without a
   Solde session). It accepts only the single-use `state` Solde created for one
   sync, and answers the same 404 for anything else.
+
+### Egress to the banks
+
+Solde talks to the banks from the server. If your network filters outgoing
+traffic through a proxy, allow what the connectors you use need:
+
+- **Enable Banking**: `https://api.enablebanking.com`.
+- **Banque Populaire** (direct connector, experimental): `GET`, `POST` and
+  `PUT` to `https://*.banquepopulaire.fr`, with URLs longer than 2048
+  characters (its login carries a request object of about 3.5k characters in
+  the URL). A proxy that allows only `GET`, or truncates long URLs, breaks the
+  login with an unhelpful error. The bank's web pages load third-party
+  trackers; Solde never calls them. Details in
+  [its protocol notes](connectors/banque-populaire/protocol.md).
 
 ### Choosing a version
 

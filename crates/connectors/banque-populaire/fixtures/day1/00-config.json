@@ -1,0 +1,23 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/se-connecter/assets/xld-keys.json"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "#ANO_TOKEN_URL#": "https://as-ano-CANARY-7f3a9c.test.banquepopulaire.fr/api/oauth/v2/token",
+      "#ANO_CLIENT_ID#": "fake-anonymous-client",
+      "#ANO_RS_URL#": "https://rs-ano-bad-ib.test.banquepopulaire.fr",
+      "#AUTH_AS_URL#": "https://as-ext-bad-ib.test.banquepopulaire.fr",
+      "#AUTHORIZE_AS_PATH#": "/api/oauth/v2/authorize",
+      "#AUTH_RS_URL#": "https://rs-ext-bad-ib.test.banquepopulaire.fr/bapi",
+      "#IAG_BASE_URL#": "https://{0}-auth-iag.banquepopulaire.fr",
+      "#JWE_FACTORY_API_KEY#": "jwe-CANARY-7f3a9c",
+      "#RIA_IAG_CLIENT_ID#": "fake-ria-client"
+    }
+  }
+}

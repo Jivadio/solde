@@ -1,0 +1,21 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=0&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-sav-0001&status=WD"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "data": [],
+      "meta": {
+        "totalCount": 0,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}

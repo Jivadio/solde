@@ -1,0 +1,40 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=0&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-chk-0001&status=WD"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-total-count": "1"
+    },
+    "body": {
+      "data": [
+        {
+          "id": "tx-chk-p001",
+          "amount": -18.4,
+          "currency": "EUR",
+          "text": "CARD PAYMENT GROCERY",
+          "date": "2026-01-14T00:00:00",
+          "dueDate": "2026-01-14T00:00:00",
+          "originalDate": "2026-01-14T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "WD",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-14",
+            "originalText": "CARD PAYMENT GROCERY"
+          }
+        }
+      ],
+      "meta": {
+        "totalCount": 1,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}
