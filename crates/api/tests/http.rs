@@ -1409,6 +1409,20 @@ async fn all_transactions_follow_visibility(api: &TestApi) {
     assert_eq!(bob_filtered.status, StatusCode::NOT_FOUND);
     assert_eq!(bob_filtered.code(), "not_found");
 
+    // An archived category keeps its past transactions, but is no longer
+    // pickable as a filter.
+    let archived = api
+        .send(
+            Req::post(&format!("/api/v1/categories/{category}/archive"), json!({})).cookie(&alice),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK, "{:?}", archived.body);
+    let archived_filter = api
+        .send(Req::get(&format!("/api/v1/transactions?category_id={category}")).cookie(&alice))
+        .await;
+    assert_eq!(archived_filter.status, StatusCode::NOT_FOUND);
+    assert_eq!(archived_filter.code(), "not_found");
+
     // The booking-date range is inclusive on both ends.
     let in_range = api
         .send(
@@ -1472,7 +1486,8 @@ async fn all_transactions_follow_visibility(api: &TestApi) {
     assert_eq!(crafted.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(crafted.code(), "invalid_cursor");
 
-    // Another member's private account never appears in a label search.
+    // Another member's private account never appears in the all-transactions
+    // list either.
     assert!(
         !api.send(Req::get("/api/v1/transactions").cookie(&bob))
             .await

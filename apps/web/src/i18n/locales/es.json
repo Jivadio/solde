@@ -32,6 +32,7 @@
     "connections": "Banks",
     "categories": "Categories",
     "transactions": "Transactions",
+    "more": "More",
     "budgets": "Budgets"
   },
   "insecureCookies": {
@@ -510,7 +511,7 @@
     "invalid_setup_code": "This setup code is wrong. Copy the latest one from the server log. Each restart prints a new one.",
     "invalid_currency": "Choose a valid currency.",
     "invalid_date": "Enter a valid date.",
-    "invalid_date_range": "The start date must be before the end date.",
+    "invalid_date_range": "The start date must be on or before the end date.",
     "invalid_email": "Enter a valid email address.",
     "invalid_expiry": "Choose an expiry between 1 and 3650 days.",
     "invalid_iban": "This IBAN isn’t valid. Check it for typos.",

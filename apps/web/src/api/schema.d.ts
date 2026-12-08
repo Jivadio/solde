@@ -4387,7 +4387,8 @@ export interface operations {
                 cursor?: string;
                 /**
                  * @description Only transactions in this category. A category the caller may not
-                 *     pick answers 404, like an unknown one.
+                 *     pick answers 404, like an unknown one; an archived category is not
+                 *     pickable, even though its past transactions keep showing it.
                  */
                 category_id?: string;
                 /**

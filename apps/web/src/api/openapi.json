@@ -3243,7 +3243,7 @@
           {
             "name": "category_id",
             "in": "query",
-            "description": "Only transactions in this category. A category the caller may not\npick answers 404, like an unknown one.",
+            "description": "Only transactions in this category. A category the caller may not\npick answers 404, like an unknown one; an archived category is not\npickable, even though its past transactions keep showing it.",
             "required": false,
             "schema": {
               "type": "string"

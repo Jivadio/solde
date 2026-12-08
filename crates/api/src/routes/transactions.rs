@@ -5,6 +5,11 @@
 //! transactions, and the client never needs them all at once. Filters and
 //! the cursor travel together, so a cursor cannot be replayed against
 //! another listing.
+//!
+//! A category filter goes through the same picker rules as everywhere else:
+//! an archived category (or another member's personal one) is not pickable
+//! and answers 404, exactly like an unknown id. Its past transactions still
+//! render it, and they remain visible through the other filters.
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;

@@ -139,7 +139,8 @@ describe('budgets', () => {
       within(dialog).getByRole('button', { name: 'Add the transaction' }),
     );
 
-    await user.click(await screen.findByRole('link', { name: 'Budgets' }));
+    const sidebar = document.querySelector('.sd-nav--desktop') as HTMLElement;
+    await user.click(within(sidebar).getByRole('link', { name: 'Budgets' }));
     expect(
       await screen.findByText('€100.00 of €400.00'),
     ).toBeInTheDocument();
