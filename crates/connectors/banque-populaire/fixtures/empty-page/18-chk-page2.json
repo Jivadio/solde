@@ -1,0 +1,22 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=50&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-chk-0001"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-total-count": "500"
+    },
+    "body": {
+      "data": [],
+      "meta": {
+        "totalCount": 500,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}

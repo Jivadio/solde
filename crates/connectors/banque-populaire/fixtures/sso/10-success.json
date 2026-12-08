@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/am/oauth2/authorize/resume",
+    "query": "fake=1"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "text/html"
+    },
+    "body": "<html><body onload=\"document.forms[0].submit()\"><form method=\"post\" action=\"https&#x3a;&#x2f;&#x2f;www.icgauth.banquepopulaire.fr&#x2f;se-connecter&#x2f;callback\"><input type=\"hidden\" name=\"code\" value=\"iag-code-CANARY-7f3a9c\"/><input type=\"hidden\" name=\"state\" value=\"SCRUBBED\"/></form></body></html>"
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=0&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-sav-0001"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "data": [
+        {
+          "id": "tx-sav-0001",
+          "amount": 100,
+          "currency": "EUR",
+          "text": "TRANSFER FROM CURRENT ACCOUNT",
+          "date": "2026-01-05T00:00:00",
+          "dueDate": "2026-01-05T00:00:00",
+          "originalDate": "2026-01-05T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2026-01-05",
+            "originalText": "TRANSFER FROM CURRENT ACCOUNT"
+          }
+        },
+        {
+          "id": "tx-sav-0002",
+          "amount": 37.82,
+          "currency": "EUR",
+          "text": "INTEREST",
+          "date": "2025-12-31T00:00:00",
+          "dueDate": "2025-12-31T00:00:00",
+          "originalDate": "2025-12-31T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-31",
+            "originalText": "INTEREST"
+          }
+        }
+      ],
+      "meta": {
+        "totalCount": 2,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/am/oauth2/authorize",
+    "query": "request=fake-request-object"
+  },
+  "response": {
+    "status": 302,
+    "headers": {
+      "location": "https://www.icgauth.banquepopulaire.fr/se-connecter/login?fake=1",
+      "set-cookie": [
+        "iamTransaction=tx-CANARY-7f3a9c; Path=/; Secure; HttpOnly"
+      ]
+    }
+  }
+}

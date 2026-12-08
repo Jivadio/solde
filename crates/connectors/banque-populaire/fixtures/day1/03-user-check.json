@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/bapi/authenticationSetting/v1/idps/userCheck"
+  },
+  "response": {
+    "status": 201,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "userCheck": {
+        "characteristics": {
+          "idpType": "IAG"
+        }
+      }
+    }
+  }
+}

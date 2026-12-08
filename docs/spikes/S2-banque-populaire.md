@@ -10,6 +10,12 @@ the rows marked **[to measure]** wait for its runs (§ 7).*
 conditional go of § 0. Its three conditions (§ 7, items 1 to 3) still have to
 be proven before a release enables the unattended re-login.*
 
+*Connector (issue #56): built in `crates/connectors/banque-populaire/`,
+`Experimental`, tested offline only; its protocol notes are
+[`docs/connectors/banque-populaire/protocol.md`](../connectors/banque-populaire/protocol.md).
+It types the password from a table of keypad images that fact 2 (§ 7 item 2)
+must fill first, and keeps its re-login switched off until items 1 to 3 hold.*
+
 Provenance: the protocol notes come from four sources, tagged where they are
 used:
 

@@ -306,6 +306,25 @@ pub fn replay_env(
     (ConnectorEnv::new(http.clone(), Clock::fixed(today)), http)
 }
 
+/// Like [`replay_env`], leaving the query parameters `ignored` out of the
+/// match ([`FixtureSet::ignore_query_params`]): the random `state`, `nonce`
+/// or PKCE challenge a login puts in a URL.
+pub fn replay_env_ignoring(
+    dirs: &[impl AsRef<std::path::Path>],
+    ignored: &[&str],
+    today: NaiveDate,
+) -> (ConnectorEnv, HttpClient) {
+    let set = match FixtureSet::from_dirs(dirs) {
+        Ok(set) => set.ignore_query_params(ignored),
+        Err(e) => panic!("cannot load fixtures: {e}"),
+    };
+    let http = match HttpClient::replay(set) {
+        Ok(http) => http,
+        Err(e) => panic!("cannot build the replay client: {e}"),
+    };
+    (ConnectorEnv::new(http.clone(), Clock::fixed(today)), http)
+}
+
 /// A live [`WsClient`] (`wss://` only) for a local `#[ignore]` test:
 /// `live_env(zone).with_ws(live_ws())`.
 pub fn live_ws() -> WsClient {

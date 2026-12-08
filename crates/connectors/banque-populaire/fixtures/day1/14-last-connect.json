@@ -1,0 +1,9 @@
+{
+  "request": {
+    "method": "PUT",
+    "path": "/bapi/user/v1/user/lastConnect"
+  },
+  "response": {
+    "status": 204
+  }
+}

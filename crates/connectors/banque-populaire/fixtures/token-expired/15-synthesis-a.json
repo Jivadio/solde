@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/contract/v2/augmentedSynthesisViews",
+    "query": "pfmCharacteristicsIndicator=true&productFamilyPFM=1,2,3,4,6,7,17,18,20,19"
+  },
+  "response": {
+    "status": 401,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "error": "invalid_token"
+    }
+  }
+}

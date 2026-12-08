@@ -1,0 +1,16 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/authorize/generate/jwe-CANARY-7f3a9c"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "client_id": "fake-iag-client",
+      "authorize": "https://99999-auth-iag.banquepopulaire.fr/am/oauth2/authorize?request=fake-request-object"
+    }
+  }
+}
