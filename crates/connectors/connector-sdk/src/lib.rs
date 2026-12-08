@@ -18,6 +18,9 @@
 //! - [`ws::WsClient`]: the mandatory WebSocket client (`wss://` only, redacted
 //!   logs, frame record/replay with scrubbing, scripted in tests).
 //! - [`ids::synthesize_remote_ids`]: stable ids for banks that give none.
+//! - [`crypto`]: SHA-256, random values, base64, UUIDs and PKCE, so a
+//!   connector needs no crypto dependency of its own.
+//! - [`sleep`]: wait between two polls of a bank (an app approval, say).
 //! - [`Clock`]: today's date at the bank (fixed in tests).
 //! - [`ConnectorEnv`]: what the app hands a connector for one connection.
 //! - [`scrub::Scrubber`]: anonymizes recorded fixtures.
@@ -54,6 +57,7 @@
 pub mod browser;
 mod clock;
 mod connector;
+pub mod crypto;
 mod dto;
 pub mod http;
 pub mod ids;
@@ -83,4 +87,11 @@ pub use interaction::{
 };
 pub use money::{Currency, InvalidCurrency, InvalidQuantity, Quantity};
 pub use secret::{CredentialSet, SecretString, SessionBlob};
+
+/// Waits `duration` without blocking the sync engine: the pause between two
+/// polls of a bank, at the interval the bank announced. Connector crates have
+/// no async runtime dependency of their own.
+pub async fn sleep(duration: std::time::Duration) {
+    tokio::time::sleep(duration).await;
+}
 pub use signing::{JwtClaims, RequestSigner, RsaSigner, SigningError, rs256_jwt};
