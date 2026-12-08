@@ -77,7 +77,13 @@ contains() {
 
 step "[$file] starting from a blank project ($project)"
 compose down -v --remove-orphans >/dev/null 2>&1 || true
-compose up -d --build
+# SOLDE_E2E_BUILD=0 runs the image already tagged as the compose file's
+# `image:` (CI builds it beforehand from its layer cache).
+if [ "${SOLDE_E2E_BUILD:-1}" = 0 ]; then
+  compose up -d --no-build
+else
+  compose up -d --build
+fi
 
 step "waiting for /healthz (at most 60 s)"
 start=$(date +%s)
