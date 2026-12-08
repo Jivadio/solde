@@ -36,12 +36,12 @@ fn currency(code: &str) -> Result<Currency, ApiError> {
     Currency::new(code.trim()).map_err(|_| ApiError::InvalidCurrency)
 }
 
-fn date(text: &str) -> Result<Date, ApiError> {
+pub(crate) fn date(text: &str) -> Result<Date, ApiError> {
     text.trim().parse().map_err(|_| ApiError::InvalidDate)
 }
 
 /// The household's categories by id, to render each transaction's category.
-async fn categories_by_id(
+pub(crate) async fn categories_by_id(
     state: &AppState,
     viewer: &solde_services::Viewer,
 ) -> Result<std::collections::HashMap<CategoryId, Category>, ApiError> {

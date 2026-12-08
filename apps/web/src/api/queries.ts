@@ -74,17 +74,22 @@ export const budgetTransactionsQuery = (
 ) =>
   infiniteQueryOptions({
     queryKey: ['budgets', budgetId, 'transactions', year, month, limit],
-    queryFn: ({ pageParam }) =>
-      call(
+    queryFn: ({ pageParam }) => {
+      const query: {
+        year: number;
+        month: number;
+        limit: number;
+        cursor?: string;
+      } = { year, month, limit };
+      if (pageParam) query.cursor = pageParam;
+      return call(
         api.GET('/api/v1/budgets/{budget_id}/transactions', {
-          params: {
-            path: { budget_id: budgetId },
-            query: { year, month, offset: pageParam, limit },
-          },
+          params: { path: { budget_id: budgetId }, query },
         }),
-      ),
-    initialPageParam: 0,
-    getNextPageParam: (last) => last.next_offset ?? undefined,
+      );
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
     staleTime: 0,
   });
 
@@ -121,6 +126,56 @@ export const transactionsQuery = (
           params: { path: { account_id: accountId }, query: { limit } },
         }),
       ),
+  });
+
+/** Prefix of every all-transactions page, for invalidation. */
+export const allTransactionsKey = ['transactions', 'all'] as const;
+
+/**
+ * Category filter of the all-transactions list: every category, only the
+ * rows with none, or one category's id.
+ */
+export type TransactionsFilter = 'all' | 'uncategorized' | (string & {});
+
+/** What the all-transactions list keeps. Dates are `YYYY-MM-DD`, inclusive. */
+export interface TransactionsFilters {
+  category: TransactionsFilter;
+  from?: string;
+  to?: string;
+}
+
+/** Every visible transaction, newest first, in pages of `limit`. */
+export const allTransactionsQuery = (
+  filters: TransactionsFilters,
+  limit: number = TRANSACTIONS_PAGE,
+) =>
+  infiniteQueryOptions({
+    queryKey: [
+      ...allTransactionsKey,
+      filters.category,
+      filters.from ?? '',
+      filters.to ?? '',
+      limit,
+    ],
+    queryFn: ({ pageParam }) => {
+      const query: {
+        limit: number;
+        cursor?: string;
+        category_id?: string;
+        uncategorized?: boolean;
+        date_from?: string;
+        date_to?: string;
+      } = { limit };
+      if (pageParam) query.cursor = pageParam;
+      if (filters.category === 'uncategorized') query.uncategorized = true;
+      else if (filters.category !== 'all') query.category_id = filters.category;
+      if (filters.from) query.date_from = filters.from;
+      if (filters.to) query.date_to = filters.to;
+      return call(api.GET('/api/v1/transactions', { params: { query } }));
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    staleTime: 0,
   });
 
 export const accessQuery = (accountId: string) =>

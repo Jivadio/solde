@@ -25,12 +25,12 @@ use solde_core_domain::{
     permission_on,
 };
 use solde_storage::{
-    AccountChanges, Backend, CategoryChanges, ClaimDisposition, ConnectionSourceState,
-    IncomingTransaction, NewAccount, NewAccountClaim, NewAccountSource, NewApiToken,
-    NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
-    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, Page, RuleChanges,
+    AccountChanges, Backend, BudgetTransactionsQuery, CategoryChanges, ClaimDisposition,
+    ConnectionSourceState, IncomingTransaction, NewAccount, NewAccountClaim, NewAccountSource,
+    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
     SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule,
-    Timestamp, TransferLink,
+    Timestamp, TransactionCategoryFilter, TransactionCursor, TransactionListFilters, TransferLink,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -208,6 +208,7 @@ contracts!(
     update_account,
     account_access,
     transactions,
+    transaction_pages,
     categories,
     categorization_rules,
     ingestion_applies_rules,
@@ -272,6 +273,15 @@ fn checking(household_id: HouseholdId, name: &str, iban: Option<&str>) -> NewAcc
         iban: iban.map(str::to_owned),
         currency: Currency::EUR,
         balance_minor: Some(12_345),
+    }
+}
+
+/// The listing filters a test wants, with no date bounds.
+fn category_filter(category: TransactionCategoryFilter) -> TransactionListFilters {
+    TransactionListFilters {
+        category,
+        from: None,
+        to: None,
     }
 }
 
@@ -1367,6 +1377,215 @@ async fn transactions(store: Arc<dyn Store>) {
             .len(),
         3,
         "refused transactions wrote nothing"
+    );
+}
+
+async fn transaction_pages(store: Arc<dyn Store>) {
+    let (home, alice, _bob) = household(&*store).await;
+    let first = store
+        .create_account(checking(home, "First", None), alice)
+        .await
+        .expect("first account");
+    let second = store
+        .create_account(checking(home, "Second", None), alice)
+        .await
+        .expect("second account");
+    let category = store
+        .create_category(NewCategory {
+            household_id: home,
+            scope: CategoryScope::Household,
+            key: None,
+            name: "Fake category".to_owned(),
+            kind: CategoryKind::Expense,
+            color: CategoryColor::Pine,
+            custom_color: None,
+        })
+        .await
+        .expect("category");
+
+    // Three rows share a booking date across two accounts, then one is older.
+    let first_row = store
+        .create_transaction(alice, manual(first.id, date(2026, 3, 2), -100, "First"))
+        .await
+        .expect("first row");
+    let categorized = store
+        .create_transaction(alice, manual(second.id, date(2026, 3, 2), -200, "Second"))
+        .await
+        .expect("second row");
+    let third_row = store
+        .create_transaction(alice, manual(first.id, date(2026, 3, 2), -300, "Third"))
+        .await
+        .expect("third row");
+    let older = store
+        .create_transaction(alice, manual(second.id, date(2026, 2, 28), -400, "Older"))
+        .await
+        .expect("older row");
+    store
+        .set_transaction_category(alice, categorized.id, Some(category.id))
+        .await
+        .expect("categorize");
+
+    let accounts = [first.id, second.id];
+    let first_page = store
+        .list_transactions_in_accounts(
+            &accounts,
+            category_filter(TransactionCategoryFilter::Any),
+            None,
+            2,
+        )
+        .await
+        .expect("first page");
+    assert_eq!(
+        first_page.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![third_row.id, categorized.id],
+        "newest date, then newest id, across accounts"
+    );
+
+    let cursor = TransactionCursor {
+        booking_date: first_page[1].booking_date,
+        id: first_page[1].id,
+    };
+    let second_page = store
+        .list_transactions_in_accounts(
+            &accounts,
+            category_filter(TransactionCategoryFilter::Any),
+            Some(cursor),
+            2,
+        )
+        .await
+        .expect("second page");
+    assert_eq!(
+        second_page.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![first_row.id, older.id],
+        "a cursor never repeats or skips a row"
+    );
+
+    let last = second_page[1].clone();
+    assert!(
+        store
+            .list_transactions_in_accounts(
+                &accounts,
+                category_filter(TransactionCategoryFilter::Any),
+                Some(TransactionCursor {
+                    booking_date: last.booking_date,
+                    id: last.id,
+                }),
+                2,
+            )
+            .await
+            .expect("last page")
+            .is_empty(),
+        "the walk ends exactly once every row was returned"
+    );
+
+    let categorized_rows = store
+        .list_transactions_in_accounts(
+            &accounts,
+            category_filter(TransactionCategoryFilter::Category(category.id)),
+            None,
+            10,
+        )
+        .await
+        .expect("by category");
+    assert_eq!(
+        categorized_rows
+            .iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>(),
+        vec![categorized.id]
+    );
+
+    let uncategorized = store
+        .list_transactions_in_accounts(
+            &accounts,
+            category_filter(TransactionCategoryFilter::Uncategorized),
+            None,
+            10,
+        )
+        .await
+        .expect("uncategorized");
+    assert_eq!(
+        uncategorized.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![third_row.id, first_row.id, older.id]
+    );
+
+    let march = store
+        .list_transactions_in_accounts(
+            &accounts,
+            TransactionListFilters {
+                category: TransactionCategoryFilter::Any,
+                from: Some(date(2026, 3, 1)),
+                to: Some(date(2026, 3, 31)),
+            },
+            None,
+            10,
+        )
+        .await
+        .expect("march");
+    assert_eq!(
+        march.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![third_row.id, categorized.id, first_row.id],
+        "both bounds are inclusive and keep the listing order"
+    );
+    let one_day = store
+        .list_transactions_in_accounts(
+            &accounts,
+            TransactionListFilters {
+                category: TransactionCategoryFilter::Any,
+                from: Some(date(2026, 2, 28)),
+                to: Some(date(2026, 2, 28)),
+            },
+            None,
+            10,
+        )
+        .await
+        .expect("one day");
+    assert_eq!(
+        one_day.iter().map(|row| row.id).collect::<Vec<_>>(),
+        vec![older.id],
+        "a single-day range includes that day"
+    );
+    let empty_range = store
+        .list_transactions_in_accounts(
+            &accounts,
+            TransactionListFilters {
+                category: TransactionCategoryFilter::Any,
+                from: Some(date(2026, 4, 1)),
+                to: Some(date(2026, 4, 30)),
+            },
+            None,
+            10,
+        )
+        .await
+        .expect("empty range");
+    assert!(empty_range.is_empty(), "outside the range lists nothing");
+
+    assert!(
+        store
+            .list_transactions_in_accounts(
+                &[],
+                category_filter(TransactionCategoryFilter::Any),
+                None,
+                10,
+            )
+            .await
+            .expect("no account")
+            .is_empty(),
+        "no visible account lists nothing"
+    );
+    assert!(
+        store
+            .list_transactions_in_accounts(
+                &[second.id],
+                category_filter(TransactionCategoryFilter::Any),
+                None,
+                10,
+            )
+            .await
+            .expect("one account")
+            .iter()
+            .all(|row| row.account_id == second.id),
+        "only the requested accounts are listed"
     );
 }
 
@@ -2467,17 +2686,15 @@ async fn budgets(store: Arc<dyn Store>) {
         None
     );
     let rows = store
-        .list_budget_transactions(
-            alice,
-            budget.id,
-            &accounts,
+        .list_budget_transactions(BudgetTransactionsQuery {
+            user_id: alice,
+            id: budget.id,
+            account_ids: &accounts,
             start,
             end,
-            Page {
-                offset: 0,
-                limit: 100,
-            },
-        )
+            after: None,
+            limit: 100,
+        })
         .await
         .expect("budget rows");
     assert_eq!(
@@ -2488,34 +2705,33 @@ async fn budgets(store: Arc<dyn Store>) {
         "booked negative rows of the budget's month, newest first"
     );
     let second_page = store
-        .list_budget_transactions(
-            alice,
-            budget.id,
-            &accounts,
+        .list_budget_transactions(BudgetTransactionsQuery {
+            user_id: alice,
+            id: budget.id,
+            account_ids: &accounts,
             start,
             end,
-            Page {
-                offset: 1,
-                limit: 1,
-            },
-        )
+            after: Some(TransactionCursor {
+                booking_date: rows[0].booking_date,
+                id: rows[0].id,
+            }),
+            limit: 1,
+        })
         .await
         .expect("second page");
     assert_eq!(second_page.len(), 1);
     assert_eq!(second_page[0].amount.amount_minor(), -10_000);
     assert!(
         store
-            .list_budget_transactions(
-                bob,
-                budget.id,
-                &accounts,
+            .list_budget_transactions(BudgetTransactionsQuery {
+                user_id: bob,
+                id: budget.id,
+                account_ids: &accounts,
                 start,
                 end,
-                Page {
-                    offset: 0,
-                    limit: 100,
-                },
-            )
+                after: None,
+                limit: 100,
+            })
             .await
             .expect("not theirs")
             .is_empty(),
@@ -5120,6 +5336,8 @@ async fn sqlite_file_upgrade_pairs_existing_transfers() {
         .expect("raw open");
     sqlx::raw_sql(
         "DROP TABLE transfer_links; DROP TABLE budgets; \
+         DROP INDEX transactions_booking_idx; \
+         DROP INDEX transactions_category_booking_idx; \
          DELETE FROM schema_meta WHERE version >= 10;",
     )
     .execute(&raw)

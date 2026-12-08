@@ -43,7 +43,10 @@ use crate::model::{
     UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
-use crate::store::{Backend, Page, Store};
+use crate::store::{
+    Backend, BudgetTransactionsQuery, Store, TransactionCategoryFilter, TransactionCursor,
+    TransactionListFilters,
+};
 
 /// The schema version that introduced `transfer_links`.
 const TRANSFER_LINKS_VERSION: i64 = 10;
@@ -1645,6 +1648,90 @@ where
         .collect()
     }
 
+    async fn list_transactions_in_accounts(
+        &self,
+        account_ids: &[AccountId],
+        filters: TransactionListFilters,
+        after: Option<TransactionCursor>,
+        limit: u32,
+    ) -> Result<Vec<Transaction>, StoreError> {
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let TransactionListFilters {
+            category: filter,
+            from,
+            to,
+        } = filters;
+        let mut next_param = account_ids.len() + 1;
+        let category_filter = match filter {
+            TransactionCategoryFilter::Any => String::new(),
+            TransactionCategoryFilter::Uncategorized => " AND category_id IS NULL".to_owned(),
+            TransactionCategoryFilter::Category(_) => {
+                let param = next_param;
+                next_param += 1;
+                format!(" AND category_id = ${param}")
+            }
+        };
+        let from_filter = if from.is_some() {
+            let param = next_param;
+            next_param += 1;
+            format!(" AND booking_date >= ${param}")
+        } else {
+            String::new()
+        };
+        let to_filter = if to.is_some() {
+            let param = next_param;
+            next_param += 1;
+            format!(" AND booking_date <= ${param}")
+        } else {
+            String::new()
+        };
+        let cursor_filter = if after.is_some() {
+            let date_param = next_param;
+            let id_param = date_param + 1;
+            next_param += 2;
+            format!(
+                " AND (booking_date < ${date_param} \
+                 OR (booking_date = ${date_param} AND id < ${id_param}))"
+            )
+        } else {
+            String::new()
+        };
+        let limit_param = next_param;
+        let sql = format!(
+            "SELECT {} FROM transactions \
+             WHERE account_id IN ({}){category_filter}{from_filter}{to_filter}{cursor_filter} \
+             ORDER BY booking_date DESC, id DESC LIMIT ${limit_param}",
+            transaction_columns!(),
+            placeholders(account_ids.len(), 1),
+        );
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for account_id in account_ids {
+            query = query.bind(Self::id(account_id.as_u128()));
+        }
+        if let TransactionCategoryFilter::Category(category) = filter {
+            query = query.bind(Self::id(category.as_u128()));
+        }
+        if let Some(from) = from {
+            query = query.bind(date_to_db(from)?);
+        }
+        if let Some(to) = to {
+            query = query.bind(date_to_db(to)?);
+        }
+        if let Some(after) = after {
+            let date = date_to_db(after.booking_date)?;
+            query = query.bind(date).bind(Self::id(after.id.as_u128()));
+        }
+        query
+            .bind(i64::from(limit))
+            .fetch_all(&self.reader)
+            .await?
+            .iter()
+            .map(Self::decode_transaction)
+            .collect()
+    }
+
     async fn list_uncategorized_transactions(
         &self,
         account_id: AccountId,
@@ -1794,26 +1881,41 @@ where
 
     async fn list_budget_transactions(
         &self,
-        user_id: UserId,
-        id: BudgetId,
-        account_ids: &[AccountId],
-        start: Date,
-        end: Option<Date>,
-        page: Page,
+        query: BudgetTransactionsQuery<'_>,
     ) -> Result<Vec<Transaction>, StoreError> {
+        let BudgetTransactionsQuery {
+            user_id,
+            id,
+            account_ids,
+            start,
+            end,
+            after,
+            limit,
+        } = query;
         if account_ids.is_empty() {
             return Ok(Vec::new());
         }
         let status_param = 3 + account_ids.len();
         let start_param = status_param + 1;
         let end_param = start_param + 1;
-        let limit_param = end_param + usize::from(end.is_some());
-        let offset_param = limit_param + 1;
+        let mut next_param = end_param + usize::from(end.is_some());
         let end_filter = if end.is_some() {
             format!(" AND t.booking_date < ${end_param}")
         } else {
             String::new()
         };
+        let cursor_filter = if after.is_some() {
+            let date_param = next_param;
+            let id_param = date_param + 1;
+            next_param += 2;
+            format!(
+                " AND (t.booking_date < ${date_param} \
+                 OR (t.booking_date = ${date_param} AND t.id < ${id_param}))"
+            )
+        } else {
+            String::new()
+        };
+        let limit_param = next_param;
         let sql = format!(
             "SELECT {} FROM transactions t \
              JOIN budgets b ON b.category_id = t.category_id AND b.currency = t.currency \
@@ -1821,9 +1923,9 @@ where
                AND t.status = ${status_param} AND t.amount_minor < 0 \
                AND NOT EXISTS (SELECT 1 FROM transfer_links l \
                                WHERE l.outflow_id = t.id OR l.inflow_id = t.id) \
-               AND t.booking_date >= ${start_param}{end_filter} \
+               AND t.booking_date >= ${start_param}{end_filter}{cursor_filter} \
              ORDER BY t.booking_date DESC, t.id DESC \
-             LIMIT ${limit_param} OFFSET ${offset_param}",
+             LIMIT ${limit_param}",
             joined_transaction_columns!(),
             placeholders(account_ids.len(), 3),
         );
@@ -1840,9 +1942,12 @@ where
         if let Some(end) = end {
             query = query.bind(date_to_db(end)?);
         }
+        if let Some(after) = after {
+            let date = date_to_db(after.booking_date)?;
+            query = query.bind(date).bind(Self::id(after.id.as_u128()));
+        }
         query
-            .bind(i64::from(page.limit))
-            .bind(i64::from(page.offset))
+            .bind(i64::from(limit))
             .fetch_all(&self.reader)
             .await?
             .iter()

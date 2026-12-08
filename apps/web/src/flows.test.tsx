@@ -208,7 +208,8 @@ describe('end of a session', () => {
 
     // The server ends the session; the next call answers 401.
     state.session = null;
-    await user.click(screen.getByRole('link', { name: 'API tokens' }));
+    const sidebar = document.querySelector('.sd-nav--desktop') as HTMLElement;
+    await user.click(within(sidebar).getByRole('link', { name: 'API tokens' }));
     await screen.findByRole('heading', { name: 'Sign in' });
 
     await user.type(screen.getByLabelText('Email'), JOHN.email);
@@ -216,7 +217,10 @@ describe('end of a session', () => {
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
     // Back where the 401 happened, then to the accounts list.
     await screen.findByRole('heading', { name: 'API tokens' });
-    await user.click(screen.getByRole('link', { name: 'Accounts' }));
+    const sidebarAfter = document.querySelector(
+      '.sd-nav--desktop',
+    ) as HTMLElement;
+    await user.click(within(sidebarAfter).getByRole('link', { name: 'Accounts' }));
     await screen.findByRole('heading', { name: 'Accounts' });
     expect(screen.queryByText(PRIVATE.name)).not.toBeInTheDocument();
     expect(await screen.findByText('No accounts yet')).toBeInTheDocument();
@@ -1107,8 +1111,8 @@ describe('dialogs and menus', () => {
       await screen.findByRole('heading', { name: 'Page not found' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('navigation', { name: 'Main' }),
-    ).toBeInTheDocument();
+      screen.getAllByRole('navigation', { name: 'Main' }).length,
+    ).toBeGreaterThan(0);
     expect(
       screen.getByRole('link', { name: 'Go to the overview' }),
     ).toBeInTheDocument();

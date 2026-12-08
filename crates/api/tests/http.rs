@@ -26,7 +26,10 @@ use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use solde_api::{ApiConfig, BoxFuture, SetupCode, SyncBackend, TrustedProxies};
-use solde_core_domain::{BankApplicationId, ConnectionId};
+use solde_core_domain::{
+    AccountId, BankApplicationId, ConnectionId, Currency, Date, HouseholdId, Money,
+    TransactionStatus, UserId,
+};
 use solde_services::{
     BankApplication, IncomingTransaction, NewBankApplication, NewConnection, Store,
     default_schedule,
@@ -756,6 +759,7 @@ on_backends!(
     minor_digits_follow_iso_4217,
     categories_and_personal_privacy,
     budgets_follow_visibility,
+    all_transactions_follow_visibility,
     rule_preview_never_shows_private_transactions,
     internal_transfers_hide_the_other_side,
     setup_is_rate_limited,
@@ -951,17 +955,51 @@ async fn budgets_follow_visibility(api: &TestApi) {
     assert_eq!(rows[0]["amount_minor"], -2_500);
     assert_eq!(rows[1]["amount_minor"], -1_000);
     assert_eq!(rows[0]["category"]["id"], groceries);
+    let first_page = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=10&limit=1"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(first_page.status, StatusCode::OK);
+    assert_eq!(first_page.body["transactions"][0]["amount_minor"], -2_500);
+    let cursor = first_page.body["next_cursor"]
+        .as_str()
+        .expect("a next cursor")
+        .to_owned();
     let second_page = api
         .send(
             Req::get(&format!(
-                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=10&offset=1&limit=1"
+                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=10&limit=1&cursor={cursor}"
             ))
             .cookie(&alice),
         )
         .await;
     assert_eq!(second_page.status, StatusCode::OK);
     assert_eq!(second_page.body["transactions"][0]["amount_minor"], -1_000);
-    assert_eq!(second_page.body["next_offset"], Value::Null);
+    assert_eq!(second_page.body["next_cursor"], Value::Null);
+    let foreign_cursor = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=11&limit=1&cursor={cursor}"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(foreign_cursor.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(foreign_cursor.code(), "invalid_cursor");
+    let invalid_month = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/budgets/{alice_budget}/transactions?year=2026&month=13&cursor={cursor}"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(invalid_month.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(invalid_month.code(), "invalid_budget_period");
     assert_eq!(
         api.send(
             Req::get(&format!(
@@ -1211,6 +1249,287 @@ async fn internal_transfers_hide_the_other_side(api: &TestApi) {
     assert_eq!(
         row(&listed.body, "FAKE TRANSFER OUT")["transfer"]["counterpart"]["account_id"],
         joint
+    );
+}
+
+/// The all-transactions list: every visible account, always paged, and
+/// never another member's private rows.
+async fn all_transactions_follow_visibility(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let (bob, bob_id) = api.join_bob(&alice).await;
+    let joint = api.create_account(&alice, "Joint account").await;
+    let private = api.create_account(&alice, "Alice private").await;
+    let bob_private = api.create_account(&bob, "Bob private").await;
+
+    let grant = api
+        .send(
+            Req::new(
+                Method::PUT,
+                &format!("/api/v1/accounts/{joint}/access/{bob_id}"),
+            )
+            .cookie(&alice)
+            .json(json!({"permission": "read"})),
+        )
+        .await;
+    assert_eq!(grant.status, StatusCode::NO_CONTENT, "{:?}", grant.body);
+
+    for (account, label, minor) in [
+        (&joint, "Fake shared oldest", -100),
+        (&joint, "Fake shared middle", -200),
+        (&private, "Fake Alice only", -300),
+        (&bob_private, "Fake Bob only", -400),
+    ] {
+        let created = api
+            .send(
+                Req::post(
+                    &format!("/api/v1/accounts/{account}/transactions"),
+                    transaction(label, minor),
+                )
+                .cookie(if account == &bob_private {
+                    &bob
+                } else {
+                    &alice
+                }),
+            )
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    }
+
+    let first = api
+        .send(Req::get("/api/v1/transactions?limit=1").cookie(&alice))
+        .await;
+    assert_eq!(first.status, StatusCode::OK, "{:?}", first.body);
+    assert_eq!(
+        first.body["transactions"].as_array().expect("rows").len(),
+        1
+    );
+    let cursor = first.body["next_cursor"]
+        .as_str()
+        .expect("a next cursor")
+        .to_owned();
+
+    let mut seen = vec![
+        first.body["transactions"][0]["label"]
+            .as_str()
+            .expect("label")
+            .to_owned(),
+    ];
+    let mut cursor = Some(cursor);
+    while let Some(value) = cursor {
+        let page = api
+            .send(Req::get(&format!("/api/v1/transactions?limit=1&cursor={value}")).cookie(&alice))
+            .await;
+        assert_eq!(page.status, StatusCode::OK, "{:?}", page.body);
+        let rows = page.body["transactions"].as_array().expect("rows");
+        seen.extend(
+            rows.iter()
+                .map(|row| row["label"].as_str().expect("label").to_owned()),
+        );
+        cursor = page.body["next_cursor"].as_str().map(str::to_owned);
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            "Fake Alice only".to_owned(),
+            "Fake shared middle".to_owned(),
+            "Fake shared oldest".to_owned(),
+        ],
+        "Alice walks every account she sees exactly once"
+    );
+
+    // Bob sees the shared row, never Alice's private one.
+    let bob_list = api
+        .send(Req::get("/api/v1/transactions").cookie(&bob))
+        .await;
+    assert_eq!(bob_list.status, StatusCode::OK);
+    let labels = bob_list.body["transactions"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .map(|row| row["label"].as_str().expect("label"))
+        .collect::<Vec<_>>();
+    assert!(labels.contains(&"Fake shared middle"));
+    assert!(labels.contains(&"Fake Bob only"));
+    assert!(!labels.contains(&"Fake Alice only"));
+    assert!(!bob_list.body.to_string().contains(&private));
+
+    // A cursor belongs to its filters.
+    let any_cursor = first.body["next_cursor"]
+        .as_str()
+        .expect("cursor")
+        .to_owned();
+    let mismatched = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/transactions?uncategorized=true&cursor={any_cursor}"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(mismatched.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(mismatched.code(), "invalid_cursor");
+
+    // A personal category filters only for its owner, but every reader of a
+    // transaction still sees the category on it.
+    let created = api
+        .send(
+            Req::post(
+                "/api/v1/categories",
+                json!({"name": "Fake personal", "kind": "expense", "color": "pine"}),
+            )
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(created.status, StatusCode::CREATED, "{:?}", created.body);
+    let category = created.body["id"].as_str().expect("id").to_owned();
+    let listed = api
+        .send(Req::get("/api/v1/transactions").cookie(&alice))
+        .await;
+    let row_id = |label: &str| {
+        listed.body["transactions"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["label"] == label)
+            .and_then(|row| row["id"].as_str())
+            .expect("row id")
+            .to_owned()
+    };
+    let private_id = row_id("Fake Alice only");
+    let shared_id = row_id("Fake shared middle");
+    for id in [&private_id, &shared_id] {
+        let categorized = api
+            .send(
+                Req::new(Method::PATCH, &format!("/api/v1/transactions/{id}"))
+                    .cookie(&alice)
+                    .json(json!({"category_id": category})),
+            )
+            .await;
+        assert_eq!(categorized.status, StatusCode::OK, "{:?}", categorized.body);
+    }
+
+    let alice_filtered = api
+        .send(Req::get(&format!("/api/v1/transactions?category_id={category}")).cookie(&alice))
+        .await;
+    assert_eq!(alice_filtered.status, StatusCode::OK);
+    assert_eq!(
+        alice_filtered.body["transactions"]
+            .as_array()
+            .expect("rows")
+            .len(),
+        2
+    );
+
+    // Bob sees Alice's personal category on the shared row, never her private
+    // one, and cannot use the category as a filter.
+    let bob_list = api
+        .send(Req::get("/api/v1/transactions").cookie(&bob))
+        .await;
+    assert_eq!(bob_list.status, StatusCode::OK);
+    let bob_rows = bob_list.body["transactions"].as_array().expect("rows");
+    let shared_row = bob_rows
+        .iter()
+        .find(|row| row["id"] == shared_id.as_str())
+        .expect("the shared row");
+    assert_eq!(shared_row["category"]["id"], category.as_str());
+    assert_eq!(shared_row["category"]["scope"], "personal");
+    assert!(
+        bob_rows.iter().all(|row| row["id"] != private_id.as_str()),
+        "Alice's private row never reaches Bob"
+    );
+
+    let bob_filtered = api
+        .send(Req::get(&format!("/api/v1/transactions?category_id={category}")).cookie(&bob))
+        .await;
+    assert_eq!(bob_filtered.status, StatusCode::NOT_FOUND);
+    assert_eq!(bob_filtered.code(), "not_found");
+
+    // An archived category keeps its past transactions, but is no longer
+    // pickable as a filter.
+    let archived = api
+        .send(
+            Req::post(&format!("/api/v1/categories/{category}/archive"), json!({})).cookie(&alice),
+        )
+        .await;
+    assert_eq!(archived.status, StatusCode::OK, "{:?}", archived.body);
+    let archived_filter = api
+        .send(Req::get(&format!("/api/v1/transactions?category_id={category}")).cookie(&alice))
+        .await;
+    assert_eq!(archived_filter.status, StatusCode::NOT_FOUND);
+    assert_eq!(archived_filter.code(), "not_found");
+
+    // The booking-date range is inclusive on both ends.
+    let in_range = api
+        .send(
+            Req::get("/api/v1/transactions?date_from=2026-03-01&date_to=2026-03-01").cookie(&alice),
+        )
+        .await;
+    assert_eq!(in_range.status, StatusCode::OK);
+    assert_eq!(
+        in_range.body["transactions"]
+            .as_array()
+            .expect("rows")
+            .len(),
+        3
+    );
+    let out_of_range = api
+        .send(Req::get("/api/v1/transactions?date_from=2026-04-01").cookie(&alice))
+        .await;
+    assert_eq!(out_of_range.status, StatusCode::OK);
+    assert!(
+        out_of_range.body["transactions"]
+            .as_array()
+            .expect("rows")
+            .is_empty()
+    );
+    let backwards = api
+        .send(
+            Req::get("/api/v1/transactions?date_from=2026-03-31&date_to=2026-03-01").cookie(&alice),
+        )
+        .await;
+    assert_eq!(backwards.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(backwards.code(), "invalid_date_range");
+    let malformed = api
+        .send(Req::get("/api/v1/transactions?date_from=yesterday").cookie(&alice))
+        .await;
+    assert_eq!(malformed.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(malformed.code(), "invalid_date");
+
+    // Both filters at once, or a hand-made cursor, are refused.
+    let both = api
+        .send(
+            Req::get(&format!(
+                "/api/v1/transactions?category_id={category}&uncategorized=true"
+            ))
+            .cookie(&alice),
+        )
+        .await;
+    assert_eq!(both.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(both.code(), "invalid_query");
+    let forged = api
+        .send(Req::get("/api/v1/transactions?cursor=not-a-cursor").cookie(&alice))
+        .await;
+    assert_eq!(forged.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(forged.code(), "invalid_cursor");
+    // A crafted date outside years 0000-9999 is refused at the boundary,
+    // never pushed into the store's date check.
+    let parts: Vec<&str> = any_cursor.split('.').collect();
+    let out_of_range = format!("999999999.{}.{}", parts[1], parts[2]);
+    let crafted = api
+        .send(Req::get(&format!("/api/v1/transactions?cursor={out_of_range}")).cookie(&alice))
+        .await;
+    assert_eq!(crafted.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(crafted.code(), "invalid_cursor");
+
+    // Another member's private account never appears in the all-transactions
+    // list either.
+    assert!(
+        !api.send(Req::get("/api/v1/transactions").cookie(&bob))
+            .await
+            .body
+            .to_string()
+            .contains("Fake Alice only")
     );
 }
 
@@ -3409,4 +3728,159 @@ async fn the_consent_callback_is_public_and_neutral() {
         .await;
     assert_eq!(unwired.status, StatusCode::NOT_FOUND);
     assert_eq!(unwired.code(), "not_found");
+}
+
+// --- Manual benchmark --------------------------------------------------
+
+/// Manual benchmark, not part of CI: p95 of a 100-row page of
+/// `GET /transactions` over 50,000 transactions, for a warm first page, the
+/// uncategorized filter, a date range and a deep page (~10,000 rows in).
+/// It runs in-process against a local database, so it measures the route,
+/// not network or a cold cache.
+///
+/// ```sh
+/// cargo test --release -p solde-api --test http bench_all_transactions_ \
+///   -- --ignored --nocapture
+/// ```
+#[ignore = "manual 50,000-row benchmark"]
+#[tokio::test]
+async fn bench_all_transactions_sqlite() {
+    let Some(api) = TestApi::open(Db::Sqlite, Default::default()).await else {
+        return;
+    };
+    bench_all_transactions(&api).await;
+    api.finish().await;
+}
+
+/// The same benchmark on PostgreSQL; skipped without
+/// `SOLDE_TEST_DATABASE_URL`, like every other PostgreSQL test.
+#[ignore = "manual 50,000-row benchmark"]
+#[tokio::test]
+async fn bench_all_transactions_postgres() {
+    let Some(api) = TestApi::open(Db::Postgres, Default::default()).await else {
+        return;
+    };
+    bench_all_transactions(&api).await;
+    api.finish().await;
+}
+
+async fn bench_all_transactions(api: &TestApi) {
+    let alice = api.setup_alice().await;
+    let account = api.create_account(&alice, "Fake benchmark account").await;
+    let me = api.send(Req::get("/api/v1/me").cookie(&alice)).await;
+    let user: UserId = me.body["user"]["id"]
+        .as_str()
+        .expect("user id")
+        .parse()
+        .expect("user id");
+    let household: HouseholdId = me.body["household"]["id"]
+        .as_str()
+        .expect("household id")
+        .parse()
+        .expect("household id");
+    let account_id: AccountId = account.parse().expect("account id");
+    let connection = api
+        .store
+        .create_connection(NewConnection {
+            household_id: household,
+            owner_user_id: user,
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "sealed-fake-credentials".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+
+    let start = Date::from_ymd(2024, 1, 1).expect("date");
+    let covered = start.checked_add_days(700).expect("date");
+    let rows: Vec<IncomingTransaction> = (0..50_000)
+        .map(|i| IncomingTransaction {
+            remote_id: Some(format!("bench-{i}")),
+            occurrence_index: Some(0),
+            booking_date: start.checked_add_days(i % 700).expect("booking date"),
+            value_date: None,
+            amount: Money::from_minor(-(1_000 + i64::from(i)), Currency::EUR),
+            label: format!("Fake benchmark {i}"),
+            status: TransactionStatus::Booked,
+        })
+        .collect();
+    let seeding = std::time::Instant::now();
+    api.store
+        .ingest_transactions(
+            connection.id,
+            account_id,
+            rows,
+            start,
+            covered,
+            chrono::Utc::now(),
+        )
+        .await
+        .expect("seed");
+    println!("seeded 50,000 rows in {:?}", seeding.elapsed());
+
+    page_p95(api, &alice, "any", "").await;
+    page_p95(api, &alice, "uncategorized", "&uncategorized=true").await;
+    page_p95(
+        api,
+        &alice,
+        "date range",
+        "&date_from=2024-10-01&date_to=2025-06-30",
+    )
+    .await;
+
+    // A page deep in the walk: follow 100 cursors, then time that page.
+    let mut cursor: Option<String> = None;
+    for _ in 0..100 {
+        let path = match &cursor {
+            Some(value) => format!(
+                "/api/v1/transactions?limit=100&cursor={}",
+                query_value(value)
+            ),
+            None => "/api/v1/transactions?limit=100".to_owned(),
+        };
+        let res = api.send(Req::get(&path).cookie(&alice)).await;
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+        cursor = res.body["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    if let Some(deep) = cursor {
+        let query = format!("&cursor={}", query_value(&deep));
+        page_p95(api, &alice, "deep page", &query).await;
+    }
+}
+
+/// Percent-encodes one query value. Cursors only carry ASCII, but encoding
+/// keeps the benchmark honest if their alphabet ever changes.
+fn query_value(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Times `rounds` identical 100-row requests and prints p50/p95/max.
+async fn page_p95(api: &TestApi, alice: &str, label: &str, query: &str) {
+    let path = format!("/api/v1/transactions?limit=100{query}");
+    let mut times = Vec::with_capacity(30);
+    for _ in 0..30 {
+        let began = std::time::Instant::now();
+        let res = api.send(Req::get(&path).cookie(alice)).await;
+        times.push(began.elapsed());
+        assert_eq!(res.status, StatusCode::OK, "{:?}", res.body);
+    }
+    times.sort();
+    let rank = (times.len() * 95).div_ceil(100);
+    println!(
+        "{label}: p50={:?} p95={:?} max={:?}",
+        times[times.len() / 2],
+        times[rank - 1],
+        times.last().expect("times")
+    );
 }

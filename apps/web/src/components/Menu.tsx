@@ -18,6 +18,8 @@ export interface MenuItem {
   icon?: IconName;
   /** Destructive: shown in `negative`, and must lead to a confirmation. */
   danger?: boolean;
+  /** The page this item leads to is the current one. */
+  current?: boolean;
 }
 
 interface MenuProps {
@@ -141,6 +143,7 @@ export function Menu({
               }}
               type="button"
               role="menuitem"
+              aria-current={item.current ? 'page' : undefined}
               tabIndex={index === focusIndex ? 0 : -1}
               className={`sd-menu__item label${item.danger ? ' sd-menu__item--danger' : ''}`}
               onClick={() => {

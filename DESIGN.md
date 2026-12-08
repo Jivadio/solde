@@ -615,7 +615,7 @@ interface NoticeProps {
 Main mobile navigation, 5 destinations maximum.
 
 - Always icon + label. The active tab gets a `highlight` pill and `aria-current="page"`.
-- Canonical order: Home, Transactions, Budgets, Savings, Profile. Today it holds Overview, Accounts, Banks, Invitations (admins only) and API tokens, the same destinations as the sidebar.
+- Canonical order: Home, Transactions, Budgets, Savings, Profile. Today it holds Overview, Accounts, Transactions, Budgets and a "More" tab: the destinations the sidebar groups after them (Categories and Banks, plus Invitations for admins and API tokens) live in that `Menu`, which opens upwards. The tab's icon wears the active pill when the current screen is one of them.
 - Labels are short in every EFIGS language. Check German, the longest, at 390 px.
 
 ```ts
@@ -636,7 +636,7 @@ A native `<select>` in a field frame, with the `chevron-down` icon drawn next to
 The frame of every signed-in screen.
 
 - From `lg`: a `surface` sidebar of `sidebar-width` with a `border` on its right: wordmark (links to the overview), household name in `caption`, the main navigation, then a "Household" group (Invitations for admins, API tokens), and at the bottom the member's name with a `Menu` holding "Sign out". The active item has a `surface-sunken` fill, `ink` text and a 4 px `highlight` bar on its left; the others are `ink-muted`. Items wrap, never truncate.
-- Below `lg`: a top bar of `topbar-height` (wordmark, household name, member `Menu`) and a bottom `TabBar` of `tabbar-height` with the same destinations (icon + label, the active one on a `highlight` pill).
+- Below `lg`: a top bar of `topbar-height` (wordmark, household name, member `Menu`) and a bottom `TabBar` of `tabbar-height` with four destinations plus a "More" `Menu` for the rest of the sidebar's destinations (icon + label, the active one on a `highlight` pill).
 - Sign out is never a destination: it lives in the member menu.
 - The skip link is the first focusable element. It sits above the viewport (`transform`) until focused, then slides in at the top left as a plain `accent` button, without a shadow.
 - A toast region (`role="status"`) sits above the tab bar on mobile and at the bottom right from `lg`.

@@ -1201,14 +1201,12 @@
             }
           },
           {
-            "name": "offset",
+            "name": "cursor",
             "in": "query",
-            "description": "Rows to skip, for paging (default 0).",
+            "description": "Opaque cursor from the previous page's `next_cursor`; omit it for the\nfirst page. It must be sent with the same budget and month.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int32",
-              "minimum": 0
+              "type": "string"
             }
           },
           {
@@ -1245,7 +1243,7 @@
             }
           },
           "422": {
-            "description": "Invalid month or limit (see `code`)",
+            "description": "Invalid month, limit or cursor (see `code`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3214,6 +3212,105 @@
         }
       }
     },
+    "/api/v1/transactions": {
+      "get": {
+        "tags": [
+          "transactions"
+        ],
+        "summary": "The caller's transactions across every account they may see, newest first.",
+        "operationId": "listAllTransactions",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "How many transactions to return (1 to 1000, default 100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from the previous page's `next_cursor`; omit it for the\nfirst page. It must be sent with the same filters as the page that\nreturned it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category_id",
+            "in": "query",
+            "description": "Only transactions in this category. A category the caller may not\npick answers 404, like an unknown one; an archived category is not\npickable, even though its past transactions keep showing it.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "uncategorized",
+            "in": "query",
+            "description": "Only transactions with no category. Cannot be combined with\n`category_id`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "description": "Earliest booking date to include (`YYYY-MM-DD`, inclusive).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "description": "Latest booking date to include (`YYYY-MM-DD`, inclusive).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionsPageDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown category, or one the caller may not pick",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid filters, limit or cursor (see `code`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/transactions/{transaction_id}": {
       "patch": {
         "tags": [
@@ -3615,14 +3712,12 @@
           "budget": {
             "$ref": "#/components/schemas/BudgetDto"
           },
-          "next_offset": {
+          "next_cursor": {
             "type": [
-              "integer",
+              "string",
               "null"
             ],
-            "format": "int32",
-            "description": "Offset of the next page, when more rows exist.",
-            "minimum": 0
+            "description": "Opaque cursor for the next page; `null` on the last page."
           },
           "transactions": {
             "type": "array",
@@ -5112,6 +5207,29 @@
           "pending",
           "booked"
         ]
+      },
+      "TransactionsPageDto": {
+        "type": "object",
+        "description": "One page of every transaction the caller may see.",
+        "required": [
+          "transactions"
+        ],
+        "properties": {
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Opaque cursor for the next page; `null` on the last page."
+          },
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TransactionDto"
+            },
+            "description": "Newest booking date first. Each transaction carries its account,\ncategory and internal transfer, like the account's own list."
+          }
+        }
       },
       "TransferCounterpartDto": {
         "type": "object",

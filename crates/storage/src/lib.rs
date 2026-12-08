@@ -54,7 +54,10 @@ pub use model::{
 pub use solde_core_domain::SyncJobId;
 pub use solde_core_domain::{AccountClaimId, BankApplicationId, ClaimStatus};
 pub use sql::SqlStore;
-pub use store::{Backend, Page, Store};
+pub use store::{
+    Backend, BudgetTransactionsQuery, Page, Store, TransactionCategoryFilter, TransactionCursor,
+    TransactionListFilters,
+};
 
 /// Opens the database named by `url` and applies pending migrations.
 ///

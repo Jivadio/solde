@@ -90,7 +90,8 @@ pub use rules::{
 pub use sharing::{list_account_access, revoke_access, share_account};
 pub use token::{SecretToken, hash_token};
 pub use transactions::{
-    MAX_TRANSACTIONS_PAGE, NewManualTransaction, create_transaction, list_transactions,
+    MAX_TRANSACTIONS_PAGE, NewManualTransaction, TransactionPage, create_transaction,
+    list_transactions, list_visible_transactions,
 };
 pub use transfers::{TransferCounterpart, transfer_counterparts};
 pub use viewer::{Viewer, visible_account_ids};
@@ -99,10 +100,11 @@ pub use viewer::{Viewer, visible_account_ids};
 // sync engine), so they reach the store only through this crate.
 pub use solde_storage::{
     AccountChanges, AccountClaim, AccountClaimId, ApiToken, ApiTokenId, Backend, BankApplication,
-    BankApplicationId, BankApplicationSecrets, ClaimDisposition, ClaimStatus, ConnectionSecrets,
-    ConnectionSourceState, IncomingTransaction, Invitation, InvitationId, NewAccount,
-    NewAccountClaim, NewAccountSource, NewBankApplication, NewBudget, NewCategorizationRule,
-    NewConnection, NewSyncJob, Page, RuleChanges, SCHEMA_VERSION, Session, Store, StoreError,
-    StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    BankApplicationId, BankApplicationSecrets, BudgetTransactionsQuery, ClaimDisposition,
+    ClaimStatus, ConnectionSecrets, ConnectionSourceState, IncomingTransaction, Invitation,
+    InvitationId, NewAccount, NewAccountClaim, NewAccountSource, NewBankApplication, NewBudget,
+    NewCategorizationRule, NewConnection, NewSyncJob, Page, RuleChanges, SCHEMA_VERSION, Session,
+    Store, StoreError, StoreErrorClass, SyncJob, SyncJobId, SyncJobLease, SyncJobOutcome,
+    SyncSchedule, Timestamp, TransactionCategoryFilter, TransactionCursor, TransactionListFilters,
     UserCredentials, connect,
 };

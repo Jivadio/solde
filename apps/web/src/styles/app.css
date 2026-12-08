@@ -1654,6 +1654,21 @@ html.sd-modal-open {
   flex: 3 1 0;
 }
 
+/* The bottom bar keeps five destinations: four tabs plus "More", which
+   opens the rest. The full list is the sidebar's, from `lg`. */
+.sd-nav--desktop {
+  display: none;
+}
+
+.sd-nav__list[data-count='5'] {
+  flex: 5 1 0;
+}
+
+.sd-nav--mobile .sd-menu {
+  flex: 1;
+  display: flex;
+}
+
 .sd-nav__list > li {
   flex: 1 1 0;
   display: flex;
@@ -1698,6 +1713,16 @@ html.sd-modal-open {
 }
 
 .sd-nav__link[aria-current='page'] .sd-nav__icon {
+  background: var(--highlight);
+  color: var(--on-highlight);
+}
+
+/* "More" wears the same active pill when the current screen is inside it. */
+.sd-nav__more.is-active {
+  color: var(--ink);
+}
+
+.sd-nav__more.is-active .sd-nav__icon {
   background: var(--highlight);
   color: var(--on-highlight);
 }
@@ -1897,6 +1922,15 @@ html.sd-modal-open {
     flex-direction: column;
     gap: var(--space-1);
     min-height: 0;
+  }
+
+  /* From `lg`, every destination is a sidebar link: no overflow tab. */
+  .sd-nav--desktop {
+    display: flex;
+  }
+
+  .sd-nav--mobile {
+    display: none;
   }
 
   .sd-nav__list {

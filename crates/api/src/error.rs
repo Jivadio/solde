@@ -47,6 +47,8 @@ pub(crate) enum ApiError {
     InvalidBody,
     /// A query parameter is malformed.
     InvalidQuery,
+    /// A page cursor is malformed, or belongs to another listing.
+    InvalidCursor,
     PasswordTooShort,
     PasswordTooLong,
     InvalidCurrency,
@@ -166,6 +168,11 @@ impl ApiError {
                 "invalid_query",
                 "query parameters are invalid",
             ),
+            ApiError::InvalidCursor => (
+                S::UNPROCESSABLE_ENTITY,
+                "invalid_cursor",
+                "the page cursor does not belong to this listing",
+            ),
             ApiError::PasswordTooShort => (
                 S::UNPROCESSABLE_ENTITY,
                 "password_too_short",
@@ -278,6 +285,9 @@ fn validation(err: ValidationError) -> (&'static str, &'static str) {
         ),
         ValidationError::DateOutOfRange => ("date_out_of_range", "date out of range"),
         ValidationError::InvalidLimit => ("invalid_limit", "page size out of range"),
+        ValidationError::InvalidDateRange => {
+            ("invalid_date_range", "the date range starts after it ends")
+        }
         ValidationError::InvalidIban => ("invalid_iban", "not a valid IBAN"),
         ValidationError::AmountOutOfRange => (
             "amount_out_of_range",

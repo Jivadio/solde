@@ -5,11 +5,25 @@
 // carries a badge; when its other side is on an account the member cannot
 // see, the API sends no detail about it and the badge says so.
 import { useTranslation } from 'react-i18next';
-import type { Transaction } from '../api/client';
+import type { Transaction, TransactionCategory } from '../api/client';
 import { CategoryChip } from '../components/Category';
 import { Amount, Badge } from '../components/Display';
+import { Select } from '../components/Fields';
+import { useCategoryLabel } from '../lib/categories';
 import { formatDay } from '../lib/dates';
 import { useFormatLocale } from '../lib/locale';
+
+/** Inline recategorization, for lists where rows can be edited in place. */
+interface CategoryEditor {
+  /** Categories the member may pick, translated by the table. */
+  options: TransactionCategory[];
+  /** `null` clears the category. */
+  onSelect: (transaction: Transaction, categoryId: string | null) => void;
+  /** Rows the member may edit (write or owner permission on the account). */
+  canEdit: (transaction: Transaction) => boolean;
+  /** The transaction whose change is in flight, if any. */
+  pendingId?: string | null;
+}
 
 interface TransactionsTableProps {
   transactions: Transaction[];
@@ -26,6 +40,53 @@ interface TransactionsTableProps {
   grouped?: boolean;
   /** Open a row's details. Rows are not clickable without it. */
   onSelect?: (transaction: Transaction) => void;
+  /** Offers a category picker in each editable row. */
+  categoryEditor?: CategoryEditor;
+}
+
+/**
+ * A category picker for one row. An archived category still on the
+ * transaction is offered too, so opening the picker never drops it.
+ */
+function RowCategoryPicker({
+  transaction,
+  editor,
+}: {
+  transaction: Transaction;
+  editor: CategoryEditor;
+}) {
+  const { t } = useTranslation();
+  const label = useCategoryLabel();
+  const current = transaction.category;
+  const options = editor.options.some(
+    (option) => option.id === current?.id,
+  )
+    ? editor.options
+    : current
+      ? [...editor.options, current]
+      : editor.options;
+  return (
+    <span
+      className="sd-table__control"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <Select
+        aria-label={t('transactions.categoryFor', { label: transaction.label })}
+        value={current?.id ?? ''}
+        disabled={editor.pendingId === transaction.id}
+        onChange={(event) =>
+          editor.onSelect(transaction, event.target.value || null)
+        }
+      >
+        <option value="">{t('categories.none')}</option>
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {label(option)}
+          </option>
+        ))}
+      </Select>
+    </span>
+  );
 }
 
 /** Consecutive transactions on the same booking day. */
@@ -70,10 +131,12 @@ function TransactionText({
   transaction,
   account,
   grouped,
+  showCategory = true,
 }: {
   transaction: Transaction;
   account: string | undefined;
   grouped: boolean;
+  showCategory?: boolean;
 }) {
   const { t } = useTranslation();
   const locale = useFormatLocale();
@@ -91,7 +154,7 @@ function TransactionText({
             : formatDay(transaction.booking_date, locale)}
         </span>
       )}
-      {transaction.category && (
+      {showCategory && transaction.category && (
         <CategoryChip category={transaction.category} withArchived />
       )}
     </>
@@ -105,6 +168,7 @@ export function TransactionsTable({
   highlightId,
   grouped = true,
   onSelect,
+  categoryEditor,
 }: TransactionsTableProps) {
   const { t } = useTranslation();
   const locale = useFormatLocale();
@@ -164,6 +228,7 @@ export function TransactionsTable({
                           transaction={transaction}
                           account={account}
                           grouped={grouped}
+                          showCategory={!categoryEditor}
                         />
                       </button>
                     ) : (
@@ -171,8 +236,23 @@ export function TransactionsTable({
                         transaction={transaction}
                         account={account}
                         grouped={grouped}
+                        showCategory={!categoryEditor}
                       />
                     )}
+                    {categoryEditor && categoryEditor.canEdit(transaction) && (
+                      <RowCategoryPicker
+                        transaction={transaction}
+                        editor={categoryEditor}
+                      />
+                    )}
+                    {categoryEditor &&
+                      !categoryEditor.canEdit(transaction) &&
+                      transaction.category && (
+                        <CategoryChip
+                          category={transaction.category}
+                          withArchived
+                        />
+                      )}
                   </td>
                   <td className="sd-table__status">
                     {pending && (

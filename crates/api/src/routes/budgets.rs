@@ -9,10 +9,10 @@ use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use solde_core_domain::{BudgetId, CategoryId, Currency};
+use solde_core_domain::{BudgetId, BudgetPeriod, CategoryId, Currency};
 use solde_services::{
-    NewBudgetInput, create_budget, delete_budget, list_budget_transactions, list_budgets,
-    update_budget,
+    NewBudgetInput, ServiceError, ValidationError, create_budget, delete_budget,
+    list_budget_transactions, list_budgets, update_budget,
 };
 
 use crate::auth::{ApiJson, Auth};
@@ -21,6 +21,7 @@ use crate::dto::{
     ListBudgetsQuery, UpdateBudgetRequest,
 };
 use crate::error::{ApiError, ErrorBody};
+use crate::pagination;
 use crate::routes::parse_id;
 use crate::state::AppState;
 
@@ -93,7 +94,7 @@ pub(crate) async fn create(
     responses(
         (status = 200, body = BudgetTransactionsDto, description = "OK"),
         (status = 404, body = ErrorBody, description = "Not found, or not the caller's"),
-        (status = 422, body = ErrorBody, description = "Invalid month or limit (see `code`)"),
+        (status = 422, body = ErrorBody, description = "Invalid month, limit or cursor (see `code`)"),
     )
 )]
 pub(crate) async fn transactions(
@@ -105,17 +106,33 @@ pub(crate) async fn transactions(
     let budget_id: BudgetId = parse_id(&budget_id)?;
     let Query(query) = query.map_err(|_| ApiError::InvalidQuery)?;
     let limit = query.limit.unwrap_or(DEFAULT_TRANSACTIONS_PAGE);
+    // Check the month before the cursor: a cursor can only belong to a valid
+    // period, so an invalid one reports the month, like the service does.
+    if BudgetPeriod::new(query.year, query.month).is_none() {
+        return Err(ServiceError::Invalid(ValidationError::InvalidBudgetPeriod).into());
+    }
+    let mark = pagination::fingerprint(&[
+        "budget",
+        &budget_id.to_string(),
+        &query.year.to_string(),
+        &query.month.to_string(),
+    ]);
+    let after = query
+        .cursor
+        .as_deref()
+        .map(|cursor| pagination::decode(cursor, mark))
+        .transpose()?;
     let detail = list_budget_transactions(
         state.store(),
         &auth.viewer,
         budget_id,
         query.year,
         query.month,
-        query.offset.unwrap_or(0),
+        after,
         limit,
     )
     .await?;
-    Ok(Json(detail.into()))
+    Ok(Json(BudgetTransactionsDto::new(detail, mark)))
 }
 
 /// Changes the limit of one of the caller's budgets.
