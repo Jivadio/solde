@@ -22,12 +22,26 @@ RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
 COPY apps/web apps/web
 RUN pnpm --dir apps/web build
 
-# 2. Server binary.
-FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS build
+# 2. Server binary. cargo-chef splits the build in two layers: the
+# dependencies (rebuilt only when a manifest or Cargo.lock changes) and the
+# workspace crates. CI exports layers to its cache, never the cache mounts, so
+# without that split every source change recompiled every dependency.
+FROM rust:1.97.1-slim-trixie@sha256:8e8cf8f7fd54a2d23d5a743b3a03f56e26b6c774276c33fa0595111704ebb15c AS chef
 WORKDIR /src
+# Before anything is built, so both build steps use the pinned toolchain.
+COPY rust-toolchain.toml ./
+RUN cargo install cargo-chef --locked --version 0.1.78
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS build
+COPY --from=planner /src/recipe.json recipe.json
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    cargo chef cook --release --locked --bin solde-server --recipe-path recipe.json
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
     cargo build --release --locked --bin solde-server \
     && cp target/release/solde-server /solde-server \
     && mkdir -p /rootfs/data
