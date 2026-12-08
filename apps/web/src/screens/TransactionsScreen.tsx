@@ -28,6 +28,7 @@ import { EmptyState } from '../components/States';
 import { useToast } from '../components/Toast';
 import { useCategoryLabel } from '../lib/categories';
 import { ErrorState, LoadingState, PageHeader } from './common';
+import { TransactionDialog } from './TransactionDialog';
 import { TransactionsTable } from './TransactionsTable';
 
 export function TransactionsScreen() {
@@ -39,6 +40,7 @@ export function TransactionsScreen() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Transaction | null>(null);
   const [error, setError] = useState<unknown>(null);
   const categories = useQuery(categoriesQuery);
   const accounts = useQuery(accountsQuery);
@@ -62,6 +64,11 @@ export function TransactionsScreen() {
       .filter((account) => account.permission !== 'read')
       .map((account) => account.id),
   );
+  const selectedAccount = selected
+    ? (accounts.data ?? []).find(
+        (account) => account.id === selected.account_id,
+      )
+    : undefined;
 
   const recategorize = useMutation({
     mutationFn: ({
@@ -176,6 +183,7 @@ export function TransactionsScreen() {
               caption={t('transactions.listCaption')}
               accountNames={accountNames}
               grouped={false}
+              onSelect={setSelected}
               categoryEditor={{
                 options: categories.data ?? [],
                 canEdit: (transaction) => writable.has(transaction.account_id),
@@ -197,6 +205,15 @@ export function TransactionsScreen() {
             </div>
           )}
         </div>
+      )}
+      {selected && selectedAccount && (
+        <TransactionDialog
+          key={selected.id}
+          account={selectedAccount}
+          transaction={selected}
+          canWrite={selectedAccount.permission !== 'read'}
+          onClose={() => setSelected(null)}
+        />
       )}
     </>
   );

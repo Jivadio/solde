@@ -615,7 +615,7 @@ interface NoticeProps {
 Main mobile navigation, 5 destinations maximum.
 
 - Always icon + label. The active tab gets a `highlight` pill and `aria-current="page"`.
-- Canonical order: Home, Transactions, Budgets, Savings, Profile. Today it holds Overview, Accounts, Transactions, Budgets and a "More" tab: the five destinations the sidebar groups after them (Categories, Banks, Invitations for admins, API tokens) live in that `Menu`, which opens upwards. The tab's icon wears the active pill when the current screen is one of them.
+- Canonical order: Home, Transactions, Budgets, Savings, Profile. Today it holds Overview, Accounts, Transactions, Budgets and a "More" tab: the destinations the sidebar groups after them (Categories and Banks, plus Invitations for admins and API tokens) live in that `Menu`, which opens upwards. The tab's icon wears the active pill when the current screen is one of them.
 - Labels are short in every EFIGS language. Check German, the longest, at 390 px.
 
 ```ts

@@ -216,6 +216,58 @@ describe('all transactions', () => {
     expect(filtered?.query).toContain('date_to=2026-04-10');
   });
 
+  it('opens a transaction and creates a rule from its label', async () => {
+    const user = userEvent.setup();
+    const { requests } = installFakeApi(
+      state({
+        [JOINT.id]: [
+          transaction(
+            '00000000-0000-7000-8000-0000000000e1',
+            JOINT.id,
+            'Fake grocer',
+            GROCERIES,
+          ),
+        ],
+        [SAVINGS.id]: [],
+      }),
+    );
+    renderApp('/transactions');
+
+    await user.click(
+      await screen.findByRole('button', { name: /Fake grocer/ }),
+    );
+    const details = await screen.findByRole('dialog', { name: 'Transaction' });
+    await user.click(
+      within(details).getByRole('button', { name: 'Create a rule' }),
+    );
+    const rule = await screen.findByRole('dialog', { name: 'Create a rule' });
+    await user.click(within(rule).getByRole('checkbox', { name: 'Fake' }));
+    await user.selectOptions(
+      within(rule).getByLabelText('Category'),
+      GROCERIES.id,
+    );
+    await user.click(
+      within(rule).getByRole('button', { name: 'Create the rule' }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Create a rule' }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(
+      requests.find((request) => request.method === 'POST' && request.path === '/rules'),
+    ).toMatchObject({
+      body: {
+        transaction_id: '00000000-0000-7000-8000-0000000000e1',
+        category_id: GROCERIES.id,
+        terms: ['Fake'],
+        match_mode: 'any',
+        priority: 10,
+      },
+    });
+  });
+
   it('recategorizes a row in place', async () => {
     const user = userEvent.setup();
     const { requests } = installFakeApi(
