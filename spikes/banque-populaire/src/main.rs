@@ -10,6 +10,8 @@
 //! bp-spike probe     # accounts and transactions, from the saved session
 //! bp-spike reuse     # is the saved session still usable without a credential?
 //! bp-spike relogin   # password-only login on the trusted device, with a safety stop
+//! bp-spike precheck  # what the first step announces; never sends a password
+//! bp-spike report    # the three facts of the conditional go, from the journal
 //! ```
 //!
 //! See `README.md` next to this file and `docs/spikes/S2-banque-populaire.md`.
@@ -19,6 +21,7 @@ mod config;
 mod data;
 mod error;
 mod interaction;
+mod journal;
 mod login;
 mod protocol;
 mod report;
@@ -47,6 +50,8 @@ enum Command {
     Probe { pages: usize, deep: bool },
     Reuse,
     Relogin,
+    Precheck { new_device: bool },
+    Report,
     Help,
 }
 
@@ -67,6 +72,8 @@ async fn run() -> Result<()> {
         Command::Probe { pages, deep } => probe(pages, deep).await,
         Command::Reuse => reuse().await,
         Command::Relogin => relogin().await,
+        Command::Precheck { new_device } => precheck(new_device).await,
+        Command::Report => report_command(),
         Command::Help => {
             println!("{USAGE}");
             Ok(())
@@ -84,9 +91,21 @@ Banque Populaire feasibility probe (issue #35)
   bp-spike relogin                password-only login on the saved device; stops
                                   BEFORE the password if anything but a password
                                   is announced
+  bp-spike precheck [--new-device]
+                                  identifier only: records what the first step
+                                  announces and the keypad hashes, then stops;
+                                  never asks for positions, never sends a password
+  bp-spike report                 the three facts of the conditional go (second
+                                  factor announced before the password, keypad
+                                  stability, device trust), from the journal
   bp-spike help                   this text
 
 `login` keeps the saved device id (termId) unless --new-device is given.
+`precheck` uses the saved device and cookies; with --new-device, a fresh
+device id and an empty jar, and the saved session is left untouched.
+`login`, `relogin` and `precheck` each add one entry to .state/journal.json:
+time, factors, SCA signals, amr and keypad image hashes; never a password,
+a position or an identifier.
 `--deep` pages each account until the bank runs out of rows.
 
 Environment:
@@ -107,31 +126,90 @@ an IBAN, an id, a name, a cookie or a token.";
 async fn login_command(new_device: bool) -> Result<()> {
     let config = Config::from_env()?;
     let previous = Session::load(&config.state_dir)?;
-    let term_id = match previous.and_then(|session| session.term_id) {
-        Some(term_id) if !new_device => term_id,
-        _ => protocol::uuid_v4()?,
+    let (term_id, fresh_device) = match previous.and_then(|session| session.term_id) {
+        Some(term_id) if !new_device => (term_id, false),
+        _ => (protocol::uuid_v4()?, true),
     };
     let session = Session {
         term_id: Some(term_id),
         ..Session::default()
     };
+    let run = Run {
+        command: journal::Command::Login,
+        new_device: fresh_device,
+        fresh_cookies: true,
+    };
+    drive(session, &config, Mode::Login, run).await
+}
+
+/// How a `login`, `relogin` or `precheck` run started, for the journal.
+struct Run {
+    command: journal::Command,
+    new_device: bool,
+    fresh_cookies: bool,
+}
+
+/// Asks for the identifier, drives the login in `mode`, records the run in
+/// the journal and prints the result.
+async fn drive(session: Session, config: &Config, mode: Mode, run: Run) -> Result<()> {
     let identifier = config::identifier()?;
     let mut client = BpClient::new(session)?;
     let context = LoginContext::interactive(
         &TerminalInteraction,
         CredentialSet::new().with("identifier", identifier.expose()),
     );
-    let mut keypad = None;
-    let outcome = login::interactive(
-        &mut client,
-        &config,
-        &identifier,
-        &context,
-        Mode::Login,
-        &mut keypad,
-    )
-    .await;
-    finish_login(client, &config, outcome, keypad).await
+    let mut trace = login::LoginTrace::default();
+    let outcome =
+        login::interactive(&mut client, config, &identifier, &context, mode, &mut trace).await;
+    record(config, &client, &run, &trace, &outcome);
+    finish_login(client, config, outcome, trace.keypad).await
+}
+
+/// Appends the run to the journal. A journal that cannot be written is a
+/// warning, never a reason to hide the run's own result.
+fn record(
+    config: &Config,
+    client: &BpClient,
+    run: &Run,
+    trace: &login::LoginTrace,
+    outcome: &Result<Outcome>,
+) {
+    let result = match outcome {
+        Err(_) => journal::RunResult::Failed,
+        Ok(Outcome::Prechecked) => journal::RunResult::Prechecked,
+        Ok(Outcome::Stopped(_)) => journal::RunResult::Stopped,
+        Ok(Outcome::LoggedIn(_)) => journal::RunResult::LoggedIn,
+    };
+    let ending = journal::Ending::of(result, trace);
+    let amr = match outcome {
+        Ok(Outcome::LoggedIn(tokens)) => tokens
+            .claims
+            .as_ref()
+            .map(|claims| claims.amr.clone())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    if !trace.first_step_read && ending == journal::Ending::Failed {
+        // Failed before the tree was reached (network, configuration,
+        // routing): nothing the three facts can use.
+        return;
+    }
+    let entry = journal::Entry::from_run(
+        run.command,
+        client.session.term_id.as_deref().unwrap_or_default(),
+        run.new_device,
+        run.fresh_cookies,
+        trace,
+        ending,
+        amr,
+    );
+    match journal::Journal::append(&config.state_dir, entry) {
+        Ok(()) => println!(
+            "journal: one entry added to {} (`bp-spike report` reads it)",
+            journal::Journal::path(&config.state_dir).display()
+        ),
+        Err(err) => eprintln!("warning: the journal was not written: {err}"),
+    }
 }
 
 async fn relogin() -> Result<()> {
@@ -150,23 +228,55 @@ async fn relogin() -> Result<()> {
             .map(|minutes| minutes.to_string())
             .unwrap_or_else(|| "?".to_owned())
     );
-    let identifier = config::identifier()?;
-    let mut client = BpClient::new(session)?;
-    let context = LoginContext::interactive(
-        &TerminalInteraction,
-        CredentialSet::new().with("identifier", identifier.expose()),
-    );
-    let mut keypad = None;
-    let outcome = login::interactive(
-        &mut client,
-        &config,
-        &identifier,
-        &context,
-        Mode::Relogin,
-        &mut keypad,
-    )
-    .await;
-    finish_login(client, &config, outcome, keypad).await
+    let run = Run {
+        command: journal::Command::Relogin,
+        new_device: false,
+        fresh_cookies: false,
+    };
+    drive(session, &config, Mode::Relogin, run).await
+}
+
+/// Reads what the first step announces and the keypad, then stops: no
+/// position is asked, no password is sent, the saved session is not changed.
+async fn precheck(new_device: bool) -> Result<()> {
+    let config = Config::from_env()?;
+    let saved = Session::load(&config.state_dir)?;
+    let session = match saved {
+        Some(session) if !new_device && session.term_id.is_some() => {
+            println!(
+                "precheck on the saved device: termId present, {} cookie(s)",
+                session.cookie_count()
+            );
+            session
+        }
+        _ if !new_device => {
+            return Err(Error::Usage(
+                "no saved device: run `bp-spike login` first, or `precheck --new-device`"
+                    .to_owned(),
+            ));
+        }
+        _ => {
+            println!("precheck as a new device: fresh termId, empty cookie jar");
+            Session {
+                term_id: Some(protocol::uuid_v4()?),
+                ..Session::default()
+            }
+        }
+    };
+    let run = Run {
+        command: journal::Command::Precheck,
+        new_device,
+        fresh_cookies: new_device,
+    };
+    drive(session, &config, Mode::Precheck, run).await
+}
+
+fn report_command() -> Result<()> {
+    let config = Config::from_env()?;
+    let journal = journal::Journal::load(&config.state_dir)?;
+    println!("{}", journal::render(&journal));
+    println!("Paste the blocks above into docs/spikes/S2-banque-populaire.md (§ 4.5).");
+    Ok(())
 }
 
 async fn finish_login(
@@ -189,6 +299,16 @@ async fn finish_login(
         }
     };
     match outcome {
+        Outcome::Prechecked => {
+            print_common(&client);
+            println!("#### Precheck\n");
+            println!("No keypad position was asked and no password was sent.");
+            println!(
+                "The first step is in the table above (`POST IAG /am/json/authenticate (start)`)."
+            );
+            println!("The saved session was left as it was.");
+            Ok(())
+        }
         Outcome::Stopped(reasons) => {
             print_common(&client);
             println!("#### Safety stop\n");
@@ -444,6 +564,8 @@ fn command() -> Result<Command> {
         "probe" => Ok(Command::Probe { pages, deep }),
         "reuse" => Ok(Command::Reuse),
         "relogin" => Ok(Command::Relogin),
+        "precheck" => Ok(Command::Precheck { new_device }),
+        "report" => Ok(Command::Report),
         "help" => Ok(Command::Help),
         other => Err(Error::Usage(format!(
             "unknown command {other} (try `bp-spike help`)"

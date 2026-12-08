@@ -842,6 +842,27 @@ mod tests {
     }
 
     #[test]
+    fn a_password_announced_with_a_securpass_is_an_sca_signal() {
+        let mut value = password_step(fake_keypad());
+        value
+            .pointer_mut("/callbacks/2/output/0/value/factors")
+            .and_then(Value::as_array_mut)
+            .expect("the fake step has factors")
+            .push(json!({ "type": "SECURPASS" }));
+        let announced = announced(&callbacks(&value));
+        assert_eq!(announced.factors, vec!["PASSWORD", "SECURPASS"]);
+        let signals = announced.sca_signals();
+        assert!(
+            signals.iter().any(|s| s == "factor SECURPASS"),
+            "{signals:?}"
+        );
+        assert!(
+            signals.iter().any(|s| s == "2 factors announced"),
+            "{signals:?}"
+        );
+    }
+
+    #[test]
     fn a_filled_notification_context_is_an_sca_signal() {
         let mut value = password_step(fake_keypad());
         *value
