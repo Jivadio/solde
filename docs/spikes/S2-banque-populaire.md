@@ -70,11 +70,14 @@ decision, not this report's:
   conditions are facts the probe must still prove (§ 6, § 7):
   1. the bank announces, **before** the password is sent, whether a second
      factor will follow, so an unattended run can stop without pushing a
-     notification to the user's phone (`relogin`);
+     notification to the user's phone (`precheck`, `login --new-device`);
   2. the keypad images are **stable per digit** across sessions, otherwise the
-     password cannot be typed without the user (`login` / `relogin` hashes);
+     password cannot be typed without the user (`precheck` keypad hashes);
   3. the device trust lasts long enough to matter — measured at +1 day,
-     +7 days, +30 days and beyond.
+     +7 days, +30 days and beyond (`relogin`).
+
+  `bp-spike report` reads the probe's journal and gives one verdict per fact
+  (§ 7).
 
 Two protocol facts matter beyond the go/no-go:
 
@@ -371,9 +374,11 @@ can test it.
 |---|---|
 | Re-login after logout, same browser, 5 minutes later | password only, no Sécur'Pass |
 | Third login, ~9 minutes later | password only |
-| Trust after 1 day, 7 days, 30 days, 90 days | **[to measure]** (`relogin`) |
-| Does the first step announce a second factor before the password? | **[to measure]** (`relogin`): on a trusted device the first step lists `PASSWORD` only, but the untrusted case was not recorded |
-| Keypad images stable per digit across sessions | **[to measure]** (`login` / `relogin` hashes) |
+| Trust after 1 day, 7 days, 30 days, 90 days | **[to measure]** (`relogin`, then `report`, fact 3) |
+| Does the first step announce a second factor before the password? | **[to measure]** (`precheck --new-device`, `login --new-device`, then `report`, fact 1): on a trusted device the first step lists `PASSWORD` only, but the untrusted case was not recorded |
+| Keypad images stable per digit across sessions | **[to measure]** (`precheck` several times, then `report`, fact 2) |
+
+The `report` blocks replace this table once the protocol of § 7 has run.
 
 ## 5. Risks
 
@@ -431,24 +436,110 @@ can test it.
 
 ## 7. Still to confirm
 
-1. **Does the bank announce a second factor before the password?** —
-   `bp-spike relogin` stops before sending the password if the first step lists
-   anything but a single `PASSWORD` factor. If the Sécur'Pass only shows up
-   *after* the password, condition 1 fails and so does the conditional go.
-   The older flow did expose it up front (a security level read before the
-   password) **[woob]**; the IAG tree has not been seen doing it yet.
-2. **Are the keypad images stable per digit?** — `login` and `relogin` print
-   the SHA-256 of each image; matching hashes for the same digits across
-   sessions mean a connector can type the password from a stored mapping.
-3. **How long does the device trust last?** — `relogin` at +1 day, +7 days,
-   +30 days and +90 days. Is `termId` really the carrier, or do the IAG cookies
-   matter too?
+On 2026-12-08 the maintainer chose the second outcome of § 0 (issue #56):
+amend the `Unattended` rule by ADR, a **conditional go**. Its three
+conditions are facts about the bank, so they are measured on the maintainer's
+own account with the probe, following the protocol below. Nothing in this
+repository has run it against the bank: the probe's tests replay fictional
+answers only.
+
+1. **Does the bank announce a second factor before the password?** — the
+   first step of the tree must say a Sécur'Pass is coming, on a device the
+   bank does not trust, *before* the password is sent. If the Sécur'Pass only
+   shows up *after* the password, condition 1 fails and so does the
+   conditional go. The older flow did expose it up front (a security level
+   read before the password) **[woob]**; the IAG tree has not been seen doing
+   it yet.
+2. **Are the keypad images stable per digit?** — the same ten images in every
+   session (in any order) mean a connector can type the password from a
+   mapping learned once; changing images mean it would have to recognise the
+   digits.
+3. **How long does the device trust last?** — the age of the last login that
+   needed no Sécur'Pass, and of the first one that needed it again. Is
+   `termId` really the carrier, or do the IAG cookies matter too?
 4. **How deep is the history?** — `probe --deep`; is the limit rows or time?
 5. **Placements** — on an account that holds a PER or an assurance vie.
 6. The values the probe reads from the bank's web app rather than from the
    wire: `typ_srv`, `enseigne`, the exact PFM path prefix, the `as-ext`
    `redirect_uri`, and whether the `sso` tree needs a login hint
    ([probe README](../../spikes/banque-populaire/README.md#provenance)).
+
+### 7.1 Protocol for the maintainer's account
+
+The probe keeps a **journal** in its private state directory
+(`spikes/banque-populaire/.state/journal.json`, `0600`): one entry per
+`login`, `relogin` or `precheck` run, with its time, the factors and SCA
+signals of the first step, whether the password was sent, the factors and
+signals of the step after it, how it ended, the
+`amr`, and the SHA-256 of each keypad image. Never an identifier, a password,
+a keypad position or a cookie ([probe README](../../spikes/banque-populaire/README.md#the-journal)).
+`bp-spike report` reads it, offline, and prints one verdict per fact.
+
+Ground rules, for every step:
+
+- one machine and one state directory for the whole 90 days; never delete
+  `.state/` before the last `report` is pasted here;
+- by hand, never in a loop or a scheduler; at most a few runs a day;
+- a refused password (the keypad step comes back) stops the probe: check the
+  positions before the next run — three refusals in a row lock online access;
+- `precheck` sends no password and asks for no position, so it cannot count
+  as a failed attempt; it still opens a login transaction at the bank;
+- never paste the journal file itself: only the `report` output.
+
+**Day 0 — facts 1 and 2, and the start of fact 3.**
+
+| Step | Command | What it records |
+|---|---|---|
+| 0.1 | `cargo test` | the probe's own checks, offline |
+| 0.2 | `precheck --new-device` | what the first step tells a device the bank has never seen; a keypad |
+| 0.3 | `login --new-device`, validate the Sécur'Pass | **the decisive run for fact 1**: was the Sécur'Pass in the first step, or only after the password? Also the Sécur'Pass that starts the trust (fact 3) and a keypad |
+| 0.4 | `probe --deep`, right after 0.3 | history depth (question 4) |
+| 0.5 | `precheck` three times, minutes apart | three more keypads (fact 2), and what a trusted device is told |
+| 0.6 | `report` | fact 1 settled; fact 2 on five keypads |
+
+If fact 1 says **Fails** after 0.3, the conditional go fails: the rest of the
+protocol is optional, and the ADR records the result.
+
+**Days 1 to 90 — fact 3.** On the same machine, at +1 day, +7 days,
++30 days, +60 days and +90 days (a day either way is fine):
+
+| Step | Command | What it records |
+|---|---|---|
+| n.1 | `precheck` | whether the first step still asks for the password only; one more keypad |
+| n.2 | `relogin` | password-only login on the saved device, or a safety stop (before the password if n.1 announced a factor, after it if a second step only came then, Sécur'Pass or any other) |
+| n.3 | `report` | the trust window so far |
+
+Stop the series at the first `relogin` that meets a Sécur'Pass: the trust has
+ended, and `report` gives its bounds, **fixed** or **undetermined** (see the
+follow-up below). To restart a window, `login` and validate the Sécur'Pass.
+
+**After day 90, optional — what carries the trust.** `login` without
+`--new-device` keeps the saved `termId` but starts with an empty cookie jar. A
+password-only login then points at `termId`; a Sécur'Pass points at the
+cookies (and starts a new window).
+
+**Reading the results.** Paste the three `report` blocks into § 4.5 in place
+of its table, then:
+
+| Report says | Meaning for the ADR |
+|---|---|
+| Fact 1 **Holds** | an unattended re-login can read the first step and stop before any password and any push |
+| Fact 1 **Fails** | it cannot: the conditional go fails, whatever facts 2 and 3 say |
+| Fact 2 **Stable** | a mapping image → digit, learned once, types the password |
+| Fact 2 **Not stable** | typing needs digit recognition on every login: a heavier connector, and a silent mismatch burns password attempts (§ 5) |
+| Fact 1 **Not measured yet** | no run met a second factor: run step 0.3 |
+| Fact 1 warning: trusted-device runs with signals | the first step carries signals even on a trusted device: an unattended run that stops on them would always stop, so the signal is no use to the connector |
+| Fact 2 **Stable** | a mapping image → digit, learned once, types the password |
+| Fact 2 **Not stable** | typing needs digit recognition on every login: a heavier connector, and a silent mismatch burns password attempts (§ 5) |
+| Fact 3 "at least N d (still trusted)" | the trust reached N days; the 90-day criterion holds once N reaches it |
+| Fact 3 **fixed**, "lasted between A and B" | it broke after a gap no longer than one it had survived, so it is counted from the Sécur'Pass: the user validates a Sécur'Pass by hand every A to B days, however often the connector syncs. The 90-day criterion holds only if A reaches it |
+| Fact 3 **fixed or sliding: undetermined** | it broke after its longest gap: either fixed (between the last trusted login and the end) or sliding (a window between the longest gap kept and the gap before the end). The readings disagree on the ADR: a sliding trust never expires for a connector that syncs daily, a fixed one does. Run the follow-up below before deciding |
+
+**Follow-up when fact 3 is undetermined.** Restart a window (`login`,
+validate the Sécur'Pass), then `relogin` every 3 to 5 days, past the lower
+bound of the fixed reading (the last trusted login of the previous window).
+If the trust breaks after one of these short gaps, `report` reads it as
+**fixed**. If it is still trusted well past the previous end, it slides.
 
 ## 8. Sources
 
