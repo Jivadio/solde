@@ -19,6 +19,7 @@ import {
   accountsQuery,
   budgetsKey,
   categoriesQuery,
+  transactionsKey,
   type TransactionsFilter,
 } from '../api/queries';
 import { Button } from '../components/Button';
@@ -88,11 +89,15 @@ export function TransactionsScreen() {
       setPendingId(transaction.id);
       setError(null);
     },
-    onSuccess: async () => {
+    onSuccess: async (_, { transaction }) => {
       toast(t('transactions.categorySaved'));
       // The filter itself may now exclude the row: walk again from page one.
+      // The account's own list is invalidated too, like the dialog does.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: allTransactionsKey }),
+        queryClient.invalidateQueries({
+          queryKey: transactionsKey(transaction.account_id),
+        }),
         queryClient.invalidateQueries({ queryKey: budgetsKey }),
       ]);
     },

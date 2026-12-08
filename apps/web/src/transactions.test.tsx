@@ -268,6 +268,38 @@ describe('all transactions', () => {
     });
   });
 
+  it('refreshes an account list after an inline recategorization', async () => {
+    const user = userEvent.setup();
+    installFakeApi(
+      state({
+        [JOINT.id]: [
+          transaction(
+            '00000000-0000-7000-8000-0000000000e1',
+            JOINT.id,
+            'Fake grocer',
+          ),
+        ],
+        [SAVINGS.id]: [],
+      }),
+    );
+    renderApp(`/accounts/${JOINT.id}`);
+    expect(await screen.findByText('Fake grocer')).toBeInTheDocument();
+
+    const sidebar = document.querySelector('.sd-nav--desktop') as HTMLElement;
+    await user.click(within(sidebar).getByRole('link', { name: 'Transactions' }));
+    await user.selectOptions(
+      await screen.findByLabelText('Category for Fake grocer'),
+      GROCERIES.id,
+    );
+    expect(await screen.findByText('Category updated.')).toBeInTheDocument();
+
+    await user.click(within(sidebar).getByRole('link', { name: 'Accounts' }));
+    await user.click(
+      await screen.findByRole('link', { name: /Joint current account/ }),
+    );
+    expect(await screen.findByText('Groceries')).toBeInTheDocument();
+  });
+
   it('recategorizes a row in place', async () => {
     const user = userEvent.setup();
     const { requests } = installFakeApi(
