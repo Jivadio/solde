@@ -2714,7 +2714,7 @@ async fn budgets_are_personal_and_use_visible_accounts(store: &dyn Store) {
         bob_budget.budget.id,
         2026,
         10,
-        0,
+        None,
         100,
     )
     .await
@@ -2731,7 +2731,7 @@ async fn budgets_are_personal_and_use_visible_accounts(store: &dyn Store) {
         alice_budget.budget.id,
         2026,
         10,
-        0,
+        None,
         100,
     )
     .await
@@ -2744,7 +2744,7 @@ async fn budgets_are_personal_and_use_visible_accounts(store: &dyn Store) {
             alice_budget.budget.id,
             2026,
             10,
-            0,
+            None,
             100,
         )
         .await,

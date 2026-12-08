@@ -34,6 +34,55 @@ pub struct Page {
     pub limit: u32,
 }
 
+/// Which transactions a list keeps, by category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransactionCategoryFilter {
+    /// Categorized or not.
+    Any,
+    /// Only transactions no rule and no member has categorized.
+    Uncategorized,
+    /// Only transactions in that category.
+    Category(CategoryId),
+}
+
+/// Which transactions a list keeps: a category (or its absence) and an
+/// optional booking-date range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionListFilters {
+    pub category: TransactionCategoryFilter,
+    /// Inclusive lower bound on the booking date.
+    pub from: Option<Date>,
+    /// Inclusive upper bound on the booking date.
+    pub to: Option<Date>,
+}
+
+/// Where a page of transactions starts: strictly after this row, in the
+/// listing's order (newest booking date first, then newest id).
+///
+/// A cursor is not an id: it names a position, so rows inserted before it
+/// never shift the rest of the walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransactionCursor {
+    pub booking_date: Date,
+    pub id: TransactionId,
+}
+
+/// One page of a budget's counted expenses. See
+/// [`Store::list_budget_transactions`].
+#[derive(Debug, Clone, Copy)]
+pub struct BudgetTransactionsQuery<'a> {
+    pub user_id: UserId,
+    pub id: BudgetId,
+    /// Callers pass only accounts the viewer may see.
+    pub account_ids: &'a [AccountId],
+    /// Inclusive.
+    pub start: Date,
+    /// Exclusive; `None` means no upper bound.
+    pub end: Option<Date>,
+    pub after: Option<TransactionCursor>,
+    pub limit: u32,
+}
+
 /// Which database a [`Store`] talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -292,6 +341,21 @@ pub trait Store: Send + Sync {
         limit: u32,
     ) -> Result<Vec<Transaction>, StoreError>;
 
+    /// One page of the transactions of `account_ids`, newest booking date
+    /// first, then newest id first. `filters` keep a category (or only the
+    /// uncategorized rows) and an optional inclusive date range. `after`
+    /// continues strictly after that row; pass the last row of the previous
+    /// page, or `None` for the first one.
+    ///
+    /// Callers pass only accounts the viewer may see.
+    async fn list_transactions_in_accounts(
+        &self,
+        account_ids: &[AccountId],
+        filters: TransactionListFilters,
+        after: Option<TransactionCursor>,
+        limit: u32,
+    ) -> Result<Vec<Transaction>, StoreError>;
+
     /// One transaction, whatever its account.
     async fn get_transaction(&self, id: TransactionId) -> Result<Option<Transaction>, StoreError>;
 
@@ -356,16 +420,11 @@ pub trait Store: Send + Sync {
     /// (`end` `None` means no upper bound), the amount is negative, and the
     /// row is not one side of a detected internal transfer (ADR-0004: neither
     /// spending nor income). Another member's budget yields no row. Newest
-    /// first, at most `limit`, skipping the first `offset`. Callers pass only
-    /// accounts the viewer may see.
+    /// first, at most `limit`, starting strictly after `after` when given.
+    /// Callers pass only accounts the viewer may see.
     async fn list_budget_transactions(
         &self,
-        user_id: UserId,
-        id: BudgetId,
-        account_ids: &[AccountId],
-        start: Date,
-        end: Option<Date>,
-        page: Page,
+        query: BudgetTransactionsQuery<'_>,
     ) -> Result<Vec<Transaction>, StoreError>;
 
     /// Replaces one of `user_id`'s budgets' limit. [`StoreError::NotFound`]

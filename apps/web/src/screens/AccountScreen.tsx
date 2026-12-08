@@ -26,6 +26,7 @@ import {
   accountsQuery,
   accessQuery,
   allCategoriesQuery,
+  allTransactionsKey,
   budgetsKey,
   categoriesQuery,
   meQuery,
@@ -733,10 +734,13 @@ function TransactionDialog({
     onSuccess: async () => {
       toast(t('transactions.categorySaved'));
       onClose();
-      await queryClient.invalidateQueries({
-        queryKey: transactionsKey(account.id),
-      });
-      await queryClient.invalidateQueries({ queryKey: budgetsKey });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: transactionsKey(account.id),
+        }),
+        queryClient.invalidateQueries({ queryKey: allTransactionsKey }),
+        queryClient.invalidateQueries({ queryKey: budgetsKey }),
+      ]);
     },
   });
 
@@ -761,6 +765,7 @@ function TransactionDialog({
         queryClient.invalidateQueries({
           queryKey: transactionsKey(account.id),
         }),
+        queryClient.invalidateQueries({ queryKey: allTransactionsKey }),
       ]);
     },
   });

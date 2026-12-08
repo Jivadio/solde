@@ -840,6 +840,38 @@ pub struct ListTransactionsQuery {
     pub limit: Option<u32>,
 }
 
+/// Filters and position of the all-transactions list.
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ListAllTransactionsQuery {
+    /// How many transactions to return (1 to 1000, default 100).
+    pub limit: Option<u32>,
+    /// Opaque cursor from the previous page's `next_cursor`; omit it for the
+    /// first page. It must be sent with the same filters as the page that
+    /// returned it.
+    pub cursor: Option<String>,
+    /// Only transactions in this category. A category the caller may not
+    /// pick answers 404, like an unknown one.
+    pub category_id: Option<String>,
+    /// Only transactions with no category. Cannot be combined with
+    /// `category_id`.
+    pub uncategorized: Option<bool>,
+    /// Earliest booking date to include (`YYYY-MM-DD`, inclusive).
+    pub date_from: Option<String>,
+    /// Latest booking date to include (`YYYY-MM-DD`, inclusive).
+    pub date_to: Option<String>,
+}
+
+/// One page of every transaction the caller may see.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TransactionsPageDto {
+    /// Newest booking date first. Each transaction carries its account,
+    /// category and internal transfer, like the account's own list.
+    pub transactions: Vec<TransactionDto>,
+    /// Opaque cursor for the next page; `null` on the last page.
+    pub next_cursor: Option<String>,
+}
+
 // --- Monthly budgets --------------------------------------------------
 
 /// One monthly budget and how much of it is spent.
@@ -888,12 +920,17 @@ impl From<BudgetProgress> for BudgetDto {
 pub struct BudgetTransactionsDto {
     pub budget: BudgetDto,
     pub transactions: Vec<TransactionDto>,
-    /// Offset of the next page, when more rows exist.
-    pub next_offset: Option<u32>,
+    /// Opaque cursor for the next page; `null` on the last page.
+    pub next_cursor: Option<String>,
 }
 
-impl From<BudgetTransactions> for BudgetTransactionsDto {
-    fn from(detail: BudgetTransactions) -> Self {
+impl BudgetTransactionsDto {
+    /// `mark` ties the cursor to this budget and month: the route computes
+    /// it with [`crate::pagination::fingerprint`].
+    pub fn new(detail: BudgetTransactions, mark: u64) -> Self {
+        let next_cursor = detail
+            .next_cursor
+            .map(|cursor| crate::pagination::encode(cursor, mark));
         let category = detail.budget.category.clone();
         BudgetTransactionsDto {
             budget: BudgetDto::from(detail.budget),
@@ -904,7 +941,7 @@ impl From<BudgetTransactions> for BudgetTransactionsDto {
                     TransactionDto::with_category(transaction, Some(category.clone()))
                 })
                 .collect(),
-            next_offset: detail.next_offset,
+            next_cursor,
         }
     }
 }
@@ -954,8 +991,9 @@ pub struct ListBudgetTransactionsQuery {
     pub year: i32,
     /// 1 to 12.
     pub month: u8,
-    /// Rows to skip, for paging (default 0).
-    pub offset: Option<u32>,
+    /// Opaque cursor from the previous page's `next_cursor`; omit it for the
+    /// first page. It must be sent with the same budget and month.
+    pub cursor: Option<String>,
     /// 1 to 1000, default 100.
     pub limit: Option<u32>,
 }

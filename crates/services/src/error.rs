@@ -60,6 +60,8 @@ pub enum ValidationError {
     DateOutOfRange,
     /// A page size is zero or above the maximum.
     InvalidLimit,
+    /// A date range starts after it ends.
+    InvalidDateRange,
     /// Not a well-formed IBAN (length, country, check digits).
     InvalidIban,
     /// An amount or balance beyond ±(2^53 − 1) minor units, which clients
@@ -119,6 +121,7 @@ impl fmt::Display for ValidationError {
             ValidationError::CurrencyMismatch => "currency differs from the account's currency",
             ValidationError::DateOutOfRange => "date out of range (years 0000 to 9999 only)",
             ValidationError::InvalidLimit => "page size out of range",
+            ValidationError::InvalidDateRange => "the date range starts after it ends",
             ValidationError::InvalidIban => "not a valid IBAN",
             ValidationError::AmountOutOfRange => "amount out of range",
             ValidationError::InvalidInterval => "sync interval out of range",

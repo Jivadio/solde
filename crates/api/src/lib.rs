@@ -34,6 +34,7 @@ mod auth;
 mod client_ip;
 mod dto;
 mod error;
+mod pagination;
 mod password;
 mod rate_limit;
 mod routes;
@@ -113,7 +114,7 @@ fn build(
 ) -> Result<Router, InitError> {
     use routes::{
         accounts, applications, budgets, categories, connections, connectors, household, rules,
-        session, tokens,
+        session, tokens, transactions,
     };
 
     let api = Router::new()
@@ -148,6 +149,7 @@ fn build(
             "/accounts/{account_id}/transactions",
             get(accounts::transactions).post(accounts::create_transaction_handler),
         )
+        .route("/transactions", get(transactions::list))
         .route(
             "/transactions/{transaction_id}",
             patch(accounts::categorize_transaction_handler),
@@ -324,6 +326,7 @@ async fn api_headers(mut response: Response) -> Response {
         routes::accounts::transactions,
         routes::accounts::create_transaction_handler,
         routes::accounts::categorize_transaction_handler,
+        routes::transactions::list,
         routes::categories::list,
         routes::categories::manage,
         routes::categories::create,
@@ -375,6 +378,7 @@ async fn api_headers(mut response: Response) -> Response {
         dto::TransactionDto,
         dto::TransferDto,
         dto::TransferCounterpartDto,
+        dto::TransactionsPageDto,
         dto::CreateCategoryRequest,
         dto::UpdateCategoryRequest,
         dto::CategorizeTransactionRequest,

@@ -4,11 +4,13 @@
 use solde_core_domain::{
     AccountId, Action, CategoryId, Date, Money, Transaction, TransactionStatus,
 };
-use solde_storage::{NewTransaction, Store};
+use solde_storage::{
+    NewTransaction, Store, TransactionCategoryFilter, TransactionCursor, TransactionListFilters,
+};
 
 use crate::categories::ensure_pickable;
 use crate::error::check_amount;
-use crate::viewer::account_for;
+use crate::viewer::{account_for, visible_account_ids};
 use crate::{ServiceError, ValidationError, Viewer};
 
 /// Largest page [`list_transactions`] returns.
@@ -89,4 +91,65 @@ pub async fn list_transactions(
     }
     account_for(store, viewer, account_id, Action::View).await?;
     Ok(store.list_transactions(account_id, limit).await?)
+}
+
+/// One page of every transaction the viewer may see: on all the accounts
+/// they hold any permission on, newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransactionPage {
+    pub transactions: Vec<Transaction>,
+    /// Position of the next page, when one exists.
+    pub next_cursor: Option<TransactionCursor>,
+}
+
+/// Every transaction on the viewer's visible accounts, newest booking date
+/// first, in pages of at most `limit` rows (1 to [`MAX_TRANSACTIONS_PAGE`]).
+///
+/// `filters` keep a category (or only the uncategorized rows) and an
+/// inclusive booking-date range: a category the viewer may not pick answers
+/// [`ServiceError::NotFound`], exactly like an unknown one, and a range
+/// whose start is after its end is
+/// [`ValidationError::InvalidDateRange`]. `after` is the previous page's
+/// [`TransactionPage::next_cursor`]; it continues strictly after that row,
+/// so a page never repeats one. Rows added meanwhile do not shift the walk.
+pub async fn list_visible_transactions(
+    store: &dyn Store,
+    viewer: &Viewer,
+    filters: TransactionListFilters,
+    after: Option<TransactionCursor>,
+    limit: u32,
+) -> Result<TransactionPage, ServiceError> {
+    if limit == 0 || limit > MAX_TRANSACTIONS_PAGE {
+        return Err(ValidationError::InvalidLimit.into());
+    }
+    if matches!(
+        (filters.from, filters.to),
+        (Some(from), Some(to)) if from > to
+    ) {
+        return Err(ValidationError::InvalidDateRange.into());
+    }
+    if let TransactionCategoryFilter::Category(id) = filters.category {
+        ensure_pickable(store, viewer, id).await?;
+    }
+    let accounts: Vec<AccountId> = visible_account_ids(store, viewer)
+        .await?
+        .keys()
+        .copied()
+        .collect();
+    let mut transactions = store
+        .list_transactions_in_accounts(&accounts, filters, after, limit.saturating_add(1))
+        .await?;
+    let next_cursor = if transactions.len() > limit as usize {
+        transactions.truncate(limit as usize);
+        transactions.last().map(|transaction| TransactionCursor {
+            booking_date: transaction.booking_date,
+            id: transaction.id,
+        })
+    } else {
+        None
+    };
+    Ok(TransactionPage {
+        transactions,
+        next_cursor,
+    })
 }

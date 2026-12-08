@@ -141,6 +141,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "budgets",
         sql: include_str!("../migrations/postgres/0011_budgets.sql"),
     },
+    Migration {
+        version: 12,
+        name: "transaction_pagination",
+        sql: include_str!("../migrations/postgres/0012_transaction_pagination.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -198,6 +203,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 11,
         name: "budgets",
         sql: include_str!("../migrations/sqlite/0011_budgets.sql"),
+    },
+    Migration {
+        version: 12,
+        name: "transaction_pagination",
+        sql: include_str!("../migrations/sqlite/0012_transaction_pagination.sql"),
     },
 ];
 

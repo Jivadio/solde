@@ -304,6 +304,34 @@ export function installFakeApi(state: FakeState) {
       );
   };
 
+  /** One cursor page: rows after the cursor's own row, at most `limit`. */
+  const paginate = (
+    rows: Transaction[],
+    limit: number,
+    cursor: string | null,
+    token: string,
+  ): { page: Transaction[]; next: string | null } => {
+    let rest = rows;
+    if (cursor) {
+      const id = cursor.split('.')[1];
+      const index = rows.findIndex((row) => row.id === id);
+      rest = index < 0 ? [] : rows.slice(index + 1);
+    }
+    const page = rest.slice(0, limit);
+    const last = page.at(-1);
+    return {
+      page,
+      next:
+        last && rest.length > page.length
+          ? `${Date.parse(last.booking_date) / 86_400_000}.${last.id}.${token}`
+          : null,
+    };
+  };
+
+  /** Like the API, a cursor only works with the listing that made it. */
+  const cursorMatches = (cursor: string | null, token: string) =>
+    cursor === null || cursor.split('.')[2] === token;
+
   const budgetView = (budget: Budget, year: number, month: number): Budget => {
     const spent = budgetRows(budget, year, month).reduce(
       (sum, tx) => sum - BigInt(tx.amount_minor),
@@ -640,19 +668,65 @@ export function installFakeApi(state: FakeState) {
       if (!budget) return error(404, 'not_found');
       const year = Number(url.searchParams.get('year'));
       const month = Number(url.searchParams.get('month'));
-      const offset = Number(url.searchParams.get('offset') ?? 0);
       const limit = Number(url.searchParams.get('limit') ?? 100);
+      const cursor = url.searchParams.get('cursor');
+      const token = `${year}|${month}`;
+      if (!cursorMatches(cursor, token)) return error(422, 'invalid_cursor');
       const rows = budgetRows(budget, year, month).sort(
         (a, b) =>
           b.booking_date.localeCompare(a.booking_date) ||
           b.id.localeCompare(a.id),
       );
-      const next = offset + limit;
+      const { page, next } = paginate(rows, limit, cursor, token);
       return json(200, {
         budget: budgetView(budget, year, month),
-        transactions: rows.slice(offset, next),
-        next_offset: next < rows.length ? next : null,
+        transactions: page,
+        next_cursor: next,
       });
+    }
+    if (method === 'GET' && path === '/transactions') {
+      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const cursor = url.searchParams.get('cursor');
+      const categoryId = url.searchParams.get('category_id');
+      const uncategorized = url.searchParams.get('uncategorized') === 'true';
+      const dateFrom = url.searchParams.get('date_from');
+      const dateTo = url.searchParams.get('date_to');
+      if (categoryId && uncategorized) return error(422, 'invalid_query');
+      if (dateFrom && dateTo && dateFrom > dateTo) {
+        return error(422, 'invalid_date_range');
+      }
+      const token = `${categoryId ?? ''}|${uncategorized ? '1' : '0'}|${dateFrom ?? ''}|${dateTo ?? ''}`;
+      if (!cursorMatches(cursor, token)) return error(422, 'invalid_cursor');
+      if (categoryId) {
+        const category = state.categories.find((c) => c.id === categoryId);
+        const pickable =
+          category &&
+          !category.archived &&
+          (category.scope === 'household' ||
+            category.owner_user_id === current.user.id);
+        if (!pickable) return error(404, 'not_found');
+      }
+      const rows = Object.entries(state.transactions)
+        .filter(([accountId]) =>
+          state.access[accountId]?.some(
+            (entry) => entry.user_id === current.user.id,
+          ),
+        )
+        .flatMap(([, entries]) => entries)
+        .filter(
+          (tx) =>
+            (!categoryId || tx.category?.id === categoryId) &&
+            (!uncategorized || !tx.category) &&
+            (!dateFrom || tx.booking_date >= dateFrom) &&
+            (!dateTo || tx.booking_date <= dateTo),
+        )
+        .sort(
+          (a, b) =>
+            b.booking_date.localeCompare(a.booking_date) ||
+            b.id.localeCompare(a.id),
+        );
+      const { page, next } = paginate(rows, limit, cursor, token);
+      return json(200, { transactions: page, next_cursor: next });
     }
     const budgetMatch = /^\/budgets\/([^/]+)$/.exec(path);
     if (budgetMatch) {

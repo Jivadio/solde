@@ -27,6 +27,7 @@ import { Wordmark, initials } from './common';
 type Destination =
   | '/'
   | '/accounts'
+  | '/transactions'
   | '/budgets'
   | '/categories'
   | '/connections'
@@ -79,6 +80,7 @@ function useNavItems(me: Me | null | undefined) {
   const main: NavItem[] = [
     { to: '/', label: t('nav.overview'), icon: 'home' },
     { to: '/accounts', label: t('nav.accounts'), icon: 'grid' },
+    { to: '/transactions', label: t('nav.transactions'), icon: 'clock' },
     { to: '/budgets', label: t('nav.budgets'), icon: 'chart' },
     { to: '/categories', label: t('nav.categories'), icon: 'tag' },
     { to: '/connections', label: t('nav.connections'), icon: 'link' },

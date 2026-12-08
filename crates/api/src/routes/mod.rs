@@ -11,6 +11,7 @@ pub(crate) mod household;
 pub(crate) mod rules;
 pub(crate) mod session;
 pub(crate) mod tokens;
+pub(crate) mod transactions;
 
 use std::str::FromStr;
 

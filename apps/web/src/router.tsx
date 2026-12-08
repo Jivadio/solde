@@ -32,6 +32,7 @@ import { LoginScreen } from './screens/LoginScreen';
 import { SetupScreen } from './screens/SetupScreen';
 import { SharingScreen } from './screens/SharingScreen';
 import { OverviewScreen } from './screens/OverviewScreen';
+import { TransactionsScreen } from './screens/TransactionsScreen';
 import { NotFoundScreen, RootError, RootPending } from './screens/System';
 import { TokensScreen } from './screens/TokensScreen';
 
@@ -156,6 +157,12 @@ const categoriesRoute = createRoute({
   component: CategoriesScreen,
 });
 
+const transactionsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: '/transactions',
+  component: TransactionsScreen,
+});
+
 const budgetsRoute = createRoute({
   getParentRoute: () => appRoute,
   path: '/budgets',
@@ -220,6 +227,7 @@ const routeTree = rootRoute.addChildren([
     sharingRoute,
     connectionsRoute,
     categoriesRoute,
+    transactionsRoute,
     budgetsRoute,
     budgetTransactionsRoute,
     invitationsRoute,

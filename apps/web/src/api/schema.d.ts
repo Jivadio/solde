@@ -937,6 +937,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's transactions across every account they may see, newest first. */
+        get: operations["listAllTransactions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/transactions/{transaction_id}": {
         parameters: {
             query?: never;
@@ -1117,11 +1134,8 @@ export interface components {
         /** @description A budget with the booked expenses it counts. */
         BudgetTransactionsDto: {
             budget: components["schemas"]["BudgetDto"];
-            /**
-             * Format: int32
-             * @description Offset of the next page, when more rows exist.
-             */
-            next_offset?: number | null;
+            /** @description Opaque cursor for the next page; `null` on the last page. */
+            next_cursor?: string | null;
             transactions: components["schemas"]["TransactionDto"][];
         };
         /** @description Sets or clears the category of a transaction. */
@@ -1773,6 +1787,16 @@ export interface components {
          * @enum {string}
          */
         TransactionStatusDto: "pending" | "booked";
+        /** @description One page of every transaction the caller may see. */
+        TransactionsPageDto: {
+            /** @description Opaque cursor for the next page; `null` on the last page. */
+            next_cursor?: string | null;
+            /**
+             * @description Newest booking date first. Each transaction carries its account,
+             *     category and internal transfer, like the account's own list.
+             */
+            transactions: components["schemas"]["TransactionDto"][];
+        };
         /** @description The other side of an internal transfer, on an account the caller sees. */
         TransferCounterpartDto: {
             /** Format: uuid */
@@ -2758,8 +2782,11 @@ export interface operations {
                 year: number;
                 /** @description 1 to 12. */
                 month: number;
-                /** @description Rows to skip, for paging (default 0). */
-                offset?: number;
+                /**
+                 * @description Opaque cursor from the previous page's `next_cursor`; omit it for the
+                 *     first page. It must be sent with the same budget and month.
+                 */
+                cursor?: string;
                 /** @description 1 to 1000, default 100. */
                 limit?: number;
             };
@@ -2789,7 +2816,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description Invalid month or limit (see `code`) */
+            /** @description Invalid month, limit or cursor (see `code`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -4338,6 +4365,67 @@ export interface operations {
             };
             /** @description Not found, or not visible to the caller */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listAllTransactions: {
+        parameters: {
+            query?: {
+                /** @description How many transactions to return (1 to 1000, default 100). */
+                limit?: number;
+                /**
+                 * @description Opaque cursor from the previous page's `next_cursor`; omit it for the
+                 *     first page. It must be sent with the same filters as the page that
+                 *     returned it.
+                 */
+                cursor?: string;
+                /**
+                 * @description Only transactions in this category. A category the caller may not
+                 *     pick answers 404, like an unknown one.
+                 */
+                category_id?: string;
+                /**
+                 * @description Only transactions with no category. Cannot be combined with
+                 *     `category_id`.
+                 */
+                uncategorized?: boolean;
+                /** @description Earliest booking date to include (`YYYY-MM-DD`, inclusive). */
+                date_from?: string;
+                /** @description Latest booking date to include (`YYYY-MM-DD`, inclusive). */
+                date_to?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionsPageDto"];
+                };
+            };
+            /** @description Unknown category, or one the caller may not pick */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Invalid filters, limit or cursor (see `code`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

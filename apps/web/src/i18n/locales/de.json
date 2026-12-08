@@ -31,6 +31,7 @@
     "memberMenu": "Account menu for {name}",
     "connections": "Banks",
     "categories": "Categories",
+    "transactions": "Transactions",
     "budgets": "Budgets"
   },
   "insecureCookies": {
@@ -374,7 +375,22 @@
     "emptyTitle": "No transactions yet",
     "emptyBody": "Add the account’s transactions as they happen. Each one moves the current balance.",
     "emptyBodyReadOnly": "Transactions added by the account’s owners will show up here.",
-    "accountOnDay": "{account} · {date}"
+    "accountOnDay": "{account} · {date}",
+    "listTitle": "Transactions",
+    "listSubtitle": "Everything you can see, across all your accounts, newest first.",
+    "categoryFilter": "Category",
+    "dateFrom": "From",
+    "dateTo": "To",
+    "filters": {
+      "all": "All categories",
+      "uncategorized": "No category"
+    },
+    "listEmpty": "No transactions yet",
+    "listEmptyBody": "Transactions recorded on your accounts will show up here.",
+    "listNoMatches": "No transaction matches",
+    "listNoMatchesBody": "Try another category, or clear the filter.",
+    "listCaption": "Every transaction you can see, newest first",
+    "categoryFor": "Category for {label}"
   },
   "sharing": {
     "title": "Sharing",
@@ -494,6 +510,7 @@
     "invalid_setup_code": "This setup code is wrong. Copy the latest one from the server log. Each restart prints a new one.",
     "invalid_currency": "Choose a valid currency.",
     "invalid_date": "Enter a valid date.",
+    "invalid_date_range": "The start date must be before the end date.",
     "invalid_email": "Enter a valid email address.",
     "invalid_expiry": "Choose an expiry between 1 and 3650 days.",
     "invalid_iban": "This IBAN isn’t valid. Check it for typos.",

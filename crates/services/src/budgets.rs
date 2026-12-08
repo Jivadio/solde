@@ -27,7 +27,7 @@ use solde_core_domain::{
     AccountId, Budget, BudgetId, BudgetPeriod, Category, CategoryId, CategoryKind, Currency, Money,
     Transaction,
 };
-use solde_storage::{NewBudget, Page, Store, StoreError};
+use solde_storage::{BudgetTransactionsQuery, NewBudget, Store, StoreError, TransactionCursor};
 
 use crate::categories::ensure_pickable;
 use crate::error::MAX_AMOUNT_MINOR;
@@ -70,8 +70,8 @@ pub struct BudgetTransactions {
     /// Booked negative transactions of the budget's category, currency and
     /// month, on the viewer's visible accounts, newest first.
     pub transactions: Vec<Transaction>,
-    /// Offset of the next page, when more rows exist.
-    pub next_offset: Option<u32>,
+    /// Position of the next page, when one exists.
+    pub next_cursor: Option<TransactionCursor>,
 }
 
 fn period(year: i32, month: u8) -> Result<BudgetPeriod, ServiceError> {
@@ -257,7 +257,7 @@ pub async fn list_budget_transactions(
     id: BudgetId,
     year: i32,
     month: u8,
-    offset: u32,
+    after: Option<TransactionCursor>,
     limit: u32,
 ) -> Result<BudgetTransactions, ServiceError> {
     if limit == 0 || limit > MAX_TRANSACTIONS_PAGE {
@@ -277,28 +277,29 @@ pub async fn list_budget_transactions(
         .copied()
         .collect();
     let mut transactions = store
-        .list_budget_transactions(
-            viewer.user_id(),
+        .list_budget_transactions(BudgetTransactionsQuery {
+            user_id: viewer.user_id(),
             id,
-            &accounts,
+            account_ids: &accounts,
             start,
             end,
-            Page {
-                offset,
-                limit: limit.saturating_add(1),
-            },
-        )
+            after,
+            limit: limit.saturating_add(1),
+        })
         .await?;
-    let next_offset = if transactions.len() > limit as usize {
+    let next_cursor = if transactions.len() > limit as usize {
         transactions.truncate(limit as usize);
-        offset.checked_add(limit)
+        transactions.last().map(|transaction| TransactionCursor {
+            booking_date: transaction.booking_date,
+            id: transaction.id,
+        })
     } else {
         None
     };
     Ok(BudgetTransactions {
         budget,
         transactions,
-        next_offset,
+        next_cursor,
     })
 }
 
