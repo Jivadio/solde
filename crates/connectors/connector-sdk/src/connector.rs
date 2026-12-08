@@ -38,6 +38,14 @@ pub struct Capabilities {
     pub accounts: bool,
     pub transactions: bool,
     pub positions: bool,
+    /// Can log in again with the stored password, without the user, on a
+    /// device the bank already trusts (ADR-0005). Only then may the app,
+    /// for a connection whose owner opted in, give a scheduled sync a
+    /// [`LoginContext::unattended_relogin`] context. Declaring it is a
+    /// promise checked in review: the connector reads the bank's next step
+    /// with unmarked requests only, stops before the password when anything
+    /// but the password is announced, and sends the password at most once.
+    pub unattended_relogin: bool,
 }
 
 impl Capabilities {
@@ -57,6 +65,12 @@ impl Capabilities {
 
     pub fn with_positions(mut self) -> Self {
         self.positions = true;
+        self
+    }
+
+    /// Declares [`Capabilities::unattended_relogin`].
+    pub fn with_unattended_relogin(mut self) -> Self {
+        self.unattended_relogin = true;
         self
     }
 }
@@ -283,6 +297,16 @@ pub trait BankConnector: Send + Sync {
     /// to the bank that could trigger an OTP. Ask the user with
     /// [`LoginContext::challenge`], and send OTP-triggering requests (marked
     /// [`crate::http::HttpRequest::triggers_sca`]) with [`LoginContext::send`].
+    ///
+    /// A connector declaring [`Capabilities::unattended_relogin`] may get an
+    /// unattended re-login context ([`LoginContext::is_relogin`]), which also
+    /// holds the identifier and password: when `prev` no longer works and it
+    /// still carries the device identity the bank trusts, read the bank's next
+    /// step with unmarked requests, call
+    /// [`LoginContext::record_password_only_step`] only if it is the password
+    /// alone (else return `ScaRequired`), send the one marked password submit
+    /// through [`LoginContext::send`], then
+    /// [`LoginContext::record_password_accepted`] on a recognised success.
     ///
     /// What authenticates a request without the user (a private key, say) is
     /// not a credential: it travels in [`ConnectorEnv::signer`], which is set

@@ -2,7 +2,9 @@
 //! Connector SDK: everything a bank connector needs, and the only way it may
 //! reach the network.
 //!
-//! - The contract: [`BankConnector`], [`LoginContext`], [`Interaction`], the
+//! - The contract: [`BankConnector`], [`LoginContext`] (interactive,
+//!   unattended, or unattended re-login with its [`ReloginLedger`]),
+//!   [`Interaction`], the
 //!   DTOs ([`RemoteAccount`], [`RemoteTransaction`], [`RemotePosition`]) and
 //!   [`ConnectorError`].
 //! - Secret holders: [`CredentialSet`], [`SessionBlob`], [`SecretString`]. They
@@ -77,7 +79,7 @@ pub use dto::{
 };
 pub use interaction::{
     CallbackParams, Challenge, ChallengeResponse, Interaction, InteractionError, InteractionMode,
-    LoginContext, RedirectTarget,
+    LoginContext, RedirectTarget, ReloginLedger,
 };
 pub use money::{Currency, InvalidCurrency, InvalidQuantity, Quantity};
 pub use secret::{CredentialSet, SecretString, SessionBlob};

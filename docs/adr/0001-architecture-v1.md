@@ -9,8 +9,10 @@
 > owner opted in, for a connector that declares it, on a device the bank
 > already trusts, and only when the bank announces no second factor before
 > the password. It still never starts or answers a 2FA challenge, and MCP and
-> API-token syncs are unchanged. It is not implemented yet, and no release
-> enables it before the three conditions of ADR-0005 § 5 are proven.
+> API-token syncs are unchanged. The SDK context and the engine side are
+> built (the owner's opt-in is not exposed in the API yet), and no release
+> enables it for a bank connector before the three conditions of ADR-0005
+> § 5 are proven.
 
 ## Decision
 

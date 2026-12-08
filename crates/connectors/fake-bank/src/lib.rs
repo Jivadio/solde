@@ -14,10 +14,17 @@
 //! |---|---|
 //! | `GET /api/session` | is the saved token still valid? (`200` / `401`, never sends an OTP) |
 //! | `POST /api/login` | username + password; sends an SMS code (OTP trigger) |
-//! | `POST /api/login/otp` | the SMS code; returns the access token and a `SID` cookie |
+//! | `POST /api/login/otp` | the SMS code; returns the access token, a `SID` cookie and the trusted device id |
+//! | `GET /api/login/next-step` | with the trusted device id (`x-device-id`): the factors the next login asks for (never sends anything) |
+//! | `POST /api/login/device` | username + password from a trusted device; `200` with a token when no other factor is due, `202` when the bank wants one anyway |
 //! | `GET /api/accounts` | accounts |
 //! | `GET /api/accounts/{id}/transactions?page=N` | newest first, paginated |
 //! | `GET /api/accounts/{id}/positions` | holdings of an investment account |
+//!
+//! Fake Bank also shows the unattended re-login of ADR-0005: once an
+//! interactive login made the device trusted, a scheduled sync whose saved
+//! session expired reads the next step (unmarked), and sends the password
+//! alone (the one marked request) only when nothing else is announced.
 
 use serde::{Deserialize, Serialize};
 use solde_connector_sdk::http::{FixtureSet, HttpClient, HttpRequest, HttpResponse, Url};
@@ -95,7 +102,11 @@ pub fn manifest() -> ConnectorManifest {
         capabilities: Capabilities::none()
             .with_accounts()
             .with_transactions()
-            .with_positions(),
+            .with_positions()
+            // Shows the unattended re-login of ADR-0005. A real connector
+            // declares it only once its study proved the three activation
+            // facts (ADR-0005 § 5).
+            .with_unattended_relogin(),
         credential_fields: vec![
             CredentialField {
                 name: "username",
@@ -229,6 +240,9 @@ impl FakeBank {
         struct OtpReply {
             access_token: String,
             valid_until: String,
+            /// The device the bank now trusts, if it trusts it.
+            #[serde(default)]
+            device_id: Option<String>,
         }
         let otp = HttpRequest::post(self.url(&["api", "login", "otp"])?).json(&Otp {
             challenge_id: &challenge_id,
@@ -255,9 +269,93 @@ impl FakeBank {
             token: reply.access_token,
             cookie,
             valid_until: date(&reply.valid_until)?.to_string(),
+            device_id: reply.device_id,
         };
         // The fake bank announces a whole day: the session is good until
         // that day ends.
+        Ok(LoginOutcome::new(session.write()?).with_valid_until(session.expiry()?))
+    }
+
+    /// The unattended re-login of ADR-0005, from a device the bank trusts.
+    ///
+    /// 1. Read the next step with an UNMARKED request: it never makes the
+    ///    bank send anything to the user. Anything but the password alone
+    ///    stops here, before the password.
+    /// 2. Record that fact on the context, then send the password: the one
+    ///    marked request the context lets through, once.
+    /// 3. Record the acceptance before anything else, or stop.
+    async fn relogin(
+        &self,
+        ctx: &LoginContext<'_>,
+        device_id: &str,
+    ) -> Result<LoginOutcome, ConnectorError> {
+        let creds = ctx.credentials_required()?;
+        #[derive(Deserialize)]
+        struct NextStep {
+            factors: Vec<String>,
+        }
+        let ask = HttpRequest::get(self.url(&["api", "login", "next-step"])?)
+            .header("x-device-id", device_id);
+        let resp = self.http.send(ask).await?;
+        match resp.status() {
+            200 => {}
+            // The bank no longer knows the device: only the owner can help.
+            401 | 403 => return Err(ConnectorError::ScaRequired),
+            s => {
+                return Err(ConnectorError::broken(format!(
+                    "next step: unexpected status {s}"
+                )));
+            }
+        }
+        let step: NextStep = resp.json()?;
+        if step.factors != ["password"] {
+            // A second factor is due: stop before the password is sent.
+            return Err(ConnectorError::ScaRequired);
+        }
+        ctx.record_password_only_step();
+
+        #[derive(Serialize)]
+        struct DeviceLogin<'a> {
+            username: &'a str,
+            password: &'a str,
+            device_id: &'a str,
+        }
+        #[derive(Deserialize)]
+        struct DeviceReply {
+            access_token: String,
+            valid_until: String,
+        }
+        let login = HttpRequest::post(self.url(&["api", "login", "device"])?)
+            .triggers_sca()
+            .json(&DeviceLogin {
+                username: creds.expose_required("username")?,
+                password: creds.expose_required("password")?,
+                device_id,
+            })?;
+        let resp = ctx.send(&self.http, login).await?;
+        match resp.status() {
+            200 => {}
+            // The bank wants a second factor after all: answer nothing.
+            202 => return Err(ConnectorError::ScaRequired),
+            401 | 403 => return Err(ConnectorError::AuthFailed),
+            s => {
+                return Err(ConnectorError::broken(format!(
+                    "device login: unexpected status {s}"
+                )));
+            }
+        }
+        let reply: DeviceReply = resp
+            .json()
+            .map_err(|_| ConnectorError::broken("device login: unrecognised answer"))?;
+        let valid_until = date(&reply.valid_until)?.to_string();
+        // A recognised success: commit it before using the session.
+        ctx.record_password_accepted().await?;
+        let session = Session {
+            token: reply.access_token,
+            cookie: None,
+            valid_until,
+            device_id: Some(device_id.to_owned()),
+        };
         Ok(LoginOutcome::new(session.write()?).with_valid_until(session.expiry()?))
     }
 }
@@ -270,6 +368,10 @@ struct Session {
     cookie: Option<String>,
     /// `YYYY-MM-DD`: the bank's announced expiry.
     valid_until: String,
+    /// The device the bank trusts after an approved second factor: what an
+    /// unattended re-login needs. Not a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
 }
 
 impl Session {
@@ -380,6 +482,11 @@ impl BankConnector for FakeBank {
         ctx: &LoginContext<'_>,
         prev: Option<SessionBlob>,
     ) -> Result<LoginOutcome, ConnectorError> {
+        // The trusted device, read before the saved session is consumed.
+        let device_id = prev
+            .as_ref()
+            .and_then(|blob| Session::read(blob).ok())
+            .and_then(|session| session.device_id);
         // 1. Reuse the saved session when it is still valid (no OTP involved).
         if let Some(prev) = prev
             && self.session_is_valid(&prev).await?
@@ -388,7 +495,14 @@ impl BankConnector for FakeBank {
             let expiry = Session::read(&prev)?.expiry()?;
             return Ok(LoginOutcome::new(prev).with_valid_until(expiry));
         }
-        // 2. A fresh login sends an SMS: never in Unattended mode, and stop
+        // 2. An unattended re-login, only from a device the bank trusts.
+        if ctx.is_relogin() {
+            let Some(device_id) = device_id else {
+                return Err(ConnectorError::ScaRequired);
+            };
+            return self.relogin(ctx, &device_id).await;
+        }
+        // 3. A fresh login sends an SMS: never in Unattended mode, and stop
         //    BEFORE sending anything to the bank. (The context would refuse
         //    the marked login request anyway; stopping here is clearer.)
         if ctx.is_unattended() {

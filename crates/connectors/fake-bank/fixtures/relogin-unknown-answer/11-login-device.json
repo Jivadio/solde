@@ -1,0 +1,4 @@
+{
+  "request": { "method": "POST", "path": "/api/login/device" },
+  "response": { "status": 200, "headers": { "content-type": "application/json" }, "body": { "status": "maintenance" } }
+}

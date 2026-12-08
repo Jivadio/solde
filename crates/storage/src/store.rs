@@ -22,9 +22,9 @@ use crate::model::{
     CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
     NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
-    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
-    UserCredentials,
+    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, ReloginMarker,
+    RuleChanges, Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    TransferLink, UserCredentials,
 };
 
 /// One page of a list query: how many rows to skip, and the maximum to return.
@@ -589,11 +589,22 @@ pub trait Store: Send + Sync {
     ) -> Result<bool, StoreError>;
 
     /// Replaces a connection's sealed credentials (the owner re-entered
-    /// them). Returns whether the connection exists.
+    /// them), and erases its re-login secret in the same write: the owner
+    /// must opt in again with the new credential (ADR-0005 § 4). Returns
+    /// whether the connection exists.
     async fn set_connection_credentials(
         &self,
         id: ConnectionId,
         sealed_credentials: String,
+    ) -> Result<bool, StoreError>;
+
+    /// Stores (`Some`) or erases (`None`) the connection's sealed re-login
+    /// secret (ADR-0005). Erasing sets the column back to empty. Returns
+    /// whether the connection exists.
+    async fn set_connection_relogin(
+        &self,
+        id: ConnectionId,
+        sealed_relogin: Option<String>,
     ) -> Result<bool, StoreError>;
 
     /// `owner` deletes one of their connections, with its sources, jobs and
@@ -610,7 +621,10 @@ pub trait Store: Send + Sync {
     ) -> Result<Option<ConnectionSourceState>, StoreError>;
 
     /// Records the source the user chose. Returns whether the connection
-    /// exists. The direct connector's health is kept.
+    /// exists. The direct connector's health is kept. Choosing Enable Banking
+    /// also erases the connection's re-login secret, in the same write: the
+    /// direct scheduled syncs stop, and switching back needs a new opt-in
+    /// (ADR-0005 § 4).
     async fn set_connection_source(
         &self,
         id: ConnectionId,
@@ -904,6 +918,17 @@ pub trait Store: Send + Sync {
         &self,
         lease: &SyncJobLease,
         lease_until: Timestamp,
+    ) -> Result<bool, StoreError>;
+
+    /// Commits the job's re-login marker under `lease.token`, as its own
+    /// write (ADR-0005 § 2): `Sent` only on a running job that holds none
+    /// yet, `Accepted` only on one that holds `Sent`. Returns `false` when the
+    /// claim is stale or the marker does not follow: nothing changed, and
+    /// the caller must not send (or use) the password submit.
+    async fn mark_sync_job_relogin(
+        &self,
+        lease: &SyncJobLease,
+        marker: ReloginMarker,
     ) -> Result<bool, StoreError>;
 
     /// Finishes the job held under `lease.token`, atomically. Returns

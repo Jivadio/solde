@@ -1,0 +1,8 @@
+{
+  "request": { "method": "POST", "path": "/api/login/device" },
+  "response": {
+    "status": 200,
+    "headers": { "content-type": "application/json" },
+    "body": { "access_token": "tok-relogin-CANARY-7f3a9c", "valid_until": "2026-01-16" }
+  }
+}
