@@ -22,6 +22,48 @@ env:
   RUSTFLAGS: "-D warnings"
 
 jobs:
+  # A pull request that only touches documentation skips the build, test and
+  # image jobs (a skipped job satisfies a required check). Anything else,
+  # every push to main, or a failure of this job itself, runs them all: the
+  # gated jobs only skip on an explicit `code=false`.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            echo code=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE...$HEAD")
+          code=false
+          while IFS= read -r f; do
+            case "$f" in
+              "") ;;
+              docs/* | .github/ISSUE_TEMPLATE/* | .github/PULL_REQUEST_TEMPLATE.md | LICENSE) ;;
+              # Markdown files at the root only: a crate may include its README.
+              */*) code=true ;;
+              *.md) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "code=$code; changed files:"
+          echo "$files"
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
@@ -35,6 +77,8 @@ jobs:
 
   clippy:
     name: clippy
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -47,8 +91,13 @@ jobs:
       # no in-crate #[allow] can lower them.
       - run: cargo xtask clippy-connectors
 
-  test:
-    name: test
+  # The tests run in two jobs side by side: `tests` (everything else) and
+  # `sweeps` (the random-household authorization sweeps, the slowest tests by
+  # far). `test`, the required check, passes only when both did.
+  tests:
+    name: tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The storage, services and API tests also run on PostgreSQL when
@@ -77,8 +126,57 @@ jobs:
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --locked
+      - run: cargo nextest run --workspace --locked -E 'not test(/random_households/)'
       - run: cargo test --workspace --doc --locked
+
+  sweeps:
+    name: sweeps
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: solde_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d solde_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SOLDE_TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/solde_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest
+      # Fails when the filter matches nothing, so a renamed sweep is noticed.
+      - run: cargo nextest run --locked -p solde-services -p solde-api -E 'test(/random_households/)'
+
+  test:
+    name: test
+    needs: [changes, tests, sweeps]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) echo "::error::a test job ended with '$result' ($RESULTS)"; exit 1 ;;
+            esac
+          done
 
   deny:
     name: deny
@@ -121,6 +219,8 @@ jobs:
 
   check-deps:
     name: check-deps
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -137,6 +237,8 @@ jobs:
 
   web:
     name: web
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -157,11 +259,22 @@ jobs:
       - run: pnpm --dir apps/web build
       # Browser scenarios of the built app (2FA dialog over SSE and polling)
       # against a mock server: see apps/web/e2e/.
-      - run: pnpm --dir apps/web exec playwright install --with-deps chromium
+      # The browsers are cached per Playwright version. The runner image
+      # already holds the system libraries Chromium needs, so no `--with-deps`
+      # (its apt step took one to three minutes).
+      - id: playwright
+        run: echo "version=$(pnpm --dir apps/web exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - run: pnpm --dir apps/web exec playwright install chromium
       - run: pnpm --dir apps/web exec playwright test
 
   browser-helper:
     name: browser-helper
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -178,7 +291,14 @@ jobs:
           cache: npm
           cache-dependency-path: services/browser-helper/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - run: npx playwright install --with-deps chromium
+      # Cached per Playwright version, without `--with-deps` (see the web job).
+      - id: playwright
+        run: echo "version=$(npx playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - run: npx playwright install chromium
       # The tests launch Chromium with its own process sandbox on. Ubuntu 24.04
       # runners block the unprivileged user namespaces it needs by default.
       - name: Allow Chromium's user-namespace sandbox
@@ -205,6 +325,8 @@ jobs:
 
   docker-build:
     name: docker-build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -253,6 +375,8 @@ jobs:
   # both variants. See scripts/e2e-compose.sh for what is checked.
   e2e-compose:
     name: e2e-compose (${{ matrix.compose }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -281,6 +405,8 @@ jobs:
   # it. Merge it with each variant and validate the Caddyfile.
   compose-https:
     name: compose-https (${{ matrix.compose }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
