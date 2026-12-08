@@ -45,6 +45,9 @@ pub enum Mode {
     /// Password-only login on a trusted device: stops before the password if
     /// the server announces anything else, and never waits for a Sécur'Pass.
     Relogin,
+    /// Reads what the first step announces, keeps the keypad hashes, and
+    /// stops: no keypad position is asked and no password is ever sent.
+    Precheck,
 }
 
 /// How an interactive login ended.
@@ -52,6 +55,42 @@ pub enum Outcome {
     LoggedIn(Tokens),
     /// `relogin` stopped on purpose; the strings say why.
     Stopped(Vec<String>),
+    /// `precheck` read the first step and stopped, by design.
+    Prechecked,
+}
+
+/// What a login run saw, for the journal (`src/journal.rs`): protocol codes
+/// and image hashes only. Filled as the run goes, so a run that fails half
+/// way still says how far it got. Never a password, a position or an
+/// identifier.
+#[derive(Default)]
+pub struct LoginTrace {
+    pub keypad: Option<KeypadReport>,
+    /// `true` once the first step of the tree was read.
+    pub first_step_read: bool,
+    /// The factors the first step announced, before any password.
+    pub before_password: Vec<String>,
+    /// The SCA signals of that first step (empty: a password and nothing else).
+    pub signals: Vec<String>,
+    /// `true` once the password submit returned: the bank has the password.
+    pub password_sent: bool,
+    /// The factors of the step that followed the password, if one did.
+    pub after_password: Vec<String>,
+    /// The SCA signals of that step. A step with no `factors` (a bare
+    /// confirmation, a polling wait, an unknown callback) still has some.
+    pub after_signals: Vec<String>,
+    /// `true` when the tree granted a session with no factor at all.
+    pub no_factor: bool,
+    /// `true` when a Sécur'Pass was validated during this run.
+    pub securpass: bool,
+}
+
+impl LoginTrace {
+    /// Records the callbacks step that followed the password.
+    pub fn read_after_password(&mut self, after: &protocol::Announced) {
+        self.after_password = after.factors.clone();
+        self.after_signals = after.sca_signals();
+    }
 }
 
 /// What the as-ext token answer says. The token stays in memory.
@@ -327,14 +366,15 @@ fn read_step(response: &solde_connector_sdk::http::HttpResponse) -> Result<Step>
     protocol::parse_step(&value)
 }
 
-/// Full or password-only login. See [`Mode`].
+/// Full login, password-only login or precheck. See [`Mode`]. `trace`
+/// receives what the run saw, even when it fails.
 pub async fn interactive(
     client: &mut BpClient,
     config: &Config,
     identifier: &SecretString,
     context: &LoginContext<'_>,
     mode: Mode,
-    keypad_report: &mut Option<KeypadReport>,
+    trace: &mut LoginTrace,
 ) -> Result<Outcome> {
     let bank = bank_config(client).await?;
     let login = identify(client, &bank, config, identifier.expose()).await?;
@@ -353,6 +393,11 @@ pub async fn interactive(
                 Some(status),
                 "session granted without any factor",
             );
+            trace.first_step_read = true;
+            trace.no_factor = true;
+            if mode == Mode::Precheck {
+                return Ok(Outcome::Prechecked);
+            }
             let tokens = finish(client, &bank, config, &transaction, success_url).await?;
             return Ok(Outcome::LoggedIn(tokens));
         }
@@ -364,9 +409,21 @@ pub async fn interactive(
         describe(&announced),
     );
     let signals = announced.sca_signals();
+    trace.first_step_read = true;
+    trace.before_password = announced.factors.clone();
+    trace.signals = signals.clone();
 
     if !announced.keypad.is_empty() {
-        *keypad_report = Some(save_keypad(&config.state_dir, &announced)?);
+        trace.keypad = Some(save_keypad(&config.state_dir, &announced)?);
+    }
+
+    if mode == Mode::Precheck {
+        client.note(
+            "precheck stop",
+            None,
+            "the first step was read; no position asked, no password sent",
+        );
+        return Ok(Outcome::Prechecked);
     }
 
     if mode == Mode::Relogin && !signals.is_empty() {
@@ -384,6 +441,7 @@ pub async fn interactive(
         let body = protocol::password_answer(&step, &password)?;
         let request = authenticate_request(&transaction.authenticate_url, &body)?.triggers_sca();
         let response = client.send_in(context, request).await?;
+        trace.password_sent = true;
         let status = response.status();
         match read_step(&response) {
             Ok(Step::Success { success_url }) => {
@@ -402,6 +460,7 @@ pub async fn interactive(
                     Some(status),
                     format!("next step: {}", describe(&after)),
                 );
+                trace.read_after_password(&after);
                 if after.factors.iter().any(|factor| factor == "PASSWORD") {
                     return Err(Error::Stopped(
                         "the password step came back (wrong positions?): stopped before the \
@@ -439,6 +498,7 @@ pub async fn interactive(
         )));
     }
     let success_url = securpass(client, context, &transaction, step, &announced).await?;
+    trace.securpass = true;
     let tokens = finish(client, &bank, config, &transaction, success_url).await?;
     Ok(Outcome::LoggedIn(tokens))
 }
