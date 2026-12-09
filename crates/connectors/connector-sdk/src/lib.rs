@@ -3,8 +3,8 @@
 //! reach the network.
 //!
 //! - The contract: [`BankConnector`], [`LoginContext`], [`Interaction`], the
-//!   DTOs ([`RemoteAccount`], [`RemoteTransaction`], [`RemotePosition`]) and
-//!   [`ConnectorError`].
+//!   DTOs ([`RemoteAccount`], [`RemoteTransaction`], [`RemotePosition`],
+//!   [`RemoteQuote`]) and [`ConnectorError`].
 //! - Secret holders: [`CredentialSet`], [`SessionBlob`], [`SecretString`]. They
 //!   implement neither `Debug`, `Display`, `Serialize` nor `Clone`, and are
 //!   zeroized on drop.
@@ -62,17 +62,18 @@ mod secret;
 pub mod signing;
 #[cfg(feature = "testkit")]
 pub mod testkit;
+pub mod timers;
 pub mod ws;
 
 pub use async_trait::async_trait;
-pub use chrono::{DateTime, NaiveDate, Utc};
+pub use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 pub use clock::{Clock, Tz};
 pub use connector::{
     Aspsp, BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest,
     CredentialField, CredentialKind, LoginOutcome, Stability,
 };
 pub use dto::{
-    AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction,
+    AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote, RemoteTransaction,
     TransactionStatus,
 };
 pub use interaction::{

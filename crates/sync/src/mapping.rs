@@ -7,11 +7,11 @@
 
 use chrono::{Datelike, NaiveDate};
 use solde_connector_sdk::{
-    AccountKind as BankAccountKind, Currency as BankCurrency, RemoteTransaction,
-    TransactionStatus as BankStatus,
+    AccountKind as BankAccountKind, Currency as BankCurrency, RemotePosition, RemoteQuote,
+    RemoteTransaction, TransactionStatus as BankStatus,
 };
 use solde_core_domain::{AccountKind, Currency, Date, Money, TransactionStatus};
-use solde_services::IncomingTransaction;
+use solde_services::{IncomingPosition, IncomingQuote, IncomingTransaction};
 
 /// A bank value that has no ledger equivalent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,30 @@ pub(crate) fn transaction(row: RemoteTransaction) -> Result<IncomingTransaction,
         amount: Money::from_minor(row.amount_minor, currency),
         label: row.label,
         status: status(row.status),
+    })
+}
+
+/// One fetched holding, ready for the store's snapshot replacement.
+pub(crate) fn position(row: RemotePosition) -> Result<IncomingPosition, MappingError> {
+    Ok(IncomingPosition {
+        isin: row.isin,
+        name: row.name,
+        // Exact decimal text: the domain never takes a float.
+        quantity: row.quantity.to_string(),
+        unit_price: row.unit_price.map(|price| price.to_string()),
+        unit_cost: row.unit_cost.map(|cost| cost.to_string()),
+        market_value_minor: row.market_value_minor,
+        currency: currency(row.currency)?,
+    })
+}
+
+/// One fetched price, ready for the store's quote upsert.
+pub(crate) fn quote(row: RemoteQuote) -> Result<IncomingQuote, MappingError> {
+    Ok(IncomingQuote {
+        isin: row.isin,
+        price: row.price.to_string(),
+        currency: currency(row.currency)?,
+        quoted_at: row.quoted_at,
     })
 }
 

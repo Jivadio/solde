@@ -1,0 +1,14 @@
+{
+  "request": { "method": "POST", "path": "/api/v2/auth/web/login" },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "set-cookie": [
+        "tr_refresh=SCRUBBED; Path=/api; Secure",
+        "tr_subject=SCRUBBED; Path=/api; Secure"
+      ]
+    },
+    "body": { "processId": "proc-0002" }
+  }
+}

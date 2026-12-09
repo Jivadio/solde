@@ -10,7 +10,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Offset, Utc};
 pub use chrono_tz::Tz;
 
 /// Today's date at the bank: the system clock in the bank's time zone (live),
@@ -63,6 +63,43 @@ impl Clock {
     pub fn last_complete_day(&self) -> NaiveDate {
         let today = self.today();
         today.pred_opt().unwrap_or(today)
+    }
+
+    /// The calendar date an instant falls on in the bank's time zone. A
+    /// booking date must match what the bank's app shows, not the UTC day.
+    pub fn date_of(&self, instant: DateTime<Utc>) -> NaiveDate {
+        match self.0 {
+            Source::Fixed(_) => instant.date_naive(),
+            Source::System(zone) => instant.with_timezone(&zone).date_naive(),
+        }
+    }
+
+    /// The IANA name of the bank's time zone, when the clock has one: a fixed
+    /// clock reports `"UTC"`. A connector that must announce a client time
+    /// zone uses it instead of reading the host's.
+    pub fn zone_name(&self) -> &'static str {
+        match self.0 {
+            Source::Fixed(_) => "UTC",
+            Source::System(zone) => zone.name(),
+        }
+    }
+
+    /// Minutes *behind* UTC at [`Clock::now`], the sign a browser reports for
+    /// `getTimezoneOffset()` (which is UTC minus local time): Paris in winter
+    /// (UTC+1) gives `-60`.
+    pub fn timezone_offset_minutes(&self) -> i32 {
+        match self.0 {
+            Source::Fixed(_) => 0,
+            Source::System(zone) => {
+                -self
+                    .now()
+                    .with_timezone(&zone)
+                    .offset()
+                    .fix()
+                    .local_minus_utc()
+                    / 60
+            }
+        }
     }
 }
 
@@ -124,6 +161,20 @@ mod tests {
             local_date(Tz::UTC, at("2026-01-14T23:00:00Z")),
             day(2026, 1, 14)
         );
+    }
+
+    #[test]
+    fn a_booking_date_uses_the_bank_time_zone() {
+        let paris = Clock::system(Tz::Europe__Paris);
+        assert_eq!(
+            paris.date_of(at("2026-01-14T23:30:00Z")),
+            day(2026, 1, 15),
+            "23:30 UTC is already the next day in Paris"
+        );
+        assert_eq!(paris.date_of(at("2026-01-14T22:30:00Z")), day(2026, 1, 14));
+        // A fixed clock is UTC, as replayed fixtures expect.
+        let fixed = Clock::fixed(day(2026, 1, 15));
+        assert_eq!(fixed.date_of(at("2026-01-14T23:30:00Z")), day(2026, 1, 14));
     }
 
     #[test]

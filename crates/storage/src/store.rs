@@ -19,12 +19,12 @@ use solde_core_domain::{
 use crate::StoreError;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
-    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
-    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
-    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
-    UserCredentials,
+    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingPosition,
+    IncomingQuote, IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim,
+    NewAccountSource, NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule,
+    NewCategory, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
+    NewUser, Position, Quote, RuleChanges, Session, SyncJob, SyncJobLease, SyncJobOutcome,
+    SyncSchedule, Timestamp, TransferLink, UserCredentials,
 };
 
 /// One page of a list query: how many rows to skip, and the maximum to return.
@@ -755,6 +755,31 @@ pub trait Store: Send + Sync {
         account_id: AccountId,
     ) -> Result<Vec<AccountSource>, StoreError>;
 
+    /// The account this login already linked to the bank's own account id for
+    /// `connector_id`, across connections: removing a connection and adding
+    /// it again must feed the same accounts, not create new ones. The owner is
+    /// part of the key: a bank account id is unique within one login, and two
+    /// members may each have their own.
+    async fn account_by_identity(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+        connector_id: &str,
+        remote_account_id: &str,
+    ) -> Result<Option<AccountId>, StoreError>;
+
+    /// Binds the bank's account id to an account, idempotently, and returns
+    /// the account the identity actually holds: when another connection bound
+    /// the pair first, that account wins and the caller must adopt it.
+    async fn bind_account_identity(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+        connector_id: &str,
+        remote_account_id: &str,
+        account_id: AccountId,
+    ) -> Result<AccountId, StoreError>;
+
     // --- Account claims ----------------------------------------------
 
     /// Records (or returns) the member's claim on an account whose IBAN is
@@ -987,4 +1012,32 @@ pub trait Store: Send + Sync {
         covered_through: Date,
         now: Timestamp,
     ) -> Result<(), StoreError>;
+
+    // --- Positions and quotes ------------------------------------------
+
+    /// Replaces one account's whole holdings snapshot, atomically: a row a
+    /// fresh fetch no longer returns is dropped, and so is the price of a
+    /// holding that no longer exists. Call it only after a fetch that
+    /// succeeded for the whole account.
+    async fn replace_positions(
+        &self,
+        account_id: AccountId,
+        incoming: Vec<IncomingPosition>,
+        observed_at: Timestamp,
+    ) -> Result<(), StoreError>;
+
+    /// One account's holdings, in the bank's order.
+    async fn list_positions(&self, account_id: AccountId) -> Result<Vec<Position>, StoreError>;
+
+    /// Upserts one account's price snapshots, keyed on the ISIN: the last
+    /// fetch wins. Call it only after a fetch that succeeded for the account.
+    async fn upsert_quotes(
+        &self,
+        account_id: AccountId,
+        incoming: Vec<IncomingQuote>,
+        fallback_at: Timestamp,
+    ) -> Result<(), StoreError>;
+
+    /// One account's quotes, ordered by ISIN.
+    async fn list_quotes(&self, account_id: AccountId) -> Result<Vec<Quote>, StoreError>;
 }

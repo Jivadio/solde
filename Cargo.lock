@@ -1825,7 +1825,11 @@ dependencies = [
 name = "solde-connector-trade-republic"
 version = "0.3.0"
 dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
  "solde-connector-sdk",
+ "tracing",
 ]
 
 [[package]]

@@ -576,7 +576,12 @@ mod tests {
                 ),
             ],
         );
-        let v = check_and_clean(dir);
+        let v: Vec<String> = check_and_clean(dir)
+            .into_iter()
+            // Compare with `/` separators whatever the host: the messages
+            // carry the platform's path separator.
+            .map(|message| message.replace('\\', "/"))
+            .collect();
         for pattern in FORBIDDEN {
             if *pattern != "#![path" {
                 assert!(v.iter().any(|m| m.contains(pattern)), "{pattern}: {v:?}");

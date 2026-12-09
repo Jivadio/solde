@@ -35,12 +35,12 @@ use crate::codec::{
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
     AccountChanges, AccountClaim, ApiToken, ApiTokenId, BankApplication, BankApplicationSecrets,
-    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
-    IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
-    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
-    Session, SyncJob, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink,
-    UserCredentials,
+    CategoryChanges, ClaimDisposition, ConnectionSecrets, ConnectionSourceState, IncomingPosition,
+    IncomingQuote, IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim,
+    NewAccountSource, NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule,
+    NewCategory, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
+    NewUser, Position, Quote, RuleChanges, Session, SyncJob, SyncJobLease, SyncJobOutcome,
+    SyncSchedule, Timestamp, TransferLink, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{
@@ -2903,6 +2903,69 @@ where
         .collect()
     }
 
+    async fn account_by_identity(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+        connector_id: &str,
+        remote_account_id: &str,
+    ) -> Result<Option<AccountId>, StoreError> {
+        let row = sqlx::query(
+            "SELECT account_id FROM account_identities \
+             WHERE household_id = $1 AND owner_user_id = $2 AND connector_id = $3 \
+               AND remote_account_id = $4",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .bind(Self::id(owner_user_id.as_u128()))
+        .bind(connector_id.to_owned())
+        .bind(remote_account_id.to_owned())
+        .fetch_optional(&self.reader)
+        .await?;
+        row.map(|row| Self::get_id(&row, "account_id").map(AccountId::from_u128))
+            .transpose()
+    }
+
+    async fn bind_account_identity(
+        &self,
+        household_id: HouseholdId,
+        owner_user_id: UserId,
+        connector_id: &str,
+        remote_account_id: &str,
+        account_id: AccountId,
+    ) -> Result<AccountId, StoreError> {
+        // First writer wins: two connections of the same login syncing at once
+        // must converge on one account, never on two.
+        let mut tx = self.begin_exclusive().await?;
+        sqlx::query(
+            "INSERT INTO account_identities \
+             (household_id, owner_user_id, connector_id, remote_account_id, account_id) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (household_id, owner_user_id, connector_id, remote_account_id) \
+             DO NOTHING",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .bind(Self::id(owner_user_id.as_u128()))
+        .bind(connector_id.to_owned())
+        .bind(remote_account_id.to_owned())
+        .bind(Self::id(account_id.as_u128()))
+        .execute(&mut *tx)
+        .await?;
+        let row = sqlx::query(
+            "SELECT account_id FROM account_identities \
+             WHERE household_id = $1 AND owner_user_id = $2 AND connector_id = $3 \
+               AND remote_account_id = $4",
+        )
+        .bind(Self::id(household_id.as_u128()))
+        .bind(Self::id(owner_user_id.as_u128()))
+        .bind(connector_id.to_owned())
+        .bind(remote_account_id.to_owned())
+        .fetch_one(&mut *tx)
+        .await?;
+        let bound = AccountId::from_u128(Self::get_id(&row, "account_id")?);
+        tx.commit().await?;
+        Ok(bound)
+    }
+
     async fn connection_source(
         &self,
         connection_id: ConnectionId,
@@ -3924,5 +3987,148 @@ where
 
         tx.commit().await?;
         Ok(())
+    }
+
+    async fn replace_positions(
+        &self,
+        account_id: AccountId,
+        incoming: Vec<IncomingPosition>,
+        observed_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        // One snapshot per account: whatever the fresh fetch no longer
+        // returns disappears with the old rows.
+        sqlx::query("DELETE FROM positions WHERE account_id = $1")
+            .bind(Self::id(account_id.as_u128()))
+            .execute(&mut *tx)
+            .await?;
+        // A holding that no longer exists has no price. A held instrument
+        // keeps its last quote until the quote fetch replaces it, so a
+        // positions-only connector (or a failed quote fetch) never wipes the
+        // prices it still holds.
+        let held: Vec<String> = incoming
+            .iter()
+            .filter_map(|position| position.isin.clone())
+            .collect();
+        let delete_quotes = if held.is_empty() {
+            "DELETE FROM quotes WHERE account_id = $1".to_owned()
+        } else {
+            let placeholders: Vec<String> = (0..held.len())
+                .map(|index| format!("${}", index + 2))
+                .collect();
+            format!(
+                "DELETE FROM quotes WHERE account_id = $1 AND isin NOT IN ({})",
+                placeholders.join(", ")
+            )
+        };
+        // Only placeholders are interpolated, never bank data.
+        let mut delete =
+            sqlx::query(sqlx::AssertSqlSafe(delete_quotes)).bind(Self::id(account_id.as_u128()));
+        for isin in &held {
+            delete = delete.bind(isin.clone());
+        }
+        delete.execute(&mut *tx).await?;
+        for (ordinal, position) in incoming.into_iter().enumerate() {
+            let ordinal = i64::try_from(ordinal)
+                .map_err(|_| StoreError::InvalidIngestion("too many positions"))?;
+            sqlx::query(
+                "INSERT INTO positions \
+                 (account_id, ordinal, isin, name, quantity, unit_price, \
+                  unit_cost, market_value_minor, currency, observed_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+            )
+            .bind(Self::id(account_id.as_u128()))
+            .bind(ordinal)
+            .bind(position.isin)
+            .bind(position.name)
+            .bind(position.quantity)
+            .bind(position.unit_price)
+            .bind(position.unit_cost)
+            .bind(position.market_value_minor)
+            .bind(position.currency.as_str().to_owned())
+            .bind(Self::ts(observed_at))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn list_positions(&self, account_id: AccountId) -> Result<Vec<Position>, StoreError> {
+        sqlx::query(
+            "SELECT isin, name, quantity, unit_price, unit_cost, \
+             market_value_minor, currency, observed_at FROM positions \
+             WHERE account_id = $1 ORDER BY ordinal",
+        )
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(|row| {
+            let currency = Currency::new(&row.try_get::<String, _>("currency")?)
+                .map_err(|_| StoreError::Corrupt("currency"))?;
+            Ok(Position {
+                isin: row.try_get("isin")?,
+                name: row.try_get("name")?,
+                quantity: row.try_get("quantity")?,
+                unit_price: row.try_get("unit_price")?,
+                unit_cost: row.try_get("unit_cost")?,
+                market_value_minor: row.try_get("market_value_minor")?,
+                currency,
+                observed_at: Self::get_ts(row, "observed_at")?,
+            })
+        })
+        .collect()
+    }
+
+    async fn upsert_quotes(
+        &self,
+        account_id: AccountId,
+        incoming: Vec<IncomingQuote>,
+        fallback_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let mut tx = self.begin_exclusive().await?;
+        for quote in incoming {
+            let quoted_at = quote.quoted_at.unwrap_or(fallback_at);
+            sqlx::query(
+                "INSERT INTO quotes (account_id, isin, price, currency, quoted_at) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (account_id, isin) DO UPDATE SET \
+                     price = excluded.price, \
+                     currency = excluded.currency, \
+                     quoted_at = excluded.quoted_at",
+            )
+            .bind(Self::id(account_id.as_u128()))
+            .bind(quote.isin)
+            .bind(quote.price)
+            .bind(quote.currency.as_str().to_owned())
+            .bind(Self::ts(quoted_at))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn list_quotes(&self, account_id: AccountId) -> Result<Vec<Quote>, StoreError> {
+        sqlx::query(
+            "SELECT isin, price, currency, quoted_at FROM quotes \
+             WHERE account_id = $1 ORDER BY isin",
+        )
+        .bind(Self::id(account_id.as_u128()))
+        .fetch_all(&self.reader)
+        .await?
+        .iter()
+        .map(|row| {
+            let currency = Currency::new(&row.try_get::<String, _>("currency")?)
+                .map_err(|_| StoreError::Corrupt("currency"))?;
+            Ok(Quote {
+                isin: row.try_get("isin")?,
+                price: row.try_get("price")?,
+                currency,
+                quoted_at: Self::get_ts(row, "quoted_at")?,
+            })
+        })
+        .collect()
     }
 }
