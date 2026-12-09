@@ -101,9 +101,17 @@ describe('connector flows', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Connect a bank',
     });
+    // The badge is announced as the row's description, not its name.
+    expect(
+      within(dialog).getByRole('button', { name: 'Fake Bank' }),
+    ).toHaveAccessibleDescription('Experimental');
     await user.click(
       within(dialog).getByRole('button', { name: 'Fake Bank' }),
     );
+    // The flow repeats what "Experimental" means, for everyone.
+    expect(
+      within(dialog).getByText(/^Experimental: your bank may change/),
+    ).toBeInTheDocument();
 
     const code = within(dialog).getByLabelText('Six-digit code');
     expect(code).toHaveAttribute('type', 'password');
@@ -206,7 +214,7 @@ describe('connector flows', () => {
     );
     expect(
       await within(dialog).findByText(
-        'This version of Solde has no setup form for this bank. Update Solde, or connect through Enable Banking.',
+        'This version of Solde has no setup form for this bank. Update Solde to connect it.',
       ),
     ).toBeInTheDocument();
   });

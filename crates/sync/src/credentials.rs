@@ -398,6 +398,39 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_blank_optional_signing_key_is_dropped_before_it_is_parsed() {
+        let manifest = ConnectorManifest {
+            id: "signing-bank",
+            display_name: "Signing Bank",
+            capabilities: solde_connector_sdk::Capabilities::none(),
+            credential_fields: vec![
+                CredentialField::secret("password", "Password"),
+                CredentialField::signing_key("private_key", "Private key").optional(),
+            ],
+            setup_flow: "generic",
+            stability: Stability::Experimental,
+        };
+        for blob in [
+            r#"{"password":"x"}"#,
+            r#"{"password":"x","private_key":"  "}"#,
+        ] {
+            let fields = parse(blob).expect("parses");
+            assert_eq!(check(&fields, &manifest), Ok(()));
+            // The order the engine uses: normalize first, then the key check.
+            let fields = normalize(fields, &manifest);
+            assert_eq!(check_signing_keys(&fields, &manifest), Ok(()));
+            assert!(!fields.contains_key("private_key"));
+        }
+        // A filled one is still validated for real.
+        let fields = parse(r#"{"password":"x","private_key":"not a key"}"#).expect("parses");
+        let fields = normalize(fields, &manifest);
+        assert_eq!(
+            check_signing_keys(&fields, &manifest),
+            Err(CredentialError::InvalidSigningKey)
+        );
+    }
+
     fn signing_manifest() -> ConnectorManifest {
         ConnectorManifest {
             id: "signing-bank",

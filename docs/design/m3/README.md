@@ -96,7 +96,9 @@ mobile, focus states and dark-mode tokens.
 | 13 | Focus, contrast, dark tokens | The first field (or the safe action) of each dialog takes the `focus` ring in both themes; notices, badges and buttons use their tokens in dark mode with no hard-coded colour. | No change needed. |
 | 14 | Captures only | The first run left the last button clicked in its hover colour, and full-page mobile shots drew the fixed tab bar in the middle of the page. | **Fixed in the capture script** (the pointer moves away; the window grows to the page). Not an app issue. |
 
+## Points
+
 The `DESIGN.md` sections on `Notice`, `Card`, `Skeleton` and the Banks screen
 now describe the patterns M3 introduced: card banners, consent renewal notices,
-grouping by application, the method selector, the 2FA dialog and bank
-applications.
+grouping by application, the connector picker with its declared setup flows,
+the 2FA dialog and bank applications.

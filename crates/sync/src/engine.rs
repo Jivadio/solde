@@ -1790,19 +1790,21 @@ impl CredentialIntake for SyncEngine {
         input: CredentialInput,
     ) -> Result<(), FacadeError> {
         let connection = self.owned(requester, input.connection).await?;
-        // Check the blob now, so a malformed one fails here instead of as a
-        // failed job later. The manifest is the field schema.
+        // Same pipeline as at creation, so a blank optional field never
+        // reaches the sealed blob (a connector would otherwise receive "  "
+        // instead of nothing) and a blank optional signing key is accepted.
+        // The manifest is the field schema.
         let manifest = self
             .connectors
             .manifest(&connection.connector_id)
             .ok_or(FacadeError::NotFound)?;
-        check_credential(input.credential.as_str(), &manifest)?;
+        let fields =
+            credentials::parse(input.credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        let fields = credentials::normalize(fields, &manifest);
+        check_fields(&fields, &manifest)?;
+        let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
         let sealed = self
-            .seal(
-                connection.id,
-                CREDENTIALS_DOMAIN,
-                input.credential.as_str().as_bytes(),
-            )
+            .seal(connection.id, CREDENTIALS_DOMAIN, blob.as_bytes())
             .map_err(|_| FacadeError::Conflict)?;
         let updated = self
             .store
@@ -2280,21 +2282,6 @@ fn owner_of(connection: &Connection) -> Requester {
         user: connection.owner_user_id,
         household: connection.household_id,
     }
-}
-
-/// Checks a credential blob against the connector's manifest without keeping
-/// any value: [`FacadeError::Invalid`], never saying which field failed.
-fn check_credential(blob: &str, manifest: &ConnectorManifest) -> Result<(), FacadeError> {
-    let fields = credentials::parse(blob)
-        .and_then(|fields| {
-            credentials::check(&fields, manifest)?;
-            credentials::check_signing_keys(&fields, manifest)?;
-            Ok(fields)
-        })
-        .map_err(|_| FacadeError::Invalid)?;
-    // Owned values: wipe them as soon as the blob is checked.
-    drop(fields);
-    Ok(())
 }
 
 /// Checks already-parsed fields against the connector's manifest.

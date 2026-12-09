@@ -5,7 +5,7 @@
 // so one bank's sign-in can change without touching another's. The details
 // are sent once, sealed by the server and never shown again.
 import { useQuery } from '@tanstack/react-query';
-import { createElement, useState } from 'react';
+import { createElement, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Connector } from '../api/client';
 import { connectorsQuery } from '../api/queries';
@@ -111,6 +111,9 @@ function AddConnectionBody({
           {t('connections.add.back')}
         </Button>
       </div>
+      {chosen.stability === 'experimental' && (
+        <p className="caption sd-muted">{t('connections.add.experimental')}</p>
+      )}
       {Flow ? (
         // The flow comes from a static registry, not from the server.
         createElement(Flow, { key: chosen.id, connector: chosen, ...props })
@@ -139,6 +142,7 @@ function BankChoice({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const id = useId();
 
   if (connectors.length === 0) {
     return (
@@ -156,28 +160,35 @@ function BankChoice({
   return (
     <div className="sd-dialog__body sd-form">
       <ul className="sd-choices" aria-label={t('connections.add.chooseBank')}>
-        {connectors.map((connector) => (
-          <li key={connector.id}>
-            <button
-              type="button"
-              className="sd-choice"
-              aria-label={connector.display_name}
-              onClick={() => onChoose(connector.id)}
-            >
-              <span className="sd-choice__body">
-                <span className="sd-choice__name">
-                  {connector.display_name}
+        {connectors.map((connector) => {
+          const experimental = connector.stability === 'experimental';
+          const badgeId = `${id}-${connector.id}-stability`;
+          return (
+            <li key={connector.id}>
+              <button
+                type="button"
+                className="sd-choice"
+                aria-label={connector.display_name}
+                aria-describedby={experimental ? badgeId : undefined}
+                onClick={() => onChoose(connector.id)}
+              >
+                <span className="sd-choice__body">
+                  <span className="sd-choice__name">
+                    {connector.display_name}
+                  </span>
+                  {experimental && (
+                    <Badge tone="warning">
+                      <span id={badgeId}>
+                        {t('connections.add.experimentalBadge')}
+                      </span>
+                    </Badge>
+                  )}
                 </span>
-                {connector.stability === 'experimental' && (
-                  <Badge tone="warning">
-                    {t('connections.add.experimentalBadge')}
-                  </Badge>
-                )}
-              </span>
-              <Icon name="chevron-right" size={18} />
-            </button>
-          </li>
-        ))}
+                <Icon name="chevron-right" size={18} />
+              </button>
+            </li>
+          );
+        })}
       </ul>
       <DialogFooter>
         <Button variant="ghost" onClick={onClose}>
