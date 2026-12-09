@@ -39,6 +39,7 @@ fn manifest() -> ConnectorManifest {
         display_name: "Redirect test bank",
         capabilities: Capabilities::none().with_accounts().with_transactions(),
         credential_fields: Vec::new(),
+        setup_flow: "generic",
         stability: Stability::Experimental,
     }
 }

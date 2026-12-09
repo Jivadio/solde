@@ -147,12 +147,20 @@ describe('banks screen', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Connect a bank',
     });
-    expect(within(dialog).getByRole('radio', { name: 'Direct' })).toBeChecked();
-    expect(within(dialog).getByLabelText('Bank')).toHaveValue('fake-bank');
-    expect(
-      within(dialog).getByText(/^Experimental: your bank may change/),
-    ).toBeInTheDocument();
 
+    // Step one: the bank list, then its own flow on one click.
+    expect(
+      within(dialog).getByRole('button', { name: 'Fake Bank' }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Fake Bank' }));
+    expect(
+      within(dialog).queryByRole('button', { name: 'Fake Bank' }),
+    ).not.toBeInTheDocument();
+
+    // Step two: the connector's flow.
     await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
     expect(within(dialog).getByLabelText('Username')).toHaveFocus();
     expect(within(dialog).getAllByText('Fill in this field.')).toHaveLength(2);
@@ -185,7 +193,26 @@ describe('banks screen', () => {
     ).toBeDisabled();
   });
 
-  it('connects through Enable Banking with the method selector', async () => {
+  it('walks back from the bank flow to the list', async () => {
+    const user = userEvent.setup();
+    installFakeApi(signedIn());
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(within(dialog).getByRole('button', { name: 'Fake Bank' }));
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Choose another bank' }),
+    );
+    expect(
+      within(dialog).getByRole('button', { name: 'Fake Bank' }),
+    ).toBeInTheDocument();
+  });
+
+  it('connects through the Enable Banking flow', async () => {
     const user = userEvent.setup();
     const { state } = installFakeApi(signedIn());
     renderApp('/connections');
@@ -196,9 +223,8 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
-    expect(within(dialog).queryByLabelText('Bank')).not.toBeInTheDocument();
     await user.type(
       within(dialog).getByLabelText('Application ID'),
       'fake-application',
@@ -260,7 +286,7 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     await user.type(
       within(dialog).getByLabelText('Application ID'),
@@ -341,7 +367,7 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     // The stored key stays sealed: only its application is chosen.
     await waitFor(() =>
@@ -538,7 +564,7 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     const application = within(dialog).getByLabelText('Application ID');
     await user.type(application, 'broken-application');
@@ -580,7 +606,7 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     await user.type(
       within(dialog).getByLabelText('Application ID'),
@@ -615,7 +641,7 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     await user.type(
       within(dialog).getByLabelText('Application ID'),
@@ -668,7 +694,7 @@ describe('banks screen', () => {
     await user.click(screen.getByRole('button', { name: 'Connect a bank' }));
     dialog = await screen.findByRole('dialog', { name: 'Connect a bank' });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     expect(within(dialog).queryByLabelText('Private key')).not.toBeInTheDocument();
     expect(within(dialog).getByLabelText('Application')).toHaveValue(
@@ -687,7 +713,7 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
+      within(dialog).getByRole('button', { name: 'Enable Banking' }),
     );
     const picker = dialog.querySelector<HTMLInputElement>('input[type="file"]');
     expect(picker).not.toBeNull();
@@ -724,7 +750,7 @@ describe('banks screen', () => {
     expect(key).toHaveValue('');
   });
 
-  it('says when the server offers no Enable Banking', async () => {
+  it('offers only the connectors the server lists', async () => {
     const user = userEvent.setup();
     const initial = signedIn();
     installFakeApi({
@@ -736,11 +762,11 @@ describe('banks screen', () => {
       await screen.findByRole('button', { name: 'Connect a bank' }),
     );
     const dialog = await screen.findByRole('dialog');
-    await user.click(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
-    );
     expect(
-      within(dialog).getByText('This server doesn’t offer Enable Banking.'),
+      within(dialog).queryByRole('button', { name: 'Enable Banking' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Fake Bank' }),
     ).toBeInTheDocument();
     expect(
       within(dialog).queryByRole('button', { name: 'Connect' }),
@@ -961,9 +987,13 @@ describe('banners', () => {
     const dialog = await screen.findByRole('dialog', {
       name: 'Connect a bank',
     });
+    // The banner chose the bank: the dialog opens on its flow, not the list.
     expect(
-      within(dialog).getByRole('radio', { name: 'Enable Banking' }),
-    ).toBeChecked();
+      within(dialog).queryByRole('button', { name: 'Enable Banking' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).getByLabelText('Application ID'),
+    ).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await user.click(within(card).getByRole('button', { name: 'Not now' }));

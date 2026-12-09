@@ -108,9 +108,8 @@ test('proposes Enable Banking and lets the member dismiss it', async ({
   ).toBeVisible();
   await card.getByRole('button', { name: 'Connect Enable Banking' }).click();
   const add = page.getByRole('dialog', { name: 'Connect a bank' });
-  await expect(
-    add.getByRole('radio', { name: 'Enable Banking' }),
-  ).toBeChecked();
+  // Opened on Enable Banking's own flow: the banner chose the bank already.
+  await expect(add.getByLabel('Application ID')).toBeVisible();
   await add.getByRole('button', { name: 'Cancel' }).click();
   await card.getByRole('button', { name: 'Not now' }).click();
   await expect(

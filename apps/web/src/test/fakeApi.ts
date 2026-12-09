@@ -73,35 +73,38 @@ export interface FakeState {
   answers: string[];
 }
 
+/** A declared credential field: required, with no length bound. */
+function declared(
+  name: string,
+  label: string,
+  kind: Connector['credential_fields'][number]['kind'],
+): Connector['credential_fields'][number] {
+  return { name, label, kind, required: true, constraints: {} };
+}
+
 export const FAKE_BANK: Connector = {
   id: 'fake-bank',
   display_name: 'Fake Bank',
+  setup_flow: 'fake-bank',
   stability: 'experimental',
   credential_fields: [
-    { name: 'username', label: 'Username', kind: 'text' },
-    { name: 'password', label: 'Password', kind: 'secret' },
+    declared('username', 'Username', 'text'),
+    declared('password', 'Password', 'secret'),
   ],
 };
 
 export const ENABLE_BANKING_CONNECTOR: Connector = {
   id: 'enable-banking',
   display_name: 'Enable Banking',
-  stability: 'stable',
+  setup_flow: 'enable-banking',
+  stability: 'experimental',
   credential_fields: [
     // The connector's own English labels: the form shows the translated
     // ones ("Application ID", "Private key").
-    { name: 'application_id', label: 'Enable Banking application id', kind: 'text' },
-    { name: 'aspsp_name', label: 'Bank name', kind: 'text' },
-    {
-      name: 'aspsp_country',
-      label: 'Bank country (ISO 3166-1 alpha-2)',
-      kind: 'text',
-    },
-    {
-      name: 'private_key',
-      label: 'Application private key (PEM)',
-      kind: 'signing_key',
-    },
+    declared('application_id', 'Enable Banking application id', 'text'),
+    declared('aspsp_name', 'Bank name', 'text'),
+    declared('aspsp_country', 'Bank country (ISO 3166-1 alpha-2)', 'text'),
+    declared('private_key', 'Application private key (PEM)', 'signing_key'),
   ],
 };
 
@@ -1045,18 +1048,22 @@ function handleConnections(
       return error(404, 'not_found');
     }
     // With an application, the body carries only the bank choice; the
-    // application supplies the rest.
-    const names = connector.credential_fields
-      .map((field) => field.name)
-      .filter(
-        (name) =>
-          !application ||
-          (name !== 'application_id' && name !== 'private_key'),
-      )
-      .sort();
+    // application supplies the rest. Only declared, required fields must be
+    // there: a blank optional field is left out by the form.
+    const fields = connector.credential_fields.filter(
+      (field) =>
+        !application ||
+        (field.name !== 'application_id' && field.name !== 'private_key'),
+    );
+    const declared = new Set(
+      connector.credential_fields.map((field) => field.name),
+    );
+    const received = Object.keys(credential);
     if (
-      JSON.stringify(Object.keys(credential).sort()) !==
-        JSON.stringify(names) ||
+      received.some((name) => !declared.has(name)) ||
+      fields.some(
+        (field) => field.required && !received.includes(field.name),
+      ) ||
       Object.values(credential).some((v) => !v)
     ) {
       return error(422, 'invalid_credential');

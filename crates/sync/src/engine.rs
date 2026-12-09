@@ -53,9 +53,10 @@ use solde_services::{
 use solde_sync_facade::{
     ActionReason, AspspInfo, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo,
     ConnectorStability, CredentialFieldInfo, CredentialFieldKind, CredentialInput,
-    CredentialIntake, EnableBankingOffer as FacadeOffer, EventStream, FacadeError, InteractiveSync,
-    NewApplicationInput, NewConnectionInput, Requester, SourceChoiceError, SourceKind,
-    SourceStatus, SyncEvent, SyncEvents, SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
+    CredentialIntake, EnableBankingOffer as FacadeOffer, EventStream, FacadeError,
+    FieldConstraintsInfo, InteractiveSync, NewApplicationInput, NewConnectionInput, Requester,
+    SourceChoiceError, SourceKind, SourceStatus, SyncEvent, SyncEvents,
+    SyncJobStatus as FacadeStatus, SyncJobView, SyncTrigger,
 };
 use zeroize::Zeroizing;
 
@@ -1978,6 +1979,7 @@ impl ConnectionDirectory for SyncEngine {
         }
         let fields =
             credentials::parse(input.credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        let fields = credentials::normalize(fields, &manifest);
         credentials::check_application(&fields, &manifest).map_err(|_| FacadeError::Invalid)?;
         let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
         // The seal binds the application id, which the store assigns: create
@@ -2039,6 +2041,7 @@ impl ConnectionDirectory for SyncEngine {
             return Err(FacadeError::Invalid);
         }
         let fields = credentials::parse(credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        let fields = credentials::normalize(fields, &manifest);
         credentials::check_application(&fields, &manifest).map_err(|_| FacadeError::Invalid)?;
         let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
         let sealed = self
@@ -2074,7 +2077,15 @@ impl ConnectionDirectory for SyncEngine {
                         .map_err(|_| SyncError::Invalid("credentials"))?;
                     credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?
                 };
-                let merged = credentials::merge_application(connection_fields, fields.clone());
+                // The connection's own fields were checked when it was
+                // created; they are re-sealed here as they are (normalized,
+                // never re-checked): tightening a manifest's bounds must not
+                // break a connection that already exists. The application's
+                // fields were just checked.
+                let merged = credentials::normalize(
+                    credentials::merge_application(connection_fields, fields.clone()),
+                    &manifest,
+                );
                 let blob =
                     credentials::to_blob(&merged).map_err(|_| SyncError::Invalid("credentials"))?;
                 let sealed = self.seal(connection.id, CREDENTIALS_DOMAIN, blob.as_bytes())?;
@@ -2135,6 +2146,7 @@ impl ConnectionDirectory for SyncEngine {
             }
             None => None,
         };
+        fields = credentials::normalize(fields, &manifest);
         check_fields(&fields, &manifest)?;
         let blob = credentials::to_blob(&fields).map_err(|_| FacadeError::Invalid)?;
         // The seal binds the connection id, which the store assigns: create
@@ -2320,6 +2332,7 @@ fn connector_info(manifest: &ConnectorManifest) -> Option<ConnectorInfo> {
     Some(ConnectorInfo {
         id: manifest.id.to_owned(),
         display_name: manifest.display_name.to_owned(),
+        setup_flow: manifest.setup_flow.to_owned(),
         stability,
         credential_fields: manifest
             .credential_fields
@@ -2329,9 +2342,16 @@ fn connector_info(manifest: &ConnectorManifest) -> Option<ConnectorInfo> {
                 label: field.label.to_owned(),
                 kind: match field.kind {
                     CredentialKind::Text => CredentialFieldKind::Text,
+                    CredentialKind::Digits => CredentialFieldKind::Digits,
                     CredentialKind::SigningKey => CredentialFieldKind::SigningKey,
                     // A secret, or a kind this build does not know: masked.
                     _ => CredentialFieldKind::Secret,
+                },
+                required: field.required,
+                constraints: FieldConstraintsInfo {
+                    exact_length: field.constraints.exact_length,
+                    min_length: field.constraints.min_length,
+                    max_length: field.constraints.max_length,
                 },
             })
             .collect(),

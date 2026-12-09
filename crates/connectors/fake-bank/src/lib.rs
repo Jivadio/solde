@@ -32,10 +32,9 @@ use solde_connector_sdk::http::{FixtureSet, HttpClient, HttpRequest, HttpRespons
 use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::{
     AccountKind, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv,
-    ConnectorError, ConnectorManifest, CredentialField, CredentialKind, Currency, DateTime,
-    LoginContext, LoginOutcome, NaiveDate, Quantity, RemoteAccount, RemoteAccountId,
-    RemotePosition, RemoteQuote, RemoteTransaction, SessionBlob, Stability, TransactionStatus, Utc,
-    async_trait,
+    ConnectorError, ConnectorManifest, CredentialField, Currency, DateTime, LoginContext,
+    LoginOutcome, NaiveDate, Quantity, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote,
+    RemoteTransaction, SessionBlob, Stability, TransactionStatus, Utc, async_trait,
 };
 
 /// Connector id.
@@ -115,19 +114,12 @@ pub fn manifest() -> ConnectorManifest {
             // facts (ADR-0005 § 5).
             .with_unattended_relogin(),
         credential_fields: vec![
-            CredentialField {
-                name: "username",
-                label: "Username",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "password",
-                label: "Password",
-                kind: CredentialKind::Secret,
-            },
+            CredentialField::text("username", "Username"),
+            CredentialField::secret("password", "Password"),
         ],
         // New direct connectors start Experimental: banks change their private
         // APIs without notice. (Fake Bank never breaks, but it is the template.)
+        setup_flow: "fake-bank",
         stability: Stability::Experimental,
     }
 }

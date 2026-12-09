@@ -97,6 +97,11 @@ async function openConnect(
   await expect(dialog(page)).toBeVisible();
 }
 
+/** Step one of the dialog: click a bank, and its own flow opens. */
+async function chooseBank(page: Page, name: string) {
+  await dialog(page).getByRole('button', { name }).click();
+}
+
 const SHOTS: Shot[] = [
   // --- The Banks screen -------------------------------------------------
   {
@@ -255,7 +260,10 @@ const SHOTS: Shot[] = [
     screen: 'connect',
     state: 'direct',
     scenario: {},
-    act: openConnect,
+    act: async (page, t) => {
+      await openConnect(page, t);
+      await chooseBank(page, 'Fake Bank');
+    },
   },
   {
     screen: 'connect',
@@ -263,6 +271,7 @@ const SHOTS: Shot[] = [
     scenario: {},
     act: async (page, t) => {
       await openConnect(page, t);
+      await chooseBank(page, 'Fake Bank');
       await dialog(page)
         .getByRole('button', { name: t('connections.add.submit') })
         .click();
@@ -277,9 +286,7 @@ const SHOTS: Shot[] = [
     scenario: { connections: [] },
     act: async (page, t) => {
       await openConnect(page, t);
-      await dialog(page)
-        .getByRole('radio', { name: t('connections.method.enable_banking') })
-        .click();
+      await chooseBank(page, 'Enable Banking');
       await expect(
         dialog(page).getByRole('button', {
           name: t('connections.add.chooseKey'),
@@ -293,9 +300,7 @@ const SHOTS: Shot[] = [
     scenario: { applications: APPLICATIONS },
     act: async (page, t) => {
       await openConnect(page, t);
-      await dialog(page)
-        .getByRole('radio', { name: t('connections.method.enable_banking') })
-        .click();
+      await chooseBank(page, 'Enable Banking');
       const country = dialog(page).locator('select').nth(1);
       await expect(country).toBeVisible();
       await country.selectOption('DE');
@@ -307,9 +312,7 @@ const SHOTS: Shot[] = [
     scenario: { applications: APPLICATIONS, aspsps: 'error' },
     act: async (page, t) => {
       await openConnect(page, t);
-      await dialog(page)
-        .getByRole('radio', { name: t('connections.method.enable_banking') })
-        .click();
+      await chooseBank(page, 'Enable Banking');
       await expect(
         dialog(page).getByText(t('connections.add.banksFailed')),
       ).toBeVisible();

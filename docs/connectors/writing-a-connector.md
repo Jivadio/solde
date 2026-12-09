@@ -85,9 +85,31 @@ The app builds one instance per bank connection, with that connection's own
 
 - `manifest()`: id, display name, capabilities
   (`Capabilities::none().with_accounts()...`), credential fields, stability.
-  Each field has a `CredentialKind`: `Text` (a login the bank shows back),
-  `Secret` (a password, a code: masked) or `SigningKey` (a private key the app
-  turns into a signer, see section 5).
+  Build each credential field with a constructor: `CredentialField::text`
+  (a login the bank shows back), `CredentialField::secret` (a password, a code:
+  masked), `CredentialField::digits(name, label, length)` (a masked numeric
+  code of an exact length, typed on a keypad) or
+  `CredentialField::signing_key` (a private key the app turns into a signer,
+  see section 5). Chain `.optional()` for a field the member may leave blank
+  (a blank optional field is dropped before the credential is sealed) and
+  `.constraints(FieldConstraints::between(min, max))` when the bank fixes a
+  length. The server checks every declaration — required fields, digits and
+  bounds — before it seals anything, and refuses a malformed submission with
+  `invalid_credential`. Nothing the form shows is trusted: the declaration is
+  the contract.
+
+  The app's "add a bank" dialog has two steps: it lists the connectors the
+  server offers, then hands the chosen one to its setup flow. A connector
+  never ships code: it names a flow in `setup_flow`, which the web app maps to
+  a React component in `apps/web/src/connectors/`. Declare `GENERIC_FLOW` when
+  the declared fields are the whole sign-in; add a component of your own (and
+  name it here) when a bank needs a step of its own. A flow the app does not
+  know is reported plainly, never guessed. Keep the declaration the source of
+  truth: the flow must send exactly the declared fields, nothing else.
+
+  A post-submit interaction (an OTP, an in-app validation, a redirect) is not
+  a credential field: send it as a `Challenge` from `login`. Never ask the
+  member to type a code the bank generated in a form field.
 - `login(ctx, prev)`: returns a `LoginOutcome` — your `SessionBlob` (your own
   format, JSON is fine) plus `valid_until`, the instant the bank announced the
   session will stop working. The credentials are in the `LoginContext` (see

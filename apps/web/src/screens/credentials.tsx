@@ -64,16 +64,25 @@ interface CredentialFieldProps {
 }
 
 export function CredentialField(props: CredentialFieldProps) {
-  return props.field.kind === 'signing_key' ? (
-    <SigningKeyField {...props} />
-  ) : (
+  const { t } = useTranslation();
+  const { field } = props;
+  if (field.kind === 'signing_key') return <SigningKeyField {...props} />;
+  const digits = field.kind === 'digits';
+  return (
     <TextField
-      label={<CredentialLabel field={props.field} />}
+      label={<CredentialLabel field={field} />}
+      optionalLabel={field.required ? undefined : t('forms.optional')}
       value={props.value}
       error={props.error}
-      hint={<CredentialHint field={props.field} />}
+      hint={<CredentialHint field={field} />}
       keepHint
-      type={props.field.kind === 'secret' ? 'password' : 'text'}
+      type={field.kind === 'secret' || digits ? 'password' : 'text'}
+      inputMode={digits ? 'numeric' : undefined}
+      maxLength={
+        field.constraints.exact_length ??
+        field.constraints.max_length ??
+        undefined
+      }
       autoComplete="off"
       spellCheck={false}
       onChange={(event) => props.onChange(event.target.value)}

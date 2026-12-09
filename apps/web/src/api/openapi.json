@@ -3976,6 +3976,7 @@
         "required": [
           "id",
           "display_name",
+          "setup_flow",
           "stability",
           "credential_fields"
         ],
@@ -3994,6 +3995,10 @@
           "id": {
             "type": "string",
             "description": "Pass it as `connector_id` to create a connection."
+          },
+          "setup_flow": {
+            "type": "string",
+            "description": "The setup flow to render, as the connector declares it. An unknown\nflow is reported to the member, never guessed."
           },
           "stability": {
             "$ref": "#/components/schemas/ConnectorStabilityDto"
@@ -4345,9 +4350,15 @@
         "required": [
           "name",
           "label",
-          "kind"
+          "kind",
+          "required",
+          "constraints"
         ],
         "properties": {
+          "constraints": {
+            "$ref": "#/components/schemas/FieldConstraintsDto",
+            "description": "Bounds the server checks before sealing: outside them, the connection\nis refused with `invalid_credential`."
+          },
           "kind": {
             "$ref": "#/components/schemas/CredentialFieldKindDto"
           },
@@ -4358,6 +4369,10 @@
           "name": {
             "type": "string",
             "description": "The key to use in the credential object."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether the member must fill it. Leave a blank optional field out of\nthe credential object."
           }
         }
       },
@@ -4367,6 +4382,7 @@
         "enum": [
           "text",
           "secret",
+          "digits",
           "signing_key"
         ]
       },
@@ -4385,6 +4401,36 @@
           "message": {
             "type": "string",
             "description": "Short English explanation, for logs and developers. Clients show a\ntranslated message chosen from `code`."
+          }
+        }
+      },
+      "FieldConstraintsDto": {
+        "type": "object",
+        "description": "Length bounds the server checks on a value before sealing it.",
+        "properties": {
+          "exact_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The value must hold exactly this many characters.",
+            "minimum": 0
+          },
+          "max_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The value must hold at most this many characters.",
+            "minimum": 0
+          },
+          "min_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The value must hold at least this many characters.",
+            "minimum": 0
           }
         }
       },

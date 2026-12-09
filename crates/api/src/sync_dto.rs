@@ -39,8 +39,21 @@ pub enum CredentialFieldKindDto {
     Text,
     /// A password or code: mask it.
     Secret,
+    /// A numeric code typed on a keypad: mask it, digits only.
+    Digits,
     /// A private key (PKCS#8 PEM): mask it.
     SigningKey,
+}
+
+/// Length bounds the server checks on a value before sealing it.
+#[derive(Debug, Clone, Copy, Default, Serialize, ToSchema)]
+pub struct FieldConstraintsDto {
+    /// The value must hold exactly this many characters.
+    pub exact_length: Option<usize>,
+    /// The value must hold at least this many characters.
+    pub min_length: Option<usize>,
+    /// The value must hold at most this many characters.
+    pub max_length: Option<usize>,
 }
 
 /// One input of the "add a bank" form.
@@ -51,6 +64,12 @@ pub struct CredentialFieldDto {
     /// English label; translate known names.
     pub label: String,
     pub kind: CredentialFieldKindDto,
+    /// Whether the member must fill it. Leave a blank optional field out of
+    /// the credential object.
+    pub required: bool,
+    /// Bounds the server checks before sealing: outside them, the connection
+    /// is refused with `invalid_credential`.
+    pub constraints: FieldConstraintsDto,
 }
 
 /// A connector this instance offers.
@@ -60,6 +79,9 @@ pub struct ConnectorDto {
     pub id: String,
     /// Brand name, not translated.
     pub display_name: String,
+    /// The setup flow to render, as the connector declares it. An unknown
+    /// flow is reported to the member, never guessed.
+    pub setup_flow: String,
     pub stability: ConnectorStabilityDto,
     /// What the member must type, in display order.
     pub credential_fields: Vec<CredentialFieldDto>,
@@ -70,6 +92,7 @@ impl From<ConnectorInfo> for ConnectorDto {
         ConnectorDto {
             id: info.id,
             display_name: info.display_name,
+            setup_flow: info.setup_flow,
             stability: match info.stability {
                 ConnectorStability::Experimental => ConnectorStabilityDto::Experimental,
                 ConnectorStability::Stable => ConnectorStabilityDto::Stable,
@@ -83,7 +106,14 @@ impl From<ConnectorInfo> for ConnectorDto {
                     kind: match field.kind {
                         CredentialFieldKind::Text => CredentialFieldKindDto::Text,
                         CredentialFieldKind::Secret => CredentialFieldKindDto::Secret,
+                        CredentialFieldKind::Digits => CredentialFieldKindDto::Digits,
                         CredentialFieldKind::SigningKey => CredentialFieldKindDto::SigningKey,
+                    },
+                    required: field.required,
+                    constraints: FieldConstraintsDto {
+                        exact_length: field.constraints.exact_length,
+                        min_length: field.constraints.min_length,
+                        max_length: field.constraints.max_length,
                     },
                 })
                 .collect(),

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{TimeZone, Utc};
 use solde_connector_sdk::{
     Aspsp, BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, CredentialSet, JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
+    CredentialSet, JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
     RemoteAccountId, RemoteTransaction, RequestSigner, SessionBlob, Stability, Tz, async_trait,
     rs256_jwt,
 };
@@ -32,22 +32,11 @@ fn manifest() -> ConnectorManifest {
         display_name: "Signing test bank",
         capabilities: Capabilities::none().with_accounts().with_transactions(),
         credential_fields: vec![
-            CredentialField {
-                name: "application_id",
-                label: "Application id",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "password",
-                label: "Password",
-                kind: CredentialKind::Secret,
-            },
-            CredentialField {
-                name: "private_key",
-                label: "Application private key",
-                kind: CredentialKind::SigningKey,
-            },
+            CredentialField::text("application_id", "Application id"),
+            CredentialField::secret("password", "Password"),
+            CredentialField::signing_key("private_key", "Application private key"),
         ],
+        setup_flow: "generic",
         stability: Stability::Experimental,
     }
 }

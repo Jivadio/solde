@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use chrono::Utc;
 use solde_connector_sdk::{
     BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
-    RemoteTransaction, RequestSigner, SessionBlob, Stability, async_trait,
+    LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemoteTransaction,
+    RequestSigner, SessionBlob, Stability, async_trait,
 };
 use solde_core_domain::{ConnectionId, SyncJobStatus};
 use solde_services::{NewConnection, NewMemberInput, Store, SyncSchedule};
@@ -39,11 +39,8 @@ fn manifest() -> ConnectorManifest {
         id: CONNECTOR,
         display_name: "Test bank",
         capabilities: Capabilities::none().with_accounts(),
-        credential_fields: vec![CredentialField {
-            name: "password",
-            label: "Password",
-            kind: CredentialKind::Secret,
-        }],
+        credential_fields: vec![CredentialField::secret("password", "Password")],
+        setup_flow: "generic",
         stability: Stability::Experimental,
     }
 }

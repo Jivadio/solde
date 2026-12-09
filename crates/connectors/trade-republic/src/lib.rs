@@ -39,7 +39,7 @@ use solde_connector_sdk::timers::pause;
 use solde_connector_sdk::ws::WsClient;
 use solde_connector_sdk::{
     AccountKind, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv,
-    ConnectorError, ConnectorManifest, CredentialField, CredentialKind, Currency, LoginContext,
+    ConnectorError, ConnectorManifest, CredentialField, Currency, GENERIC_FLOW, LoginContext,
     LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote,
     RemoteTransaction, SessionBlob, Stability, async_trait,
 };
@@ -79,19 +79,12 @@ pub fn manifest() -> ConnectorManifest {
             .with_positions()
             .with_quotes(),
         credential_fields: vec![
-            CredentialField {
-                name: "phone",
-                label: "Phone number",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "pin",
-                label: "PIN",
-                kind: CredentialKind::Secret,
-            },
+            CredentialField::text("phone", "Phone number"),
+            CredentialField::secret("pin", "PIN"),
         ],
         // A private, undocumented protocol: the bank may change it at any
         // time. Every new direct connector starts here.
+        setup_flow: GENERIC_FLOW,
         stability: Stability::Experimental,
     }
 }

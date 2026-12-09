@@ -476,6 +476,30 @@ interface SegmentedControlProps {
 }
 ```
 
+## Choice list
+
+A list of named options, each a row that opens what it names: picking the bank to connect, a provider, a source. Use it where a segmented control would have too many options.
+
+- A `ul.sd-choices` of `button.sd-choice` rows, never radios: the row is the action.
+- Each row is at least `control-md` high, with a border, `radius-md`, the name on the left and a `chevron-right` on the right.
+- Hover strengthens the border; keyboard focus shows the `focus` ring on the row.
+- An optional `Badge` follows the name (a stability warning, for instance); the row's `aria-label` stays the plain name, so the badge is not read as part of it.
+- A list step has no primary action of its own: `Cancel` closes, and the chosen row's screen offers `Back` to return.
+
+```ts
+<ul className="sd-choices" aria-label="Choose a bank">
+  <li>
+    <button type="button" className="sd-choice" aria-label="Fake Bank">
+      <span className="sd-choice__body">
+        <span className="sd-choice__name">Fake Bank</span>
+        <Badge tone="warning">Experimental</Badge>
+      </span>
+      <Icon name="chevron-right" size={18} />
+    </button>
+  </li>
+</ul>
+```
+
 ## AmountField
 
 Entry of an amount (default) or of text (`variant="text"`): budget limits, savings goals, manual entries.

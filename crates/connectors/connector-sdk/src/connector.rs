@@ -27,8 +27,20 @@ pub struct ConnectorManifest {
     pub capabilities: Capabilities,
     /// What the user must type to connect, in display order.
     pub credential_fields: Vec<CredentialField>,
+    /// The setup flow the app renders for this connector, by its own
+    /// declaration: the connector never ships code, so this names a flow
+    /// compiled into the web app (see `apps/web/src/connectors/`).
+    ///
+    /// A connector that needs no step of its own declares [`GENERIC_FLOW`].
+    /// A flow the app does not know is reported plainly instead of guessed.
+    /// Keep it stable, lowercase and hyphenated.
+    pub setup_flow: &'static str,
     pub stability: Stability,
 }
+
+/// The setup flow every connector can declare: the fields of its manifest,
+/// nothing more.
+pub const GENERIC_FLOW: &str = "generic";
 
 /// What the connector can fetch. Start from [`Capabilities::none`] and add
 /// what you support (more capabilities may be added later).
@@ -141,6 +153,9 @@ pub enum CredentialKind {
     Text,
     /// A password, a code, a recovery key: masked, never echoed.
     Secret,
+    /// A numeric code typed on a keypad (a bank's six-digit code, say):
+    /// masked, never echoed, and checked to hold digits only.
+    Digits,
     /// A private key (PKCS#8 PEM) the app turns into a
     /// [`RequestSigner`](crate::signing::RequestSigner). It is opened for
     /// unattended syncs too, and never handed to the connector as text.
@@ -154,7 +169,66 @@ impl CredentialKind {
     }
 }
 
+/// Length bounds the app checks on a field's value before it seals it.
+///
+/// They describe what the bank accepts, not what the form shows: a field with
+/// no bound accepts any length. The intake refuses a value that does not fit
+/// with `invalid_credential`, and nothing malformed is ever sealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct FieldConstraints {
+    /// The value must hold exactly this many characters.
+    pub exact_length: Option<usize>,
+    /// The value must hold at least this many characters.
+    pub min_length: Option<usize>,
+    /// The value must hold at most this many characters.
+    pub max_length: Option<usize>,
+}
+
+impl FieldConstraints {
+    /// No bound at all.
+    pub const fn any() -> Self {
+        Self {
+            exact_length: None,
+            min_length: None,
+            max_length: None,
+        }
+    }
+
+    /// Exactly `length` characters.
+    pub const fn exact(length: usize) -> Self {
+        Self {
+            exact_length: Some(length),
+            min_length: None,
+            max_length: None,
+        }
+    }
+
+    /// Between `min` and `max` characters, inclusive.
+    pub const fn between(min: usize, max: usize) -> Self {
+        Self {
+            exact_length: None,
+            min_length: Some(min),
+            max_length: Some(max),
+        }
+    }
+
+    /// Whether `value` fits the declared bounds.
+    pub fn accepts(&self, value: &str) -> bool {
+        let length = value.chars().count();
+        self.exact_length.is_none_or(|exact| length == exact)
+            && self.min_length.is_none_or(|min| length >= min)
+            && self.max_length.is_none_or(|max| length <= max)
+    }
+}
+
 /// One input of the "add a bank" form.
+///
+/// Build it with a constructor ([`CredentialField::text`],
+/// [`CredentialField::secret`], [`CredentialField::digits`],
+/// [`CredentialField::signing_key`]) and refine it with
+/// [`CredentialField::optional`] or [`CredentialField::constraints`]. The
+/// server checks every declaration before sealing what the member sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialField {
     /// Key in the [`CredentialSet`].
@@ -162,6 +236,82 @@ pub struct CredentialField {
     /// English label; the app translates known names.
     pub label: &'static str,
     pub kind: CredentialKind,
+    /// Whether the member must fill it. An optional field left blank is
+    /// dropped before the credential is sealed.
+    pub required: bool,
+    /// Length bounds and format the value must satisfy.
+    pub constraints: FieldConstraints,
+}
+
+impl CredentialField {
+    /// A plain value the bank shows back.
+    pub const fn text(name: &'static str, label: &'static str) -> Self {
+        Self::new(name, label, CredentialKind::Text, FieldConstraints::any())
+    }
+
+    /// A masked single-line value: a password, a code, a recovery key.
+    pub const fn secret(name: &'static str, label: &'static str) -> Self {
+        Self::new(name, label, CredentialKind::Secret, FieldConstraints::any())
+    }
+
+    /// A masked numeric code of exactly `length` digits, entered on a keypad.
+    pub const fn digits(name: &'static str, label: &'static str, length: usize) -> Self {
+        Self::new(
+            name,
+            label,
+            CredentialKind::Digits,
+            FieldConstraints::exact(length),
+        )
+    }
+
+    /// A private key (PKCS#8 PEM), never handed to the connector as text.
+    pub const fn signing_key(name: &'static str, label: &'static str) -> Self {
+        Self::new(
+            name,
+            label,
+            CredentialKind::SigningKey,
+            FieldConstraints::any(),
+        )
+    }
+
+    /// The member may leave this field blank.
+    pub const fn optional(self) -> Self {
+        Self {
+            required: false,
+            ..self
+        }
+    }
+
+    /// Bounds the value must satisfy, replacing the defaults.
+    pub const fn constraints(self, constraints: FieldConstraints) -> Self {
+        Self {
+            constraints,
+            ..self
+        }
+    }
+
+    const fn new(
+        name: &'static str,
+        label: &'static str,
+        kind: CredentialKind,
+        constraints: FieldConstraints,
+    ) -> Self {
+        Self {
+            name,
+            label,
+            kind,
+            required: true,
+            constraints,
+        }
+    }
+
+    /// Whether `value` satisfies this field's format and bounds: digits only
+    /// for a [`CredentialKind::Digits`] field, then its length.
+    pub fn accepts(&self, value: &str) -> bool {
+        let digits_ok =
+            self.kind != CredentialKind::Digits || value.bytes().all(|byte| byte.is_ascii_digit());
+        digits_ok && self.constraints.accepts(value)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -24,10 +24,10 @@ use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
 use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::{
     AccountKind, Aspsp, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock,
-    ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField, CredentialKind,
-    CredentialSet, Currency, DateTime, JwtClaims, LoginContext, LoginOutcome, NaiveDate,
-    RemoteAccount, RemoteAccountId, RemoteTransaction, RequestSigner, SecretString, SessionBlob,
-    Stability, TransactionStatus, Utc, async_trait, rs256_jwt,
+    ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField, CredentialSet, Currency,
+    DateTime, JwtClaims, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
+    RemoteTransaction, RequestSigner, SecretString, SessionBlob, Stability, TransactionStatus, Utc,
+    async_trait, rs256_jwt,
 };
 
 /// Connector id.
@@ -56,27 +56,12 @@ pub fn manifest() -> ConnectorManifest {
         display_name: "Enable Banking",
         capabilities: Capabilities::none().with_accounts().with_transactions(),
         credential_fields: vec![
-            CredentialField {
-                name: "application_id",
-                label: "Application ID",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "aspsp_name",
-                label: "Bank name",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "aspsp_country",
-                label: "Bank country (ISO 3166-1 alpha-2)",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "private_key",
-                label: "Application private key (PEM)",
-                kind: CredentialKind::SigningKey,
-            },
+            CredentialField::text("application_id", "Application ID"),
+            CredentialField::text("aspsp_name", "Bank name"),
+            CredentialField::text("aspsp_country", "Bank country (ISO 3166-1 alpha-2)"),
+            CredentialField::signing_key("private_key", "Application private key (PEM)"),
         ],
+        setup_flow: "enable-banking",
         stability: Stability::Experimental,
     }
 }

@@ -12,7 +12,9 @@
 
 use std::collections::BTreeMap;
 
-use solde_connector_sdk::{ConnectorManifest, CredentialKind, CredentialSet, RsaSigner};
+use solde_connector_sdk::{
+    ConnectorManifest, CredentialField, CredentialKind, CredentialSet, RsaSigner,
+};
 use zeroize::Zeroizing;
 
 /// A parsed credential blob: field name to wrapped value.
@@ -27,6 +29,8 @@ pub(crate) enum CredentialError {
     MissingField,
     /// A field the connector does not declare.
     UnknownField,
+    /// A value that does not fit the field's declared format or length.
+    InvalidValue,
     /// A signing key that is not an RSA PKCS#8 PEM.
     InvalidSigningKey,
 }
@@ -65,16 +69,63 @@ pub(crate) fn parse(blob: &str) -> Result<Fields, CredentialError> {
         .collect())
 }
 
-/// Checks the blob against the fields the connector declares: every one is
-/// present and filled, and nothing else is.
+/// Checks the blob against the fields the connector declares: every required
+/// one is present and filled, every value fits its declared format and
+/// bounds, and no undeclared field is there.
+///
+/// A blank optional field is allowed (and dropped by [`normalize`] before the
+/// blob is sealed); a filled optional field is checked like any other.
 pub(crate) fn check(fields: &Fields, manifest: &ConnectorManifest) -> Result<(), CredentialError> {
+    check_declared(fields, manifest, |_| true)?;
+    check_known(fields, manifest)
+}
+
+/// Checks the values of the declared fields `in_scope` covers: required ones
+/// are present and filled, and each value present fits its field.
+fn check_declared(
+    fields: &Fields,
+    manifest: &ConnectorManifest,
+    in_scope: impl Fn(&CredentialField) -> bool,
+) -> Result<(), CredentialError> {
     for declared in &manifest.credential_fields {
+        if !in_scope(declared) {
+            continue;
+        }
         match fields.get(declared.name) {
-            Some(value) if !value.trim().is_empty() => {}
-            _ => return Err(CredentialError::MissingField),
+            Some(value) if value.trim().is_empty() => {
+                if declared.required {
+                    return Err(CredentialError::MissingField);
+                }
+            }
+            Some(value) => {
+                if !declared.accepts(value) {
+                    return Err(CredentialError::InvalidValue);
+                }
+            }
+            None => {
+                if declared.required {
+                    return Err(CredentialError::MissingField);
+                }
+            }
         }
     }
-    check_known(fields, manifest)
+    Ok(())
+}
+
+/// Drops the declared optional fields that are blank, so the sealed blob only
+/// holds what the member entered. Every dropped value is wiped.
+pub(crate) fn normalize(mut fields: Fields, manifest: &ConnectorManifest) -> Fields {
+    fields.retain(|name, value| {
+        let declared = manifest
+            .credential_fields
+            .iter()
+            .find(|field| field.name == name);
+        !matches!(
+            declared,
+            Some(field) if !field.required && value.trim().is_empty()
+        )
+    });
+    fields
 }
 
 /// Rejects a field the connector does not declare. A subset is allowed: a
@@ -105,7 +156,10 @@ pub(crate) fn check_signing_keys(
         .filter(|field| field.kind == CredentialKind::SigningKey)
     {
         let Some(pem) = fields.get(field.name) else {
-            return Err(CredentialError::MissingField);
+            if field.required {
+                return Err(CredentialError::MissingField);
+            }
+            continue;
         };
         RsaSigner::from_pkcs8_pem(pem).map_err(|_| CredentialError::InvalidSigningKey)?;
     }
@@ -130,15 +184,9 @@ pub(crate) fn check_application(
     {
         return Err(CredentialError::UnknownField);
     }
-    for declared in &manifest.credential_fields {
-        if ASPSP_FIELDS.contains(&declared.name) {
-            continue;
-        }
-        match fields.get(declared.name) {
-            Some(value) if !value.trim().is_empty() => {}
-            _ => return Err(CredentialError::MissingField),
-        }
-    }
+    check_declared(fields, manifest, |field| {
+        !ASPSP_FIELDS.contains(&field.name)
+    })?;
     check_known(fields, manifest)?;
     check_signing_keys(fields, manifest)
 }
@@ -188,7 +236,7 @@ pub(crate) fn into_set(fields: Fields, manifest: &ConnectorManifest) -> Credenti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use solde_connector_sdk::{CredentialField, CredentialKind, Stability};
+    use solde_connector_sdk::{CredentialField, FieldConstraints, Stability};
 
     fn manifest() -> ConnectorManifest {
         ConnectorManifest {
@@ -196,17 +244,10 @@ mod tests {
             display_name: "Fake Bank",
             capabilities: solde_connector_sdk::Capabilities::none(),
             credential_fields: vec![
-                CredentialField {
-                    name: "username",
-                    label: "Username",
-                    kind: CredentialKind::Text,
-                },
-                CredentialField {
-                    name: "password",
-                    label: "Password",
-                    kind: CredentialKind::Secret,
-                },
+                CredentialField::text("username", "Username"),
+                CredentialField::secret("password", "Password"),
             ],
+            setup_flow: "generic",
             stability: Stability::Experimental,
         }
     }
@@ -300,23 +341,73 @@ mod tests {
         );
     }
 
+    /// A bank that asks for a login and a six-digit code, plus an optional
+    /// label the member may leave blank.
+    fn code_manifest() -> ConnectorManifest {
+        ConnectorManifest {
+            id: "code-bank",
+            display_name: "Code Bank",
+            capabilities: solde_connector_sdk::Capabilities::none(),
+            credential_fields: vec![
+                CredentialField::text("username", "Username"),
+                CredentialField::digits("code", "Code", 6),
+                CredentialField::text("label", "Label")
+                    .optional()
+                    .constraints(FieldConstraints::between(2, 8)),
+            ],
+            setup_flow: "generic",
+            stability: Stability::Experimental,
+        }
+    }
+
+    #[test]
+    fn a_digits_field_accepts_its_exact_length_only() {
+        let manifest = code_manifest();
+        let accepted = parse(r#"{"username":"jane.doe","code":"123456"}"#).expect("parses");
+        assert_eq!(check(&accepted, &manifest), Ok(()));
+        for code in ["12345", "1234567", "12345a", "abcdef"] {
+            let fields = serde_json::json!({ "username": "jane.doe", "code": code }).to_string();
+            let fields = parse(&fields).expect("parses");
+            assert_eq!(
+                check(&fields, &manifest),
+                Err(CredentialError::InvalidValue),
+                "{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_optional_field_may_be_left_out_and_is_dropped_when_blank() {
+        let manifest = code_manifest();
+        let absent = parse(r#"{"username":"jane.doe","code":"123456"}"#).expect("parses");
+        assert_eq!(check(&absent, &manifest), Ok(()));
+
+        let blank =
+            parse(r#"{"username":"jane.doe","code":"123456","label":"  "}"#).expect("parses");
+        assert_eq!(check(&blank, &manifest), Ok(()));
+        let normalized = normalize(blank, &manifest);
+        assert!(!normalized.contains_key("label"));
+        assert_eq!(normalized.len(), 2);
+
+        // A filled optional field is checked like any other.
+        let too_short =
+            parse(r#"{"username":"jane.doe","code":"123456","label":"a"}"#).expect("parses");
+        assert_eq!(
+            check(&too_short, &manifest),
+            Err(CredentialError::InvalidValue)
+        );
+    }
+
     fn signing_manifest() -> ConnectorManifest {
         ConnectorManifest {
             id: "signing-bank",
             display_name: "Signing Bank",
             capabilities: solde_connector_sdk::Capabilities::none(),
             credential_fields: vec![
-                CredentialField {
-                    name: "application_id",
-                    label: "Application id",
-                    kind: CredentialKind::Text,
-                },
-                CredentialField {
-                    name: "private_key",
-                    label: "Private key",
-                    kind: CredentialKind::SigningKey,
-                },
+                CredentialField::text("application_id", "Application id"),
+                CredentialField::signing_key("private_key", "Private key"),
             ],
+            setup_flow: "generic",
             stability: Stability::Experimental,
         }
     }
@@ -360,16 +451,8 @@ mod tests {
     fn application_manifest() -> ConnectorManifest {
         let mut manifest = signing_manifest();
         manifest.credential_fields.extend([
-            CredentialField {
-                name: "aspsp_name",
-                label: "Bank name",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "aspsp_country",
-                label: "Bank country",
-                kind: CredentialKind::Text,
-            },
+            CredentialField::text("aspsp_name", "Bank name"),
+            CredentialField::text("aspsp_country", "Bank country"),
         ]);
         manifest
     }

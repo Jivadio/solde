@@ -10,8 +10,8 @@ use std::sync::Arc;
 use chrono::{TimeZone as _, Utc};
 use solde_connector_sdk::{
     BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
-    RemoteTransaction, RequestSigner, SessionBlob, Stability, async_trait,
+    LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemoteTransaction,
+    RequestSigner, SessionBlob, Stability, async_trait,
 };
 use solde_core_domain::{BankApplicationId, ConnectionId, Role};
 use solde_secrets::{MasterKey, Sealed, Vault};
@@ -34,27 +34,12 @@ fn manifest(id: &'static str) -> ConnectorManifest {
         display_name: "Test application bank",
         capabilities: Capabilities::none().with_accounts(),
         credential_fields: vec![
-            CredentialField {
-                name: "application_id",
-                label: "Application ID",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "aspsp_name",
-                label: "Bank name",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "aspsp_country",
-                label: "Bank country",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "private_key",
-                label: "Private key",
-                kind: CredentialKind::SigningKey,
-            },
+            CredentialField::text("application_id", "Application ID"),
+            CredentialField::text("aspsp_name", "Bank name"),
+            CredentialField::text("aspsp_country", "Bank country"),
+            CredentialField::signing_key("private_key", "Private key"),
         ],
+        setup_flow: "generic",
         stability: Stability::Experimental,
     }
 }

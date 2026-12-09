@@ -75,7 +75,7 @@ pub use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 pub use clock::{Clock, Tz};
 pub use connector::{
     Aspsp, BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest,
-    CredentialField, CredentialKind, LoginOutcome, Stability,
+    CredentialField, CredentialKind, FieldConstraints, GENERIC_FLOW, LoginOutcome, Stability,
 };
 pub use dto::{
     AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote, RemoteTransaction,

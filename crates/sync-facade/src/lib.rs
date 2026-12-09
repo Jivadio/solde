@@ -504,8 +504,21 @@ pub enum CredentialFieldKind {
     Text,
     /// A password or code: masked, never echoed.
     Secret,
+    /// A numeric code typed on a keypad: masked, digits only.
+    Digits,
     /// A private key (PKCS#8 PEM): masked, never echoed.
     SigningKey,
+}
+
+/// Length bounds the intake checks on a field's value before sealing it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FieldConstraintsInfo {
+    /// The value must hold exactly this many characters.
+    pub exact_length: Option<usize>,
+    /// The value must hold at least this many characters.
+    pub min_length: Option<usize>,
+    /// The value must hold at most this many characters.
+    pub max_length: Option<usize>,
 }
 
 /// One input of the "add a bank" form.
@@ -516,6 +529,10 @@ pub struct CredentialFieldInfo {
     /// English label; clients translate known names.
     pub label: String,
     pub kind: CredentialFieldKind,
+    /// Whether the member must fill it; a blank optional field is dropped.
+    pub required: bool,
+    /// Bounds the value must satisfy before the blob is sealed.
+    pub constraints: FieldConstraintsInfo,
 }
 
 /// A connector the instance offers.
@@ -525,6 +542,8 @@ pub struct ConnectorInfo {
     pub id: String,
     /// Brand name, not translated.
     pub display_name: String,
+    /// The setup flow the app renders, as the connector declares it.
+    pub setup_flow: String,
     pub stability: ConnectorStability,
     /// What the member must type, in display order.
     pub credential_fields: Vec<CredentialFieldInfo>,

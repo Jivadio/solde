@@ -657,6 +657,53 @@ select.sd-input {
   outline-offset: 2px;
 }
 
+/* --- Choice list ------------------------------------------------------ */
+
+.sd-choices {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sd-choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: var(--control-md);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sd-choice:hover {
+  border-color: var(--border-strong);
+}
+
+.sd-choice:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sd-choice__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.sd-choice__name {
+  color: var(--ink);
+}
+
 /* --- Amount --------------------------------------------------------- */
 
 .sd-amount {

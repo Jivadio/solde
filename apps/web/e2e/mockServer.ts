@@ -62,19 +62,45 @@ const CONNECTORS = [
   {
     id: 'fake-bank',
     display_name: 'Fake Bank',
+    setup_flow: 'fake-bank',
     stability: 'experimental',
     credential_fields: [
-      { name: 'username', label: 'Username', kind: 'text' },
-      { name: 'password', label: 'Password', kind: 'secret' },
+      {
+        name: 'username',
+        label: 'Username',
+        kind: 'text',
+        required: true,
+        constraints: {},
+      },
+      {
+        name: 'password',
+        label: 'Password',
+        kind: 'secret',
+        required: true,
+        constraints: {},
+      },
     ],
   },
   {
     id: 'enable-banking',
     display_name: 'Enable Banking',
-    stability: 'stable',
+    setup_flow: 'enable-banking',
+    stability: 'experimental',
     credential_fields: [
-      { name: 'application_id', label: 'Application ID', kind: 'text' },
-      { name: 'private_key', label: 'Private key', kind: 'signing_key' },
+      {
+        name: 'application_id',
+        label: 'Application ID',
+        kind: 'text',
+        required: true,
+        constraints: {},
+      },
+      {
+        name: 'private_key',
+        label: 'Private key',
+        kind: 'signing_key',
+        required: true,
+        constraints: {},
+      },
     ],
   },
 ];
