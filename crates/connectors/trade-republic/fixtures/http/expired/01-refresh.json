@@ -1,0 +1,8 @@
+{
+  "request": { "method": "POST", "path": "/api/v2/auth/web/session" },
+  "response": {
+    "status": 401,
+    "headers": { "content-type": "application/json" },
+    "body": {}
+  }
+}

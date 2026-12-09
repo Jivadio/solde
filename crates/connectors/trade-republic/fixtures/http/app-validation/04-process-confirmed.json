@@ -1,0 +1,11 @@
+{
+  "request": { "method": "GET", "path": "/api/v2/auth/web/login/processes/proc-0002" },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "set-cookie": ["tr_session=SCRUBBED; Path=/api; Secure"]
+    },
+    "body": { "status": "CONFIRMED", "requiredAction": null }
+  }
+}

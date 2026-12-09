@@ -26,11 +26,12 @@ use solde_core_domain::{
 };
 use solde_storage::{
     AccountChanges, Backend, BudgetTransactionsQuery, CategoryChanges, ClaimDisposition,
-    ConnectionSourceState, IncomingTransaction, NewAccount, NewAccountClaim, NewAccountSource,
-    NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule, NewCategory, NewConnection,
-    NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction, NewUser, RuleChanges,
-    SCHEMA_VERSION, SqlStore, Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule,
-    Timestamp, TransactionCategoryFilter, TransactionCursor, TransactionListFilters, TransferLink,
+    ConnectionSourceState, IncomingPosition, IncomingQuote, IncomingTransaction, NewAccount,
+    NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication, NewBudget,
+    NewCategorizationRule, NewCategory, NewConnection, NewInvitation, NewMember, NewSession,
+    NewSyncJob, NewTransaction, NewUser, RuleChanges, SCHEMA_VERSION, SqlStore, Store, StoreError,
+    SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransactionCategoryFilter,
+    TransactionCursor, TransactionListFilters, TransferLink,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -222,7 +223,9 @@ contracts!(
     sync_jobs,
     sync_schedules,
     connection_lifecycle,
+    account_identities,
     ingestion,
+    positions_and_quotes,
     concurrent_bootstrap,
     last_owner,
     concurrent_last_owner,
@@ -1281,7 +1284,7 @@ async fn transactions(store: Arc<dyn Store>) {
             NewTransaction {
                 value_date: Some(date(2026, 1, 3)),
                 status: TransactionStatus::Pending,
-                ..manual(account.id, date(2026, 1, 1), i64::MIN, "Fake bakery, Ã©tÃ©")
+                ..manual(account.id, date(2026, 1, 1), i64::MIN, "Fake bakery, été")
             },
         )
         .await
@@ -5336,6 +5339,7 @@ async fn sqlite_file_upgrade_pairs_existing_transfers() {
         .expect("raw open");
     sqlx::raw_sql(
         "DROP TABLE transfer_links; DROP TABLE budgets; \
+         DROP TABLE positions; DROP TABLE quotes; DROP TABLE account_identities; \
          DROP INDEX transactions_booking_idx; \
          DROP INDEX transactions_category_booking_idx; \
          DELETE FROM schema_meta WHERE version >= 10;",
@@ -5418,4 +5422,285 @@ async fn connect_dispatches_on_url() {
         solde_storage::connect("not a url").await,
         Err(StoreError::UnsupportedUrl)
     ));
+}
+
+async fn positions_and_quotes(store: Arc<dyn Store>) {
+    let (home, alice, _bob) = household(&*store).await;
+    let account = store
+        .create_account(checking(home, "Alice investments", None), alice)
+        .await
+        .expect("account");
+
+    assert!(
+        store
+            .list_positions(account.id)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_quotes(account.id)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+
+    let first = at_micros(0);
+    store
+        .replace_positions(
+            account.id,
+            vec![
+                IncomingPosition {
+                    isin: Some("XX0000000001".to_owned()),
+                    name: "EXAMPLE WORLD INDEX FUND".to_owned(),
+                    quantity: "12.5".to_owned(),
+                    unit_price: Some("98.4".to_owned()),
+                    unit_cost: Some("80.1234".to_owned()),
+                    market_value_minor: Some(123_000),
+                    currency: Currency::EUR,
+                },
+                IncomingPosition {
+                    isin: None,
+                    name: "UNLISTED NOTE".to_owned(),
+                    quantity: "1".to_owned(),
+                    unit_price: None,
+                    unit_cost: None,
+                    market_value_minor: None,
+                    currency: Currency::EUR,
+                },
+            ],
+            first,
+        )
+        .await
+        .expect("positions");
+
+    let stored = store.list_positions(account.id).await.expect("list");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].isin.as_deref(), Some("XX0000000001"));
+    assert_eq!(stored[0].quantity, "12.5");
+    assert_eq!(stored[0].unit_price.as_deref(), Some("98.4"));
+    assert_eq!(
+        stored[0].unit_cost.as_deref(),
+        Some("80.1234"),
+        "the exact average cost survives the round trip"
+    );
+    assert_eq!(stored[0].market_value_minor, Some(123_000));
+    assert_eq!(stored[0].observed_at, first);
+    assert_eq!(stored[1].isin, None);
+
+    // A later fetch is a snapshot: what it no longer returns disappears, and
+    // the bank's order is kept.
+    store
+        .replace_positions(
+            account.id,
+            vec![IncomingPosition {
+                isin: Some("XX0000000002".to_owned()),
+                name: "EXAMPLE BOND FUND".to_owned(),
+                quantity: "10".to_owned(),
+                unit_price: Some("123.81".to_owned()),
+                unit_cost: Some("110".to_owned()),
+                market_value_minor: Some(123_810),
+                currency: Currency::EUR,
+            }],
+            at_micros(60),
+        )
+        .await
+        .expect("replace");
+    let stored = store.list_positions(account.id).await.expect("list");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].isin.as_deref(), Some("XX0000000002"));
+    assert_eq!(stored[0].observed_at, at_micros(60));
+
+    // Quotes upsert per ISIN; the bank's own instant wins over the fallback.
+    store
+        .upsert_quotes(
+            account.id,
+            vec![
+                IncomingQuote {
+                    isin: "XX0000000002".to_owned(),
+                    price: "124.00".to_owned(),
+                    currency: Currency::EUR,
+                    quoted_at: Some(at_micros(120)),
+                },
+                IncomingQuote {
+                    isin: "XX0000000003".to_owned(),
+                    price: "0.5".to_owned(),
+                    currency: Currency::EUR,
+                    quoted_at: None,
+                },
+            ],
+            at_micros(180),
+        )
+        .await
+        .expect("quotes");
+    store
+        .upsert_quotes(
+            account.id,
+            vec![IncomingQuote {
+                isin: "XX0000000002".to_owned(),
+                price: "124.0001".to_owned(),
+                currency: Currency::EUR,
+                quoted_at: None,
+            }],
+            at_micros(240),
+        )
+        .await
+        .expect("update quote");
+
+    let quotes = store.list_quotes(account.id).await.expect("list");
+    assert_eq!(quotes.len(), 2);
+    assert_eq!(quotes[0].isin, "XX0000000002");
+    assert_eq!(
+        quotes[0].price, "124.0001",
+        "a quote keeps its exact decimals"
+    );
+    assert_eq!(quotes[0].currency, Currency::EUR);
+    assert_eq!(quotes[0].quoted_at, at_micros(240));
+    assert_eq!(quotes[1].isin, "XX0000000003");
+    assert_eq!(quotes[1].quoted_at, at_micros(180));
+
+    // Replacing the holdings keeps the quote of an instrument still held and
+    // drops the quote of a sold one: a quote fetch that fails must not wipe
+    // prices the account still needs.
+    store
+        .replace_positions(
+            account.id,
+            vec![IncomingPosition {
+                isin: Some("XX0000000002".to_owned()),
+                name: "EXAMPLE BOND FUND".to_owned(),
+                quantity: "10".to_owned(),
+                unit_price: Some("123.81".to_owned()),
+                unit_cost: Some("110".to_owned()),
+                market_value_minor: Some(123_810),
+                currency: Currency::EUR,
+            }],
+            at_micros(300),
+        )
+        .await
+        .expect("held snapshot");
+    let quotes = store.list_quotes(account.id).await.expect("list");
+    assert_eq!(quotes.len(), 1);
+    assert_eq!(quotes[0].isin, "XX0000000002");
+
+    // Positions and quotes are one snapshot: a fresh fetch that holds nothing
+    // leaves no holding and no price behind.
+    store
+        .replace_positions(account.id, Vec::new(), at_micros(360))
+        .await
+        .expect("empty snapshot");
+    assert!(
+        store
+            .list_positions(account.id)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+    assert!(
+        store
+            .list_quotes(account.id)
+            .await
+            .expect("list")
+            .is_empty(),
+        "a sold instrument keeps no quote"
+    );
+}
+
+async fn account_identities(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let account = store
+        .create_account(checking(home, "Alice checking", None), alice)
+        .await
+        .expect("account");
+    let other = store
+        .create_account(checking(home, "Alice savings", None), alice)
+        .await
+        .expect("second account");
+
+    assert_eq!(
+        store
+            .account_by_identity(home, alice, "fake-bank", "remote-1")
+            .await
+            .expect("lookup"),
+        None
+    );
+    store
+        .bind_account_identity(home, alice, "fake-bank", "remote-1", account.id)
+        .await
+        .expect("bind");
+    assert_eq!(
+        store
+            .account_by_identity(home, alice, "fake-bank", "remote-1")
+            .await
+            .expect("lookup"),
+        Some(account.id)
+    );
+    // First writer wins for one login: two connections converge on one
+    // account.
+    let bound = store
+        .bind_account_identity(home, alice, "fake-bank", "remote-1", other.id)
+        .await
+        .expect("rebind");
+    assert_eq!(bound, account.id, "the first binding wins");
+
+    // A bank account id is unique per login, not per household: another
+    // member's own login keeps its own account for the same id.
+    let bob_account = store
+        .create_account(checking(home, "Bob checking", None), bob)
+        .await
+        .expect("bob account");
+    store
+        .bind_account_identity(home, bob, "fake-bank", "remote-1", bob_account.id)
+        .await
+        .expect("bob bind");
+    assert_eq!(
+        store
+            .account_by_identity(home, bob, "fake-bank", "remote-1")
+            .await
+            .expect("lookup"),
+        Some(bob_account.id)
+    );
+    assert_eq!(
+        store
+            .account_by_identity(home, alice, "fake-bank", "remote-1")
+            .await
+            .expect("lookup"),
+        Some(account.id),
+        "neither owner sees the other's account"
+    );
+
+    // Scoped by connector: another source's same id is a different account.
+    assert_eq!(
+        store
+            .account_by_identity(home, alice, "enable-banking", "remote-1")
+            .await
+            .expect("lookup"),
+        None
+    );
+
+    // Deleting the bound account frees the identity for the next binding.
+    assert!(
+        store
+            .delete_account(alice, account.id)
+            .await
+            .expect("delete")
+    );
+    assert_eq!(
+        store
+            .account_by_identity(home, alice, "fake-bank", "remote-1")
+            .await
+            .expect("lookup"),
+        None
+    );
+    store
+        .bind_account_identity(home, alice, "fake-bank", "remote-1", other.id)
+        .await
+        .expect("bind after delete");
+    assert_eq!(
+        store
+            .account_by_identity(home, alice, "fake-bank", "remote-1")
+            .await
+            .expect("lookup"),
+        Some(other.id)
+    );
 }

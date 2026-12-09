@@ -195,7 +195,9 @@ impl ConnectorSource for RegistryConnectors {
         let clock = solde_connector_registry::fixed_clock(connector_id)
             .unwrap_or_else(|| Clock::system(self.zone));
         let http = HttpClient::new(HttpConfig::live())?;
-        let mut env = ConnectorEnv::new(http, clock);
+        let mut env = ConnectorEnv::new(http, clock).with_ws(
+            solde_connector_sdk::ws::WsClient::new(solde_connector_sdk::ws::WsConfig::live())?,
+        );
         if let Some(signer) = signer {
             env = env.with_signer(signer);
         }
@@ -728,7 +730,7 @@ impl SyncEngine {
                     tracing::warn!(
                         connection = %connection.id,
                         reason,
-                        "account skipped: its IBAN matches several household accounts"
+                        "account skipped; nothing written"
                     );
                     continue;
                 }
@@ -771,16 +773,86 @@ impl SyncEngine {
                     )
                     .await?;
             }
-            // Positions are not stored yet (M4); the capability is ignored
-            // rather than pretending to keep them. Setting the opening
-            // balance edits the account, which a shared read-only account
-            // does not allow: transactions alone are ingested then.
+            // A snapshot of the holdings and their latest prices, for accounts
+            // that have them. Neither is a ledger: the account balance and its
+            // transactions stay the source of truth.
+            let mut valuation: Option<i64> = None;
+            let mut holdings_fetched = false;
+            if matches!(
+                remote.kind,
+                solde_connector_sdk::AccountKind::Investment
+                    | solde_connector_sdk::AccountKind::LifeInsurance
+            ) {
+                let mut holdings = Vec::new();
+                if manifest.capabilities.positions {
+                    let rows = built
+                        .connector
+                        .positions(&session, &remote.remote_id)
+                        .await
+                        .map_err(SyncError::Connector)?;
+                    holdings = rows.clone();
+                    holdings_fetched = true;
+                    let incoming = rows
+                        .into_iter()
+                        .map(mapping::position)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| SyncError::Invalid("position"))?;
+                    self.store
+                        .replace_positions(account_id, incoming, Utc::now())
+                        .await?;
+                }
+                let mut quotes = Vec::new();
+                if manifest.capabilities.quotes {
+                    match built.connector.quotes(&session, &remote.remote_id).await {
+                        Ok(rows) => {
+                            quotes = rows.clone();
+                            let incoming = rows
+                                .into_iter()
+                                .map(mapping::quote)
+                                .collect::<Result<Vec<_>, _>>()
+                                .map_err(|_| SyncError::Invalid("quote"))?;
+                            self.store
+                                .upsert_quotes(account_id, incoming, Utc::now())
+                                .await?;
+                        }
+                        Err(error) => {
+                            // Prices only refine the valuation: the holdings'
+                            // own price or cost still values the account. Never
+                            // fail the sync, and never wipe the stored prices
+                            // on a failed fetch.
+                            tracing::warn!(
+                                connection = %connection.id,
+                                error = %error,
+                                "quotes fetch failed; keeping the last prices"
+                            );
+                        }
+                    }
+                }
+                // What the holdings are worth now, else what they cost: a
+                // bank that gives no per-account balance still has a value.
+                // Only in the account's own currency: no conversion exists,
+                // and a wrong number is worse than an unknown one.
+                valuation = portfolio_value_minor(&holdings, &quotes, remote.currency);
+            }
+            // Setting the opening balance edits the account, which a shared
+            // read-only account does not allow: transactions alone are
+            // ingested then.
             let balance = remote
                 .balance_minor
+                .or(valuation)
                 .filter(|_| permission.allows(Action::Edit));
-            if let Some(balance) = balance {
-                self.align_opening_balance(&connection, account_id, balance)
-                    .await?;
+            match balance {
+                Some(balance) => {
+                    self.align_opening_balance(&connection, account_id, balance)
+                        .await?;
+                }
+                // The holdings were fetched and nothing could be valued (sold
+                // out, a holding without a price, another currency): the
+                // balance is unknown, never the previous sync's valuation.
+                None if holdings_fetched && permission.allows(Action::Edit) => {
+                    self.clear_opening_balance(&connection, account_id).await?;
+                }
+                None => {}
             }
         }
         Ok(())
@@ -896,7 +968,7 @@ impl SyncEngine {
             .map(normalize_iban)
             .filter(|iban| !iban.is_empty())
         else {
-            return self.create_account(connection, remote, &remote_key).await;
+            return self.link_identity(connection, remote, &remote_key).await;
         };
 
         let matches = self
@@ -905,7 +977,7 @@ impl SyncEngine {
             .await?;
         let [target] = matches.as_slice() else {
             return match matches.len() {
-                0 => self.create_account(connection, remote, &remote_key).await,
+                0 => self.link_identity(connection, remote, &remote_key).await,
                 _ => Ok(Discovered::Skipped("ambiguous IBAN")),
             };
         };
@@ -917,6 +989,18 @@ impl SyncEngine {
         if permission_on(&accesses, connection.owner_user_id, *target).is_some() {
             // Already shared (or owned): this connection feeds the same
             // account, without taking authority from its current source.
+            // This connection's source still feeds the same account; the
+            // identity may belong to another connection of the same login.
+            let _ = self
+                .store
+                .bind_account_identity(
+                    connection.household_id,
+                    connection.owner_user_id,
+                    &connection.connector_id,
+                    &remote_key,
+                    *target,
+                )
+                .await?;
             let authoritative = self.store.list_account_sources(*target).await?.is_empty();
             self.store
                 .upsert_account_source(NewAccountSource {
@@ -959,6 +1043,58 @@ impl SyncEngine {
         })
     }
 
+    /// Reuses the account a previous connection of the same bank already
+    /// linked to this bank account id, or creates one.
+    ///
+    /// A removed connection takes its sources with it, so the remote id would
+    /// otherwise be lost and reconnecting would duplicate every account.
+    async fn link_identity(
+        &self,
+        connection: &Connection,
+        remote: &solde_connector_sdk::RemoteAccount,
+        remote_key: &str,
+    ) -> Result<Discovered, SyncError> {
+        let Some(account) = self
+            .store
+            .account_by_identity(
+                connection.household_id,
+                connection.owner_user_id,
+                &connection.connector_id,
+                remote_key,
+            )
+            .await?
+        else {
+            return self.create_account(connection, remote, remote_key).await;
+        };
+        let accesses = self
+            .store
+            .list_household_access(connection.household_id)
+            .await?;
+        if permission_on(&accesses, connection.owner_user_id, account).is_none() {
+            // The link survives the connection; access does not. Never write
+            // into an account its owner can no longer see.
+            tracing::warn!(
+                connection = %connection.id,
+                "the owner can no longer see the account this bank account was linked to; nothing written"
+            );
+            return Ok(Discovered::Skipped("known account not visible"));
+        }
+        let authoritative = self.store.list_account_sources(account).await?.is_empty();
+        self.store
+            .upsert_account_source(NewAccountSource {
+                account_id: account,
+                connection_id: connection.id,
+                remote_account_id: remote_key.to_owned(),
+                authoritative,
+                state: SourceState::Active,
+            })
+            .await?;
+        Ok(Discovered::Active {
+            account,
+            created: false,
+        })
+    }
+
     /// Creates a new account for a remote one and its authoritative source.
     async fn create_account(
         &self,
@@ -982,6 +1118,37 @@ impl SyncEngine {
                 connection.owner_user_id,
             )
             .await?;
+        let bound = self
+            .store
+            .bind_account_identity(
+                connection.household_id,
+                connection.owner_user_id,
+                &connection.connector_id,
+                remote_key,
+                account.id,
+            )
+            .await?;
+        if bound != account.id {
+            // Another connection created this bank account first: drop the
+            // empty twin and feed the account that won.
+            self.store
+                .delete_account(connection.owner_user_id, account.id)
+                .await?;
+            let authoritative = self.store.list_account_sources(bound).await?.is_empty();
+            self.store
+                .upsert_account_source(NewAccountSource {
+                    account_id: bound,
+                    connection_id: connection.id,
+                    remote_account_id: remote_key.to_owned(),
+                    authoritative,
+                    state: SourceState::Active,
+                })
+                .await?;
+            return Ok(Discovered::Active {
+                account: bound,
+                created: false,
+            });
+        }
         self.store
             .upsert_account_source(NewAccountSource {
                 account_id: account.id,
@@ -1023,6 +1190,30 @@ impl SyncEngine {
                 AccountChanges {
                     name: None,
                     balance_minor: Some(Some(opening)),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Forgets a valuation the last sync stored.
+    ///
+    /// The holdings were fetched and none could be valued: an emptied
+    /// portfolio, a holding without a market value, price or cost, or a
+    /// position in another currency. The balance is then unknown; keeping the
+    /// previous sync's number would show a valuation that no longer exists.
+    async fn clear_opening_balance(
+        &self,
+        connection: &Connection,
+        account: solde_core_domain::AccountId,
+    ) -> Result<(), SyncError> {
+        self.store
+            .update_account(
+                connection.owner_user_id,
+                account,
+                AccountChanges {
+                    name: None,
+                    balance_minor: Some(None),
                 },
             )
             .await?;
@@ -2088,9 +2279,175 @@ fn retry_or_fail(
     }
 }
 
+/// The value of a portfolio, in minor units of `account_currency`.
+///
+/// A position is valued at its market value when the bank gives one, else at
+/// quantity × price (the latest quote in the same currency), else at quantity
+/// × average cost. The whole portfolio is valued only when every holding can
+/// be, and in the account's own currency: a position or quote in another
+/// currency leaves the balance unknown rather than mixing amounts. An empty
+/// portfolio has no value to report (the bank may have answered nothing, which
+/// is not zero).
+fn portfolio_value_minor(
+    positions: &[solde_connector_sdk::RemotePosition],
+    quotes: &[solde_connector_sdk::RemoteQuote],
+    account_currency: solde_connector_sdk::Currency,
+) -> Option<i64> {
+    if positions.is_empty() {
+        return None;
+    }
+    let mut total: i128 = 0;
+    for position in positions {
+        if position.currency != account_currency {
+            return None;
+        }
+        total = total.checked_add(position_value(position, quotes)?)?;
+    }
+    i64::try_from(total).ok()
+}
+
+fn position_value(
+    position: &solde_connector_sdk::RemotePosition,
+    quotes: &[solde_connector_sdk::RemoteQuote],
+) -> Option<i128> {
+    if let Some(value) = position.market_value_minor {
+        return Some(i128::from(value));
+    }
+    let quoted = position.unit_price.or_else(|| {
+        let isin = position.isin.as_deref()?;
+        quotes
+            .iter()
+            .find(|quote| quote.isin.as_str() == isin && quote.currency == position.currency)
+            .map(|quote| quote.price)
+    });
+    let unit = quoted.or(position.unit_cost)?;
+    value_in_minor(position.quantity, unit, position.currency.minor_digits())
+}
+
+/// `quantity × unit price`, in minor units of a currency with `minor_digits`
+/// decimals, rounded half away from zero. Exact until the last rounding: a
+/// unit price often carries more decimals than the currency.
+fn value_in_minor(
+    quantity: solde_connector_sdk::Quantity,
+    unit: solde_connector_sdk::Quantity,
+    minor_digits: u32,
+) -> Option<i128> {
+    let divisor = 10_i128.checked_pow(quantity.scale().checked_add(unit.scale())?)?;
+    let product = i128::from(quantity.mantissa()).checked_mul(i128::from(unit.mantissa()))?;
+    let product = product.checked_mul(10_i128.checked_pow(minor_digits)?)?;
+    let bias = product.signum().checked_mul(divisor / 2)?;
+    Some(product.checked_add(bias)? / divisor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_portfolio_is_valued_at_market_then_price_then_cost() {
+        fn decimal(text: &str) -> solde_connector_sdk::Quantity {
+            text.parse().expect("a valid decimal")
+        }
+        let eur = solde_connector_sdk::Currency::EUR;
+        let quantity = decimal("1.5");
+        let with = |price: Option<&str>, cost: Option<&str>| {
+            solde_connector_sdk::RemotePosition::new("EXAMPLE", quantity, eur)
+                .with_isin(Some("XX0000000001".to_owned()))
+                .with_unit_price(price.map(decimal))
+                .with_unit_cost(cost.map(decimal))
+        };
+        let quote = solde_connector_sdk::RemoteQuote::new("XX0000000001", decimal("10.00"), eur);
+        // No price: the average cost stands in (1.5 × 8.00 = 12.00).
+        assert_eq!(
+            portfolio_value_minor(&[with(None, Some("8.00"))], &[], eur),
+            Some(1_200)
+        );
+        // A quote wins over the cost (1.5 × 10.00 = 15.00).
+        assert_eq!(
+            portfolio_value_minor(
+                &[with(None, Some("8.00"))],
+                std::slice::from_ref(&quote),
+                eur
+            ),
+            Some(1_500)
+        );
+        // A unit price wins over a quote.
+        assert_eq!(
+            portfolio_value_minor(&[with(Some("9.00"), Some("8.00"))], &[quote], eur),
+            Some(1_350)
+        );
+        // Nothing to value: unknown, not zero.
+        assert_eq!(portfolio_value_minor(&[with(None, None)], &[], eur), None);
+        assert_eq!(portfolio_value_minor(&[], &[], eur), None);
+    }
+
+    #[test]
+    fn a_price_with_more_decimals_than_the_currency_is_not_lost() {
+        let quantity = solde_connector_sdk::Quantity::new(1, 3).expect("0.001");
+        let position = solde_connector_sdk::RemotePosition::new(
+            "EXAMPLE",
+            quantity,
+            solde_connector_sdk::Currency::EUR,
+        )
+        .with_unit_cost(Some("97.1234".parse().expect("a valid decimal")));
+        // 0.001 × 97.1234 = 0.0971234 → 0.10 EUR (10 minor units).
+        assert_eq!(
+            portfolio_value_minor(&[position], &[], solde_connector_sdk::Currency::EUR),
+            Some(10)
+        );
+    }
+
+    #[test]
+    fn a_negative_position_rounds_away_from_zero() {
+        // A short position: -1.5 × 8.005 = -12.0075 → -12.01 EUR (-1201).
+        let position = solde_connector_sdk::RemotePosition::new(
+            "EXAMPLE",
+            "-1.5".parse().expect("a valid decimal"),
+            solde_connector_sdk::Currency::EUR,
+        )
+        .with_unit_cost(Some("8.005".parse().expect("a valid decimal")));
+        assert_eq!(
+            portfolio_value_minor(&[position], &[], solde_connector_sdk::Currency::EUR),
+            Some(-1_201)
+        );
+    }
+
+    #[test]
+    fn a_currency_mismatch_leaves_the_balance_unknown() {
+        fn decimal(text: &str) -> solde_connector_sdk::Quantity {
+            text.parse().expect("a valid decimal")
+        }
+        let eur = solde_connector_sdk::Currency::EUR;
+        let usd = solde_connector_sdk::Currency::USD;
+        // A quote in another currency is ignored, so the cost stands in.
+        let position = solde_connector_sdk::RemotePosition::new("EXAMPLE", decimal("2"), eur)
+            .with_isin(Some("XX0000000001".to_owned()))
+            .with_unit_cost(Some(decimal("8.00")));
+        let usd_quote =
+            solde_connector_sdk::RemoteQuote::new("XX0000000001", decimal("10.00"), usd);
+        assert_eq!(
+            portfolio_value_minor(std::slice::from_ref(&position), &[usd_quote], eur),
+            Some(1_600),
+            "a quote in another currency never values a EUR position"
+        );
+        // A position the bank reports in another currency: no conversion.
+        let usd_position = solde_connector_sdk::RemotePosition::new("EXAMPLE", decimal("2"), usd)
+            .with_unit_cost(Some(decimal("8.00")));
+        assert_eq!(
+            portfolio_value_minor(&[position, usd_position], &[], eur),
+            None
+        );
+    }
+
+    #[test]
+    fn an_extreme_quantity_and_unit_never_overflow_the_rounding() {
+        let high = solde_connector_sdk::Quantity::new(i64::MAX, 0).expect("valid");
+        // The checked multiplication gives up rather than wrapping.
+        assert_eq!(value_in_minor(high, high, 2), None);
+        let scaled = solde_connector_sdk::Quantity::new(i64::MAX, 18).expect("valid");
+        // Large scales go through the rounding step without panicking.
+        assert!(value_in_minor(scaled, scaled, 0).is_some());
+    }
 
     fn config() -> SyncConfig {
         SyncConfig::default()

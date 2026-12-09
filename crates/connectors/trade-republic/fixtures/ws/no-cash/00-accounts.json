@@ -1,0 +1,9 @@
+{
+  "request": { "path": "/" },
+  "frames": [
+    { "text": "connected" },
+    {
+      "text": "1 A {\"authAccountId\":\"auth-0001\",\"accounts\":[{\"securitiesAccountNumber\":\"SEC-0001\",\"productType\":\"DEFAULT\"}]}"
+    }
+  ]
+}

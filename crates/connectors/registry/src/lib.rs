@@ -6,11 +6,11 @@
 //! [`ConnectorEnv`] (HTTP client and rate limiter, optional browser, clock).
 //!
 //! Only connectors that actually implement [`BankConnector`] are registered.
-//! Enable Banking is registered (behind its `bank-*` feature). Trade Republic,
-//! Banque Populaire and La Banque Postale are placeholders for now: their
-//! `bank-*` features exist so builds stay stable, but they register nothing
-//! until their connector lands. `bank-fake` (the demo bank, which always
-//! replays its embedded fixtures) is off by default.
+//! Enable Banking and Trade Republic are registered (behind their `bank-*`
+//! feature). Banque Populaire and La Banque Postale are placeholders for now:
+//! their `bank-*` features exist so builds stay stable, but they register
+//! nothing until their connector lands. `bank-fake` (the demo bank, which
+//! always replays its embedded fixtures) is off by default.
 
 // The registry is not a bank connector: it builds the demo bank's replay
 // client, which bank crates themselves may not do (crates/connectors/clippy.toml).
@@ -30,7 +30,7 @@ pub struct ConnectorEntry {
 /// Every enabled connector.
 pub fn entries() -> Vec<ConnectorEntry> {
     // The placeholder banks add nothing until their connector lands.
-    let entries: [Option<ConnectorEntry>; 2] = [
+    let entries: [Option<ConnectorEntry>; 3] = [
         #[cfg(feature = "bank-fake")]
         Some(ConnectorEntry {
             manifest: solde_connector_fake_bank::manifest(),
@@ -50,6 +50,17 @@ pub fn entries() -> Vec<ConnectorEntry> {
             },
         }),
         #[cfg(not(feature = "bank-enable-banking"))]
+        None,
+        #[cfg(feature = "bank-trade-republic")]
+        Some(ConnectorEntry {
+            manifest: solde_connector_trade_republic::manifest(),
+            build: |env| {
+                Ok(Box::new(
+                    solde_connector_trade_republic::TradeRepublic::new(env),
+                ))
+            },
+        }),
+        #[cfg(not(feature = "bank-trade-republic"))]
         None,
     ];
     entries.into_iter().flatten().collect()

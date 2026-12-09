@@ -17,6 +17,7 @@
 //! forces it through the context.
 
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -218,6 +219,36 @@ impl<'a> LoginContext<'a> {
         }
     }
 
+    /// Like [`LoginContext::challenge`], but the connector may detect the
+    /// action itself: `confirmed` is polled while the challenge waits, and
+    /// when it resolves `Ok(())` the challenge is withdrawn (the app is told
+    /// it expired) and `Ok(None)` is returned. An `Err` means the connector
+    /// gave up (the login process expired, say): the challenge is withdrawn
+    /// and the error is returned.
+    ///
+    /// A bank that confirms a login out of band (an in-app approval, say)
+    /// does not need the user to press anything in Solde: the connector polls
+    /// the bank and the dialog closes by itself. `confirmed` must resolve only
+    /// once the bank really confirmed (or on a fatal error), and should bound
+    /// its own attempts; the challenge's own timeout bounds the wait anyway.
+    pub async fn challenge_or_confirm<F>(
+        &self,
+        c: Challenge,
+        confirmed: F,
+    ) -> Result<Option<ChallengeResponse>, ConnectorError>
+    where
+        F: Future<Output = Result<(), ConnectorError>>,
+    {
+        let mut wait = std::pin::pin!(self.challenge(c));
+        let mut confirmed = std::pin::pin!(confirmed);
+        tokio::select! {
+            // The user's answer wins when both are ready in the same round.
+            biased;
+            answer = &mut wait => answer.map(Some),
+            result = &mut confirmed => result.map(|()| None),
+        }
+    }
+
     /// Sends `req` with `http`. A request marked
     /// [`HttpRequest::triggers_sca`] is refused in Unattended mode with
     /// [`ConnectorError::ScaRequired`], and nothing is sent.
@@ -367,6 +398,39 @@ mod tests {
         Challenge::Otp {
             label: "Code received by SMS".to_owned(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_challenge_can_be_withdrawn_when_the_bank_confirms_it() {
+        // The bank confirms first: no answer is needed, and the challenge is
+        // dropped (the app is told it expired).
+        let ctx = LoginContext::interactive(&Never, CredentialSet::new());
+        let outcome = ctx
+            .challenge_or_confirm(otp(), std::future::ready(Ok(())))
+            .await
+            .expect("no error");
+        assert!(outcome.is_none());
+        assert_eq!(ctx.challenge_attempts(), 1);
+
+        // A fatal detection error ends the challenge with that error.
+        let ctx = LoginContext::interactive(&Never, CredentialSet::new());
+        assert!(matches!(
+            ctx.challenge_or_confirm(
+                otp(),
+                std::future::ready(Err(ConnectorError::SessionExpired))
+            )
+            .await,
+            Err(ConnectorError::SessionExpired)
+        ));
+
+        // The user answers first: it wins, even when confirmation is ready.
+        let io = Answers(Ok(()));
+        let ctx = LoginContext::interactive(&io, CredentialSet::new());
+        let outcome = ctx
+            .challenge_or_confirm(otp(), std::future::ready(Ok(())))
+            .await
+            .expect("no error");
+        assert!(matches!(outcome, Some(ChallengeResponse::Validated)));
     }
 
     #[tokio::test]

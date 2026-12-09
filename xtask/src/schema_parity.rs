@@ -175,17 +175,61 @@ fn apply(schema: &mut Schema, text: &str) -> anyhow::Result<()> {
             let table = statement
                 ["ALTER TABLE ".len().."ALTER TABLE ".len() + rest.find(' ').unwrap_or(rest.len())]
                 .to_owned();
-            let add = " ADD COLUMN ";
-            let at = upper
-                .find(add)
-                .context("only ALTER TABLE ... ADD COLUMN is supported")?;
-            let column = parse_column(&statement[at + add.len()..])?;
+            if let Some(at) = upper.find(" RENAME TO ") {
+                let name = statement[at + " RENAME TO ".len()..]
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim()
+                    .to_owned();
+                let moved = schema
+                    .tables
+                    .remove(&table)
+                    .with_context(|| format!("ALTER TABLE on unknown table {table}"))?;
+                if schema.tables.insert(name.clone(), moved).is_some() {
+                    bail!("ALTER TABLE {table} renames onto existing table {name}");
+                }
+                // A table keeps its indexes under the new name: both backends
+                // rename them with it.
+                for (index_table, _) in schema.indexes.values_mut() {
+                    if index_table.eq_ignore_ascii_case(&table) {
+                        *index_table = name.clone();
+                    }
+                }
+            } else {
+                let columns = &mut schema
+                    .tables
+                    .get_mut(&table)
+                    .with_context(|| format!("ALTER TABLE on unknown table {table}"))?
+                    .columns;
+                if let Some(at) = upper.find(" ADD COLUMN ") {
+                    columns.push(parse_column(&statement[at + " ADD COLUMN ".len()..])?);
+                } else if let Some(at) = upper.find(" DROP COLUMN ") {
+                    let name = statement[at + " DROP COLUMN ".len()..]
+                        .trim()
+                        .trim_end_matches(';')
+                        .trim();
+                    let before = columns.len();
+                    columns.retain(|column| !column.name.eq_ignore_ascii_case(name));
+                    if columns.len() == before {
+                        bail!("ALTER TABLE {table} drops unknown column {name}");
+                    }
+                } else {
+                    bail!("only ALTER TABLE ... ADD COLUMN, DROP COLUMN or RENAME TO is supported");
+                }
+            }
+        } else if let Some(rest) = upper.strip_prefix("DROP TABLE ") {
+            let name = &statement[statement.len() - rest.len()..];
+            let name = name.trim_start_matches("IF EXISTS ").trim();
+            let name = name.trim_end_matches(';').trim();
+            if schema.tables.remove(name).is_none() {
+                bail!("DROP TABLE on unknown table {name}");
+            }
+            // A dropped table takes its indexes with it, as both backends do.
             schema
-                .tables
-                .get_mut(&table)
-                .with_context(|| format!("ALTER TABLE on unknown table {table}"))?
-                .columns
-                .push(column);
+                .indexes
+                .retain(|_, (table, _)| !table.eq_ignore_ascii_case(name));
+        } else if upper.starts_with("INSERT ") || upper.starts_with("UPDATE ") {
+            // A data statement: it never changes the schema under test.
         } else if let Some(rest) = upper.strip_prefix("DROP INDEX ") {
             let name = &statement[statement.len() - rest.len()..];
             let name = name.trim_start_matches("IF EXISTS ").trim();
@@ -508,6 +552,57 @@ mod tests {
                 .iter()
                 .any(|p| p.contains("things.note is missing in sqlite"))
         );
+    }
+
+    #[test]
+    fn alter_table_drop_column_is_replayed() {
+        let dropped = format!("{PG} ALTER TABLE things DROP COLUMN amount_minor;");
+        let sqlite = sqlite_from(PG);
+        assert!(
+            diff(&dropped, &sqlite)
+                .iter()
+                .any(|p| p.contains("column things.amount_minor is missing in postgres")),
+            "{:?}",
+            diff(&dropped, &sqlite)
+        );
+        let mut schema = Schema::default();
+        assert!(apply(&mut schema, "ALTER TABLE nothing DROP COLUMN x;").is_err());
+        assert!(
+            apply(
+                &mut schema,
+                &format!("{PG} ALTER TABLE things DROP COLUMN nope;")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rename_carries_the_tables_indexes() {
+        let mut schema = Schema::default();
+        apply(
+            &mut schema,
+            &format!("{PG} ALTER TABLE things RENAME TO stuff;"),
+        )
+        .expect("parses");
+        assert!(schema.tables.contains_key("stuff"));
+        assert_eq!(
+            schema.indexes["things_key"].0, "stuff",
+            "an index follows the table it is on"
+        );
+    }
+
+    #[test]
+    fn drop_table_removes_its_indexes() {
+        let mut schema = Schema::default();
+        apply(&mut schema, &format!("{PG} DROP TABLE things;")).expect("parses");
+        assert!(schema.tables.is_empty());
+        assert!(schema.indexes.is_empty());
+    }
+
+    #[test]
+    fn drop_unknown_table_is_an_error() {
+        let mut schema = Schema::default();
+        assert!(apply(&mut schema, "DROP TABLE nothing;").is_err());
     }
 
     #[test]

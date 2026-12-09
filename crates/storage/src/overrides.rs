@@ -146,6 +146,36 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "transaction_pagination",
         sql: include_str!("../migrations/postgres/0012_transaction_pagination.sql"),
     },
+    Migration {
+        version: 13,
+        name: "positions",
+        sql: include_str!("../migrations/postgres/0013_positions.sql"),
+    },
+    Migration {
+        version: 14,
+        name: "position_cost",
+        sql: include_str!("../migrations/postgres/0014_position_cost.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "exact_prices",
+        sql: include_str!("../migrations/postgres/0015_exact_prices.sql"),
+    },
+    Migration {
+        version: 16,
+        name: "account_identities",
+        sql: include_str!("../migrations/postgres/0016_account_identities.sql"),
+    },
+    Migration {
+        version: 17,
+        name: "identity_owners",
+        sql: include_str!("../migrations/postgres/0017_identity_owners.sql"),
+    },
+    Migration {
+        version: 18,
+        name: "quote_price_not_null",
+        sql: include_str!("../migrations/postgres/0018_quote_price_not_null.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -208,6 +238,36 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 12,
         name: "transaction_pagination",
         sql: include_str!("../migrations/sqlite/0012_transaction_pagination.sql"),
+    },
+    Migration {
+        version: 13,
+        name: "positions",
+        sql: include_str!("../migrations/sqlite/0013_positions.sql"),
+    },
+    Migration {
+        version: 14,
+        name: "position_cost",
+        sql: include_str!("../migrations/sqlite/0014_position_cost.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "exact_prices",
+        sql: include_str!("../migrations/sqlite/0015_exact_prices.sql"),
+    },
+    Migration {
+        version: 16,
+        name: "account_identities",
+        sql: include_str!("../migrations/sqlite/0016_account_identities.sql"),
+    },
+    Migration {
+        version: 17,
+        name: "identity_owners",
+        sql: include_str!("../migrations/sqlite/0017_identity_owners.sql"),
+    },
+    Migration {
+        version: 18,
+        name: "quote_price_not_null",
+        sql: include_str!("../migrations/sqlite/0018_quote_price_not_null.sql"),
     },
 ];
 

@@ -18,4 +18,10 @@ allowed = [
     # Parsing the bank's JSON responses.
     "serde",
     "serde_json",
+    # Trade Republic: the base64 JSON device descriptor and its `tr_claims`
+    # JWT payload (audited through the SDK, which already depends on base64).
+    "base64",
+    # Structural diagnostics only (field names, never values): an undocumented
+    # bank payload has to be discoverable from a sync's logs.
+    "tracing",
 ]

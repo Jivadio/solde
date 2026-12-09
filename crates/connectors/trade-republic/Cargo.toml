@@ -8,7 +8,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 solde-connector-sdk = { path = "../connector-sdk" }
+tracing.workspace = true
+
+[dev-dependencies]
+solde-connector-sdk = { path = "../connector-sdk", features = ["testkit"] }
 
 [lints]
 workspace = true
