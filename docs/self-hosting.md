@@ -2,7 +2,7 @@
 
 Thanks for trying Solde! This page walks you through running your own instance with Docker Compose, keeping it safe, and upgrading it.
 
-A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections work. Enable Banking is experimental: it has run against its sandbox and restricted-production Trade Republic (which provides no labels) and La Banque Postale accounts; no joint account was tested. The Trade Republic direct connector is available but `Experimental`: it is tested offline against recorded fixtures, not yet validated on a real account. The Banque Populaire direct connector is built and listed, but has only been tested offline: it cannot sign in to a real account until its virtual keypad table is recorded, so use Enable Banking for that bank for now. The La Banque Postale direct connector is still a placeholder. Please don't rely on it as your only record of anything just yet.
+A word on where things stand: Solde is early. The server, the web app, sign-in, household members, manual accounts and transactions, sharing and bank connections work. Enable Banking is experimental: it has run against its sandbox and restricted-production Trade Republic (which provides no labels) and La Banque Postale accounts; no joint account was tested. The Trade Republic direct connector is available but `Experimental`: it is tested offline against recorded fixtures, not yet validated on a real account. The Banque Populaire direct connector is built and listed, but has only been tested offline: it cannot sign in to a real account until its virtual keypad table is recorded, so use Enable Banking for that bank for now. The La Banque Postale direct connector is also available but `Experimental`: it is tested offline against recorded fixtures, not yet validated on a real account, and its login still runs over plain HTTP rather than through the browser helper. Please don't rely on it as your only record of anything just yet.
 
 ## Quickstart
 
@@ -115,6 +115,44 @@ To build from source instead (on an ARM machine, or to run changes of your own):
   With SQLite, pass it explicitly: `docker compose -f compose.sqlite.yaml -f compose.override.yaml up -d`.
 
 The image you build gets the `SOLDE_VERSION` tag, so check out the matching release tag (`git checkout v0.1.0`) first, or unset `SOLDE_VERSION` to keep `latest`.
+
+### Trying an experimental direct connector
+
+The image is built from the checkout, so a connector added to the source is in it; the container just has to be **rebuilt**, because Compose keeps an image it already has:
+
+```sh
+docker compose build server && docker compose up -d
+# or, in one step:
+docker compose up -d --build
+# SQLite variant:
+docker compose -f compose.sqlite.yaml up -d --build
+```
+
+Check what the image actually ships (no key, no database are read):
+
+```sh
+docker compose run --rm --no-deps server connectors
+# SQLite variant:
+docker compose -f compose.sqlite.yaml run --rm --no-deps server connectors
+```
+
+Each line is the connector `id`, its name, its stability and its capabilities, tab-separated. `experimental` is the normal state of a direct connector; `banque-postale` is La Banque Postale.
+
+Then, in the web app:
+
+1. Open **Banks**, choose **La Banque Postale**, and enter the customer identifier and the six-digit code. The code is stored sealed with the master key, like a password: it never appears in a response or a log.
+2. Start **Sync now**. On an untrusted device the bank pushes an approval to its mobile app; Solde shows the dialog and closes it once the bank reports the approval.
+3. The accounts and their statements arrive. The bank's session is short-lived and idle-based, so a later sync usually needs **Sync now** again: a scheduled sync stops as *action required* instead of logging in by itself, and never sends a push.
+
+For now the connector reads the bank's pages over plain HTTP and does not drive a browser (see [`docs/connectors/banque-postale/acceptance.md`](connectors/banque-postale/acceptance.md)). If the bank refuses that login, the sync ends with a `network` or `broken` error that names no account data; that outcome is exactly what the acceptance checklist asks you to record.
+
+To follow the requests Solde makes to the bank while testing, add this to `.env` and restart:
+
+```sh
+RUST_LOG=solde_connector_sdk=debug,solde_sync=debug
+```
+
+Only paths, hosts and statuses are logged: query strings (account numbers) and credentials are not.
 
 ### PostgreSQL on another machine
 

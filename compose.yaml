@@ -65,6 +65,10 @@ services:
       # Behind a reverse proxy, its address or CIDR range (comma-separated), so
       # the login rate limit sees real client IPs from X-Forwarded-For.
       SOLDE_TRUSTED_PROXIES: ${SOLDE_TRUSTED_PROXIES:-}
+      # Error messages of a bank sync are at `info`. To follow what a connector
+      # sends while testing, use
+      # RUST_LOG=solde_connector_sdk=debug,solde_sync=debug (paths and
+      # statuses only: no query string, no credential).
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ${SOLDE_KEYS_SOURCE:-solde-keys}:/run/solde-keys:ro

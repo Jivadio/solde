@@ -1,12 +1,15 @@
 # La Banque Postale — bank protocol
 
-*Status: draft for review. Provenance: derived from the author's reference
-implementation (`lbp-auth` sidecar) live runs and its captured markup,
-rewritten here in our own words — no code copied. The browser-driven login
-path is live-validated by the author; the maintainer's live run is still
-pending, and the pure-HTTP approval polling variant (§ 4, variant B) is not
-live-validated. No real credentials, identifiers, or account data appear in
-this document; all values are placeholders or structural descriptions.*
+*Status: implemented by T5 over plain HTTP; live validation pending. Provenance:
+derived from the author's reference implementation (`lbp-auth` sidecar) live
+runs and its captured markup, rewritten here in our own words — no code copied.
+The browser-driven login path is live-validated by the author; the maintainer's
+live run is still pending, and the pure-HTTP approval polling variant (§ 4,
+variant B) is not live-validated. T5 implemented the flow over plain HTTP —
+the path the T2 fixtures replay — and did **not** implement the browser-driven
+login of § 5; a real account may refuse it through the anti-fraud fingerprint
+(see `acceptance.md`). No real credentials, identifiers, or account data appear
+in this document; all values are placeholders or structural descriptions.*
 
 This document is the T1 deliverable: it must be sufficient for someone else to
 implement the `solde-connector-banque-postale` crate without any other source.
@@ -157,6 +160,15 @@ Rule for the connector (see also `writing-a-connector.md`): open a browser
 session for the login, capture the cookies/tokens, close the browser, then
 continue **in pure HTTP**. The browser is never used for data reads.
 
+**What T5 implements today.** The connector follows the form over plain HTTP
+instead: it reads the keypad labels from the served HTML, maps the stored code
+to the positions itself, and posts them. That is the flow the T2 fixtures
+replay, and the only one the offline tests can exercise. The browser-helper
+cannot import a cookie jar, so a browser login would be untrusted on every sync
+and push every time; the fingerprint is the open question. If live validation
+shows the bank refuses the HTTP login, the browser path above becomes the next
+task, and the two paths must not both exist silently.
+
 ## 6. OTP / push triggers
 
 - The **only** trigger is the Continuer click in § 4, which sends **one**
@@ -286,7 +298,9 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 - **No pending/booked distinction** was observed on the statement pages: every
   listed row is treated as booked. If the bank ever introduces a pending
   marker, it must be mapped to the SDK `Pending`/`Booked` status then — not
-  guessed now.
+  guessed now. T5 therefore does **not** read `data-status="pending"`; the
+  `pending-day1`/`pending-day2` overlays stay unused until the marker is
+  observed live.
 - **Empty history:** only an explicit « no operations » message (e.g.
   *aucune opération / aucun mouvement / pas d'opération*) reads as an empty
   list; a missing table without that message is a format change.
@@ -344,3 +358,45 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 - **Terms of use:** automated access may conflict with the bank's terms; the
   user runs the connector on their own machine at their own risk, as stated
   in the project README.
+
+## 14. Implementation notes (T5)
+
+What `crates/connectors/banque-postale` actually does, where it had to choose:
+
+- **Login transport.** The entry, the form, the keypad and the one
+  authentication POST run over the SDK `HttpClient`, not a browser (see § 5).
+  The form's `action` and every `Location`/`href` are resolved on the bank
+  origin only; a redirect chain is capped at six hops.
+- **Keypad.** The ten digit labels are read from the form's `type="button"`
+  controls; the stored six-digit code is mapped to one decimal digit per DOM
+  position and posted as `password`. A code that is not six digits, or a
+  keypad that is not a permutation of `0`–`9`, fails as `AuthFailed` /
+  `Broken` before the POST.
+- **Authentication POST.** Sent once, never retried. `401`/`403` or a `200`
+  that re-renders the login form is `AuthFailed`;
+  `message.html?param=0x132120c8` is `AuthFailed`, `param=AuthentInfoAF` starts
+  § 4 and any other `param` is `Network`; `5xx` is `Network`. The redirect
+  target decides, never the body text alone.
+- **Approval.** The `Continuer` GET carries `triggers_sca()` and is the only
+  push trigger. The wait polls `PPH + URL_AF_POLLING` every three seconds, for
+  fifty attempts; `200`/`5xx` keep waiting, `401`/`403` or a redirect to
+  `message.html` is `ChallengeTimeout`, `404` is `Broken`. A `302` to a session
+  page is followed once and must land on a synthesis page. When the user
+  answers the dialog first, the bank's polling remains the authority.
+- **Session.** The blob is the cookie jar and nothing else
+  (`{"cookies":{...}}`); `valid_until` is announced as ten minutes. A saved jar
+  is probed with the checking synthesis page before use; a redirect to the
+  login form, or a page that renders it, is `SessionExpired`. Unattended mode
+  stops there with `ScaRequired`.
+- **Reads.** One idempotent retry on a `502`-class status or a transport error,
+  never on a login step. `404` is reported apart so the savings `init` endpoint
+  can fall back to its `frame` page; any other `4xx` is `Broken`.
+- **Accounts.** Both synthesis pages are read; a cardless page, an unknown
+  product label, a missing balance or two cards sharing a number is `Broken`.
+  The displayed number is the `remote_id` (whitespace removed); the per-session
+  statement link stays in memory for the sync.
+- **Transactions.** Every row needs its date, label and both amount cells; the
+  visible (French) and machine (dot-decimal) amounts must agree, and the euro
+  marker is mandatory. Rows carry no id: the SDK synthesizes them over complete
+  booking days. Pagination follows a `page=` link on the same endpoint, strictly
+  increasing, at most ten pages.

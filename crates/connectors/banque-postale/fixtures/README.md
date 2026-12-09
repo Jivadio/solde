@@ -31,9 +31,8 @@ Two ways to combine the directories:
   not inherit the base (a re-login starts from a dead session).
 
 The session cookie in the entry and auth responses holds the test canary
-`CANARY-7f3a9c`, so the connector tests can assert it never reaches the logs
-(the check itself lives in `connector-sdk/testkit` and lands with the
-connector, T5).
+`CANARY-7f3a9c`, so the connector tests assert it never reaches the logs (the
+check lives in `connector-sdk/testkit`; the La Banque Postale test uses it).
 
 `cargo xtask fixtures-scrub-check` must stay green on this directory. The raw
 captures these fixtures were modelled on are kept off-repo.
@@ -126,6 +125,7 @@ plausibly so a connector can be written and tested against them. Each is marked
 `tests/fixtures_load.rs` loads every scenario on its own, checks the expected
 number of distinct request keys (an accidentally emptied directory would
 otherwise load fine), and loads every overlay a connector test will use — with
-the pending overlays kept separate. It checks shape only, not behaviour: the
-behavioural tests (retry consumed, overlays applied, canary absent from logs)
-land with the connector (T5).
+the pending overlays kept separate. It checks shape only, not behaviour:
+`tests/connector.rs` covers the behaviour (retry consumed, overlays applied,
+canary absent from logs), and it does **not** use the pending overlays while
+no pending marker has been observed.

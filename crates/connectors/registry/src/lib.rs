@@ -6,11 +6,9 @@
 //! [`ConnectorEnv`] (HTTP client and rate limiter, optional browser, clock).
 //!
 //! Only connectors that actually implement [`BankConnector`] are registered.
-//! Enable Banking, Banque Populaire and Trade Republic are registered (each
-//! behind its `bank-*` feature). La Banque Postale is a placeholder for now:
-//! its `bank-*` feature exists so builds stay stable, but it registers
-//! nothing until its connector lands. `bank-fake` (the demo bank, which
-//! always replays its embedded fixtures) is off by default.
+//! Enable Banking, Banque Populaire, Trade Republic and La Banque Postale are
+//! registered (each behind its `bank-*` feature). `bank-fake` (the demo bank,
+//! which always replays its embedded fixtures) is off by default.
 
 // The registry is not a bank connector: it builds the demo bank's replay
 // client, which bank crates themselves may not do (crates/connectors/clippy.toml).
@@ -29,8 +27,7 @@ pub struct ConnectorEntry {
 
 /// Every enabled connector.
 pub fn entries() -> Vec<ConnectorEntry> {
-    // The placeholder banks add nothing until their connector lands.
-    let entries: [Option<ConnectorEntry>; 4] = [
+    let entries: [Option<ConnectorEntry>; 5] = [
         #[cfg(feature = "bank-fake")]
         Some(ConnectorEntry {
             manifest: solde_connector_fake_bank::manifest(),
@@ -72,6 +69,17 @@ pub fn entries() -> Vec<ConnectorEntry> {
             },
         }),
         #[cfg(not(feature = "bank-trade-republic"))]
+        None,
+        #[cfg(feature = "bank-banque-postale")]
+        Some(ConnectorEntry {
+            manifest: solde_connector_banque_postale::manifest(),
+            build: |env| {
+                Ok(Box::new(
+                    solde_connector_banque_postale::BanquePostale::new(env),
+                ))
+            },
+        }),
+        #[cfg(not(feature = "bank-banque-postale"))]
         None,
     ];
     entries.into_iter().flatten().collect()
@@ -125,6 +133,12 @@ mod tests {
                 .iter()
                 .all(|e| e.manifest.stability != Stability::Planned)
         );
+        #[cfg(feature = "bank-banque-postale")]
+        assert!(
+            by_id("banque-postale").is_some(),
+            "La Banque Postale is registered"
+        );
+        #[cfg(not(feature = "bank-banque-postale"))]
         assert!(by_id("banque-postale").is_none());
     }
 
@@ -176,6 +190,25 @@ mod tests {
             let run = block_on(full_sync(&bank, &interactive(&io, creds), None, since)).unwrap();
             assert_eq!(run.accounts.len(), 3);
         }
+    }
+
+    #[cfg(feature = "bank-banque-postale")]
+    #[test]
+    fn banque_postale_builds() {
+        use solde_connector_sdk::http::{HttpClient, HttpConfig};
+        use solde_connector_sdk::{Clock, Tz};
+        let entry = by_id("banque-postale").unwrap();
+        let env = ConnectorEnv::new(
+            HttpClient::new(HttpConfig::live()).unwrap(),
+            Clock::system(Tz::Europe__Paris),
+        );
+        let connector = (entry.build)(env).unwrap();
+        assert_eq!(connector.manifest(), entry.manifest);
+        assert_eq!(
+            connector.manifest().stability,
+            Stability::Experimental,
+            "an undocumented bank stays experimental until validated live"
+        );
     }
 
     #[cfg(not(feature = "bank-fake"))]

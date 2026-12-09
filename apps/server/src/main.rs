@@ -6,6 +6,8 @@
 //! - `solde-server healthcheck`: exit 0 when the local server answers
 //!   `GET /healthz` with 200, 1 otherwise (container healthcheck). It reads
 //!   `SOLDE_LISTEN_ADDR` only: no key, no database.
+//! - `solde-server connectors`: list the bank connectors this build ships,
+//!   one per line. No key, no database: it answers what is in the image.
 //! - `solde-server admin export-key`: print the master key to stdout, for
 //!   a backup. The key is never printed or logged otherwise.
 
@@ -17,10 +19,11 @@ use anyhow::Context as _;
 use solde_server::Config;
 
 const USAGE: &str = "\
-usage: solde-server [healthcheck | admin export-key]
+usage: solde-server [healthcheck | connectors | admin export-key]
 
   (no command)        serve the API and web app; configured by SOLDE_* environment variables
   healthcheck         exit 0 if the server on SOLDE_LISTEN_ADDR answers GET /healthz, 1 otherwise
+  connectors          list the bank connectors this build ships (no key, no database)
   admin export-key    print the master key (SOLDE_MASTER_KEY_FILE) to stdout";
 
 fn main() -> ExitCode {
@@ -29,6 +32,7 @@ fn main() -> ExitCode {
     let result = match args.as_slice() {
         [] => serve(),
         ["healthcheck"] => healthcheck(),
+        ["connectors"] => list_connectors(),
         ["admin", "export-key"] => export_key(),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
@@ -56,6 +60,51 @@ fn healthcheck() -> anyhow::Result<()> {
     // 3 s for the whole probe, under the image's HEALTHCHECK --timeout=5s.
     solde_server::healthcheck(addr, std::time::Duration::from_secs(3))?;
     println!("ok");
+    Ok(())
+}
+
+/// Lists the bank connectors this build ships, one per line:
+/// `id`, display name, stability and capabilities, tab-separated. Loads no
+/// secret and opens no database, so it is safe to run in the image: it answers
+/// "is the connector I want actually in here?".
+fn list_connectors() -> anyhow::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    write_connectors(&mut stdout)?;
+    stdout.flush().context("cannot write to stdout")?;
+    Ok(())
+}
+
+fn write_connectors(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    use solde_sync::ConnectorSource as _;
+    let mut manifests = solde_sync::RegistryConnectors::new().manifests();
+    // The registry's order depends on build features; sort so the output is
+    // stable and easy to grep.
+    manifests.sort_by(|a, b| a.id.cmp(b.id));
+    for manifest in manifests {
+        let mut capabilities = Vec::new();
+        if manifest.capabilities.accounts {
+            capabilities.push("accounts");
+        }
+        if manifest.capabilities.transactions {
+            capabilities.push("transactions");
+        }
+        if manifest.capabilities.positions {
+            capabilities.push("positions");
+        }
+        if manifest.capabilities.quotes {
+            capabilities.push("quotes");
+        }
+        // `Stability` has no `Display`; its variant name is the stable word
+        // everyone else uses in the docs ("experimental", "stable").
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}",
+            manifest.id,
+            manifest.display_name,
+            format!("{:?}", manifest.stability).to_lowercase(),
+            capabilities.join(",")
+        )?;
+    }
     Ok(())
 }
 
@@ -198,4 +247,35 @@ async fn shutdown_signal() {
         () = terminate => {},
     }
     tracing::info!("shutting down");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_catalog_names_every_registered_connector() {
+        let mut out = Vec::new();
+        write_connectors(&mut out).expect("catalog");
+        let text = String::from_utf8(out).expect("UTF-8");
+        for id in ["banque-postale", "enable-banking", "trade-republic"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.starts_with(&format!("{id}\t"))),
+                "{id} is missing from:\n{text}"
+            );
+        }
+        assert!(
+            text.contains("\tLa Banque Postale\texperimental\taccounts,transactions"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("\tbanque-populaire\t"),
+            "a connector that does not implement the trait is not offered"
+        );
+        assert!(
+            text.lines().all(|line| line.split('\t').count() == 4),
+            "every line is id, name, stability and capabilities:\n{text}"
+        );
+    }
 }
