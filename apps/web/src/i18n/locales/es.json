@@ -563,7 +563,8 @@
     "aspsp_name": "Bank name",
     "aspsp_country": "Bank country",
     "application_id": "Application ID",
-    "private_key": "Private key"
+    "private_key": "Private key",
+    "phone": "Mobile number"
   },
   "connections": {
     "title": "Banks",
@@ -700,6 +701,24 @@
       "deleteConfirm": "Delete the application",
       "deleted": "Application deleted.",
       "deleteFailed": "The application wasn’t deleted"
+    },
+    "tradeRepublic": {
+      "country": "Country",
+      "countryHint": "Choose where your mobile number is registered. A number starting with + is used as is.",
+      "phone": "Mobile number",
+      "phoneHint": "Enter the number without the country code, or keep its + prefix. Trade Republic sends its codes to this mobile.",
+      "phoneInvalid": "Enter a valid mobile number.",
+      "checkTitle": "Trade Republic security check",
+      "unknownCheck": "Complete this check in the Trade Republic app, then sync again from the Banks screen.",
+      "syncing": "Signing in to Trade Republic…",
+      "syncFailed": "The sign-in couldn’t start",
+      "retry": "Try the sync again",
+      "actionTitle": "Trade Republic needs you",
+      "actionBody": "The security check expired or was refused. Sync again from the Banks screen to get a new one.",
+      "connectedTitle": "Trade Republic connected",
+      "connectedBody": "Your accounts are up to date. You can close this dialog.",
+      "failedBody": "The first sync failed. Try again, or close and sync from the Banks screen.",
+      "waiting": "Trade Republic is signing in. This can take a few seconds."
     }
   },
   "challenge": {

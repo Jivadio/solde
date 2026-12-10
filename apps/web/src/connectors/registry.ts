@@ -11,6 +11,7 @@ import type { ComponentType } from 'react';
 import { EnableBankingFlow } from './enable-banking/EnableBankingFlow';
 import { FakeBankFlow } from './fake-bank/FakeBankFlow';
 import { GenericFlow } from './GenericFlow';
+import { TradeRepublicFlow } from './trade-republic/TradeRepublicFlow';
 import type { ConnectionFlowProps } from './types';
 
 const FLOWS: Readonly<Record<string, ComponentType<ConnectionFlowProps>>> = {
@@ -19,6 +20,8 @@ const FLOWS: Readonly<Record<string, ComponentType<ConnectionFlowProps>>> = {
   'fake-bank': FakeBankFlow,
   // Its application + bank-choice flow.
   'enable-banking': EnableBankingFlow,
+  // Normalises the mobile number and keeps the security check in the dialog.
+  'trade-republic': TradeRepublicFlow,
   // No step of its own yet: the declared fields alone.
   generic: GenericFlow,
 };

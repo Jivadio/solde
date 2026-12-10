@@ -22,9 +22,12 @@ import { useForm } from './common';
 /** Shows the first waiting challenge the member has not put aside. */
 export function ChallengePrompt() {
   const { data } = useQuery(connectionsQuery);
-  const { hiddenChallenges } = useSyncEvents();
+  const { hiddenChallenges, flowChallenges } = useSyncEvents();
   const connection = data?.find(
-    (c) => c.challenge && !hiddenChallenges.has(c.challenge.id),
+    (c) =>
+      c.challenge &&
+      !hiddenChallenges.has(c.challenge.id) &&
+      !flowChallenges.has(c.id),
   );
   if (!connection?.challenge) return null;
   return (

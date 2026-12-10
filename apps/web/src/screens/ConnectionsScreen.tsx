@@ -183,7 +183,7 @@ export function ConnectionsScreen() {
         open={adding !== null}
         initialConnectorId={adding || undefined}
         onClose={() => setAdding(null)}
-        onConnected={(id) => syncNow.mutate(id)}
+        onConnected={(id) => syncNow.mutateAsync(id)}
       />
       <ApplicationsDialog
         open={managing}

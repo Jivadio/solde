@@ -27,7 +27,7 @@ export function AddConnectionDialog({
   /** Open straight on this connector's flow (a banner's "set it up"). */
   initialConnectorId?: string;
   /** The new connection: start its first sync. */
-  onConnected: (connectionId: string) => void;
+  onConnected: (connectionId: string) => Promise<unknown>;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -53,7 +53,7 @@ export function AddConnectionDialog({
 interface FormProps {
   onBusy: (busy: boolean) => void;
   onClose: () => void;
-  onConnected: (connectionId: string) => void;
+  onConnected: (connectionId: string) => Promise<unknown>;
 }
 
 function AddConnectionBody({

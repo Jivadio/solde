@@ -60,6 +60,12 @@ export interface FakeState {
   insecureCookies?: boolean;
   /** The server runs without the sync engine (`503 sync_unavailable`). */
   syncUnavailable?: boolean;
+  /** `POST /connections/{id}/sync` fails with a 500 (to test a failed start). */
+  failSync?: boolean;
+  /** `POST /connections` fails with a 500 (the bank was never reached). */
+  failConnections?: boolean;
+  /** The challenge answer is refused with a 422 (a wrong or expired code). */
+  rejectAnswer?: boolean;
   connectors: Connector[];
   /** The signed-in member's bank connections. */
   connections: Connection[];
@@ -105,6 +111,18 @@ export const ENABLE_BANKING_CONNECTOR: Connector = {
     declared('aspsp_name', 'Bank name', 'text'),
     declared('aspsp_country', 'Bank country (ISO 3166-1 alpha-2)', 'text'),
     declared('private_key', 'Application private key (PEM)', 'signing_key'),
+  ],
+};
+
+/** Trade Republic's declared fields; its flow adds the country choice. */
+export const TRADE_REPUBLIC: Connector = {
+  id: 'trade-republic',
+  display_name: 'Trade Republic',
+  setup_flow: 'trade-republic',
+  stability: 'experimental',
+  credential_fields: [
+    declared('phone', 'Phone number', 'text'),
+    declared('pin', 'PIN', 'secret'),
   ],
 };
 
@@ -290,11 +308,17 @@ export function installFakeApi(state: FakeState) {
     };
   };
 
-  const budgetRows = (budget: Budget, year: number, month: number): Transaction[] => {
+  const budgetRows = (
+    budget: Budget,
+    year: number,
+    month: number,
+  ): Transaction[] => {
     const prefix = `${year}-${String(month).padStart(2, '0')}`;
     return Object.entries(state.transactions)
       .filter(([accountId]) =>
-        state.access[accountId]?.some((entry) => entry.user_id === state.session),
+        state.access[accountId]?.some(
+          (entry) => entry.user_id === state.session,
+        ),
       )
       .flatMap(([, rows]) => rows)
       .filter(
@@ -550,8 +574,7 @@ export function installFakeApi(state: FakeState) {
       state.rules.push(rule);
       return json(201, rule);
     }
-    const ruleMatch =
-      /^\/rules\/([^/]+)(\/preview|\/apply)?$/.exec(path);
+    const ruleMatch = /^\/rules\/([^/]+)(\/preview|\/apply)?$/.exec(path);
     if (ruleMatch) {
       const [, ruleId = '', action = ''] = ruleMatch;
       const rule = state.rules.find((r) => r.id === ruleId);
@@ -629,11 +652,7 @@ export function installFakeApi(state: FakeState) {
       if (category.kind !== 'expense') {
         return error(422, 'not_an_expense_category');
       }
-      if (
-        state.budgets.some(
-          (budget) => budget.category.id === category.id,
-        )
-      ) {
+      if (state.budgets.some((budget) => budget.category.id === category.id)) {
         return error(409, 'conflict');
       }
       const currency = String(b.currency ?? 'EUR');
@@ -662,8 +681,9 @@ export function installFakeApi(state: FakeState) {
       state.budgets.push(budget);
       return json(201, budgetView(budget, year, month));
     }
-    const budgetTransactionsMatch =
-      /^\/budgets\/([^/]+)\/transactions$/.exec(path);
+    const budgetTransactionsMatch = /^\/budgets\/([^/]+)\/transactions$/.exec(
+      path,
+    );
     if (method === 'GET' && budgetTransactionsMatch) {
       const budget = state.budgets.find(
         (candidate) => candidate.id === budgetTransactionsMatch[1],
@@ -973,9 +993,7 @@ function handleConnections(
     state.applications.push(application);
     return json(201, application);
   }
-  const applicationAspsps = /^\/bank-applications\/([^/]+)\/aspsps$/.exec(
-    path,
-  );
+  const applicationAspsps = /^\/bank-applications\/([^/]+)\/aspsps$/.exec(path);
   if (method === 'POST' && applicationAspsps) {
     const application = state.applications.find(
       (candidate) => candidate.id === applicationAspsps[1],
@@ -1034,6 +1052,7 @@ function handleConnections(
     return json(200, state.connections);
   }
   if (method === 'POST' && path === '/connections') {
+    if (state.failConnections) return error(500, 'connection_failed');
     const connector = state.connectors.find((c) => c.id === b.connector_id);
     if (!connector) return error(422, 'unknown_connector');
     const credential = JSON.parse(String(b.credential)) as Record<
@@ -1082,6 +1101,7 @@ function handleConnections(
   }
   const challengeMatch = /^\/challenges\/([^/]+)\/answer$/.exec(path);
   if (method === 'POST' && challengeMatch) {
+    if (state.rejectAnswer) return error(422, 'invalid_answer');
     const connection = state.connections.find(
       (c) => c.challenge?.id === challengeMatch[1],
     );
@@ -1151,6 +1171,7 @@ function handleConnections(
     return json(204);
   }
   if (method === 'POST' && rest === '/sync') {
+    if (state.failSync) return error(500, 'sync_failed');
     if (connection.active_job?.status === 'running') {
       return error(409, 'sync_conflict');
     }

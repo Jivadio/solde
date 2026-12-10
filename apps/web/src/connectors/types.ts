@@ -15,6 +15,10 @@ export interface ConnectionFlowProps {
   onBusy: (busy: boolean) => void;
   /** Close the dialog: the flow, and any secret it held, is dropped. */
   onClose: () => void;
-  /** The new connection: start its first sync. */
-  onConnected: (connectionId: string) => void;
+  /**
+   * The new connection: start its first sync. A flow that keeps the dialog
+   * open (to answer a security check there) awaits it and shows its failure
+   * inside the dialog; the others call it and close.
+   */
+  onConnected: (connectionId: string) => Promise<unknown>;
 }

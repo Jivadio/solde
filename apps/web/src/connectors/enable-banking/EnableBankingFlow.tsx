@@ -179,7 +179,9 @@ function EnableBankingFields({
       await queryClient.invalidateQueries({
         queryKey: connectionsQuery.queryKey,
       });
-      onConnected(connection.id);
+      void onConnected(connection.id).catch(() => {
+        // The Banks screen shows the failed first sync on the new card.
+      });
     },
   });
 

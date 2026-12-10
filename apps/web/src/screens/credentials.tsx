@@ -12,6 +12,7 @@ const KNOWN_FIELDS = [
   'username',
   'password',
   'pin',
+  'phone',
   'phone_number',
   'aspsp_name',
   'aspsp_country',

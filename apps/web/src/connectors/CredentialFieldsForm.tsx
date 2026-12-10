@@ -86,10 +86,11 @@ export function CredentialFieldsForm({
       await queryClient.invalidateQueries({
         queryKey: connectionsQuery.queryKey,
       });
-      onConnected(connection.id);
+      void onConnected(connection.id).catch(() => {
+        // The Banks screen shows the failed first sync on the new card.
+      });
     },
   });
-
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const form = event.currentTarget;
