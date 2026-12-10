@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/Jivadio/solde/compare/v0.3.0...v0.4.0) (2026-12-10)
+
+
+### Features
+
+* **budgets:** add recurring monthly budgets ([#123](https://github.com/Jivadio/solde/issues/123)) ([f788d59](https://github.com/Jivadio/solde/commit/f788d592a4d7ac55ad35ec4e74017ee8a5647222))
+* **categorization:** add rules from real transactions ([#49](https://github.com/Jivadio/solde/issues/49)) ([#120](https://github.com/Jivadio/solde/issues/120)) ([296d949](https://github.com/Jivadio/solde/commit/296d94947824c74a450810c2bcd4f8c0bd8c635e))
+* **connections:** declare connector setup flows ([#132](https://github.com/Jivadio/solde/issues/132)) ([e4061ed](https://github.com/Jivadio/solde/commit/e4061ed6cced35e58fa1125e94951ecdf5cb99ba))
+* **connectors:** add the Banque Populaire connector and unattended re-login ([#127](https://github.com/Jivadio/solde/issues/127)) ([f577542](https://github.com/Jivadio/solde/commit/f5775425b34b95b81b3058fd89af445c123574b4))
+* **connectors:** add the Trade Republic connector and portfolio valuation ([#128](https://github.com/Jivadio/solde/issues/128)) ([8e3bab5](https://github.com/Jivadio/solde/commit/8e3bab52c6db9ac019f6d38333c3970acc8435fc)), closes [#55](https://github.com/Jivadio/solde/issues/55)
+* flat household and personal budget categories ([#119](https://github.com/Jivadio/solde/issues/119)) ([784b848](https://github.com/Jivadio/solde/commit/784b848a4e4069c2399af88f28e08b37d473c8e6))
+* **storage:** detect internal transfers without leaking the hidden side ([#122](https://github.com/Jivadio/solde/issues/122)) ([f1791f7](https://github.com/Jivadio/solde/commit/f1791f7ce8f607279f09fbfbbd6ba07d99df9c3a))
+* **transactions:** list every visible transaction with filters ([#124](https://github.com/Jivadio/solde/issues/124)) ([725f4d5](https://github.com/Jivadio/solde/commit/725f4d539d214a6eb957c2d01c7f57d3042f57d1))
+
 ## [0.3.0](https://github.com/Jivadio/solde/compare/v0.1.0...v0.3.0) (2026-12-04)
 
 
