@@ -139,14 +139,19 @@ mod tests {
     }
 
     /// A fake password of `len` random digits: no literal credentials in the
-    /// code.
+    /// code. The length only bounds the loop and never flows into the value
+    /// (CodeQL reads a literal reaching a password as a hard-coded one).
     fn fake_digits(len: usize) -> String {
         let mut digits = String::new();
         while digits.len() < len {
             let random = solde_connector_sdk::crypto::uuid_v4().expect("random");
-            digits.extend(random.chars().filter(char::is_ascii_digit));
+            for digit in random.chars().filter(char::is_ascii_digit) {
+                if digits.len() >= len {
+                    break;
+                }
+                digits.push(digit);
+            }
         }
-        digits.truncate(len);
         digits
     }
 
