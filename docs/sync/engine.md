@@ -104,6 +104,61 @@ A connector gets a `LoginContext`:
   connector that would need strong authentication returns
   `ConnectorError::ScaRequired` before sending anything, and the job goes to
   `needs_user_action`.
+- **Unattended re-login** (ADR-0005), a narrow exception for a `scheduled`
+  job only, see [Unattended re-login](#unattended-re-login-adr-0005). Still no
+  interaction; it adds the identifier and password, and lets one password
+  submit through.
+
+## Unattended re-login (ADR-0005)
+
+A bank whose session cannot outlive a schedule, but that stops asking for a
+second factor once a device is trusted, may log in again without the owner.
+The engine builds the re-login context only when **all** of these hold:
+
+1. the job's trigger is `scheduled` (never `mcp`, never an API token);
+2. the connector's manifest declares `Capabilities::unattended_relogin`;
+3. the owner opted in on that connection
+   (`SyncEngine::set_unattended_relogin`), so its re-login secret exists;
+4. the job holds no re-login marker yet.
+
+Whether the bank trusts the device (a device identity in the saved session)
+and what it announces as the next step are the connector's to check, at each
+run. The connector reads the announcement with **unmarked** requests only;
+if anything but the password alone is announced it returns `ScaRequired`
+before the password (`needs_user_action`, nothing reaches the owner's phone,
+and re-login stays on). Otherwise it records that fact on the context
+(`record_password_only_step`), and the context lets **one** marked request
+through: the password submit. Every other marked request, before or after,
+is refused (`ScaRequired`).
+
+The budget is one submit per job, retries and reclaims included, kept by a
+**write-ahead marker** on the job (`sync_jobs.relogin_marker`, schema v19),
+written by `Store::mark_sync_job_relogin` as its own write, fenced by the
+job's token, outside the run:
+
+- `sent` is committed before the submit leaves; if that write fails or the
+  token moved, the submit is refused and nothing is sent (a store error is
+  retried as usual: no attempt was spent);
+- `accepted` is committed when the connector recognises the bank's answer as
+  a success (`record_password_accepted`), before it uses the new session.
+
+| End of the run | Job | Re-login |
+|---|---|---|
+| success, `accepted` committed | as usual (later errors follow the retry table; retries reuse the session, never a second password) | stays on |
+| second factor announced before the password | `needs_user_action` | stays on |
+| second factor after the password (`ScaRequired`) | `needs_user_action` | switched off, secret erased |
+| password refused (`AuthFailed`) | failed | switched off, secret erased |
+| anything else after the submit (`Network`, `RateLimited`, an unrecognised answer, `accepted` not committed) | failed, **no retry** | switched off, secret erased |
+| job reclaimed or retried with `sent` but not `accepted` | failed, nothing sent | switched off, secret erased |
+| job reclaimed or retried with `accepted` | plain unattended (reuses the saved session) | stays on |
+
+The re-login secret is its own sealed blob (`bank_connections.sealed_relogin`,
+the `relogin` AAD domain, see [Where the credentials live](#where-the-credentials-live)).
+The opt-in is not exposed through the API, MCP or the web app yet: only the
+engine method exists, and its caller must offer it to the owner in a browser
+session only. No connector shipped to users declares the capability yet: a
+connector may only once its study proved ADR-0005 § 5's three facts. Fake Bank
+declares it to show and test the flow.
 
 `needs_user_action` stays active: it blocks new jobs for the connection,
 schedule ticks included. The next unattended trigger finds that job instead of
@@ -175,6 +230,7 @@ most three retries**, then fails.
 | `Network` | retry (backoff above), then failed |
 | `RateLimited { retry_after }` | retry after that delay (capped at 6 h, or the backoff when absent), then failed: the delay says *when*, never whether |
 | `ScaRequired`, `SessionExpired` (unattended) | `needs_user_action`, no OTP, no automatic retry |
+| any error after an unattended re-login's password submit without a recorded success | see [Unattended re-login](#unattended-re-login-adr-0005): failed without retry, except `ScaRequired` (`needs_user_action`) |
 | `OtpRejected`, `ChallengeCancelled`, `ChallengeTimeout`, `CallbackRejected` | `needs_user_action` (the owner must act again) |
 | `AuthFailed`, `Broken`, `Unsupported` | failed, no retry |
 | any future variant | failed (fail closed) |
@@ -196,7 +252,22 @@ envelope, see `docs/adr/0002-crypto-rotation.md`):
   string (the fake bank's `{"username": ..., "password": ...}`), sealed under
   the `credentials` AAD domain;
 - `sealed_session`: the connector's `SessionBlob` bytes, sealed under the
-  `session` domain.
+  `session` domain;
+- `sealed_relogin` (schema v19, usually empty): the re-login secret of
+  ADR-0005, only the identifier and password copied from the credential when
+  the owner opted in, sealed under the `relogin` domain and bound to the
+  connection id. A re-login blob cannot be swapped with, or opened as, any
+  other sealed value. It is opened on its own path, for a scheduled re-login
+  only: an unattended run never opens `credentials` to log in. Never
+  returned by the facade, the API or MCP (only whether it is set:
+  `SyncEngine::unattended_relogin_enabled`), never logged. It is erased (set
+  back to empty) when the owner turns the option off, replaces the
+  credential (`Store::set_connection_credentials` clears it in the same
+  write), switches the bank to Enable Banking (`Store::set_connection_source`
+  clears it in the same write, whatever route asked for the switch), when a
+  re-login attempt fails (see above), and dropped with the connection. A key
+  rotation re-seals it like every other row (`Vault::needs_reseal`, then
+  `Vault::reseal` with the `relogin` domain).
 
 A **shared bank application** (`bank_applications`) holds the fields common to
 several connections (in Enable Banking the application id and its signing
@@ -215,7 +286,7 @@ connections; existing connections are never attached by the migration.
 
 The session is persisted as soon as a login succeeds, so the next unattended
 run reuses it without any credential and without any 2FA. Credentials are
-opened only for an interactive run.
+opened only for an interactive run (and, for a re-login, its own blob only).
 
 A connector that authenticates its requests with a **key** rather than a login
 (future Enable Banking) declares that field as `CredentialKind::SigningKey`.

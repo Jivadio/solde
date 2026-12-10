@@ -245,6 +245,9 @@ pub struct NewConnection {
 pub struct ConnectionSecrets {
     pub sealed_credentials: String,
     pub sealed_session: Option<String>,
+    /// The re-login secret (ADR-0005), sealed under its own domain; `None`
+    /// while the owner has not opted in.
+    pub sealed_relogin: Option<String>,
 }
 
 /// A bank application to create: one set of application credentials an owner
@@ -327,6 +330,19 @@ pub struct SyncJob {
     pub next_attempt_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub finished_at: Option<Timestamp>,
+    /// The write-ahead marker of an unattended re-login's password submit
+    /// (ADR-0005 § 2), if the job ever sent one.
+    pub relogin: Option<ReloginMarker>,
+}
+
+/// How far a job's one unattended password submit went. Never reset: once
+/// set, the job never sends the password again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloginMarker {
+    /// Committed before the submit left; the bank's answer is unknown.
+    Sent,
+    /// The bank's answer was recognised as a success.
+    Accepted,
 }
 
 /// A sync job to record. Creation is idempotent per connection: while an

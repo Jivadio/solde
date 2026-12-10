@@ -27,10 +27,10 @@ use crate::codec::{
     category_color_from_text, category_kind_from_text, category_source_from_text,
     category_source_to_text, claim_status_from_text, claim_status_to_text, date_from_db,
     date_to_db, job_status_from_text, job_status_to_text, permission_from_text, permission_to_text,
-    role_from_text, role_to_text, rule_match_from_text, source_state_from_text,
-    source_state_to_text, status_from_text, status_to_text, sync_source_from_text,
-    sync_source_to_text, terms_from_text, terms_to_text, trigger_kind_from_text,
-    trigger_kind_to_text,
+    relogin_marker_from_text, relogin_marker_to_text, role_from_text, role_to_text,
+    rule_match_from_text, source_state_from_text, source_state_to_text, status_from_text,
+    status_to_text, sync_source_from_text, sync_source_to_text, terms_from_text, terms_to_text,
+    trigger_kind_from_text, trigger_kind_to_text,
 };
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{
@@ -39,8 +39,8 @@ use crate::model::{
     IncomingQuote, IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim,
     NewAccountSource, NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule,
     NewCategory, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
-    NewUser, Position, Quote, RuleChanges, Session, SyncJob, SyncJobLease, SyncJobOutcome,
-    SyncSchedule, Timestamp, TransferLink, UserCredentials,
+    NewUser, Position, Quote, ReloginMarker, RuleChanges, Session, SyncJob, SyncJobLease,
+    SyncJobOutcome, SyncSchedule, Timestamp, TransferLink, UserCredentials,
 };
 use crate::overrides::{Dialect, truncate};
 use crate::store::{
@@ -170,7 +170,7 @@ macro_rules! select {
 macro_rules! sync_job_columns {
     () => {
         "id, connection_id, household_id, requested_by, trigger_kind, status, attempts, \
-         lease_expires_at, next_attempt_at, created_at, finished_at"
+         lease_expires_at, next_attempt_at, created_at, finished_at, relogin_marker"
     };
 }
 macro_rules! sync_schedule_columns {
@@ -567,6 +567,11 @@ where
             next_attempt_at: Self::get_opt_ts(row, "next_attempt_at")?,
             created_at: Self::get_ts(row, "created_at")?,
             finished_at: Self::get_opt_ts(row, "finished_at")?,
+            relogin: row
+                .try_get::<Option<String>, _>("relogin_marker")?
+                .as_deref()
+                .map(relogin_marker_from_text)
+                .transpose()?,
         })
     }
 
@@ -2556,7 +2561,8 @@ where
         id: ConnectionId,
     ) -> Result<Option<ConnectionSecrets>, StoreError> {
         let row = sqlx::query(
-            "SELECT sealed_credentials, sealed_session FROM bank_connections WHERE id = $1",
+            "SELECT sealed_credentials, sealed_session, sealed_relogin \
+             FROM bank_connections WHERE id = $1",
         )
         .bind(Self::id(id.as_u128()))
         .fetch_optional(&self.reader)
@@ -2565,6 +2571,7 @@ where
             Ok(ConnectionSecrets {
                 sealed_credentials: row.try_get("sealed_credentials")?,
                 sealed_session: row.try_get("sealed_session")?,
+                sealed_relogin: row.try_get("sealed_relogin")?,
             })
         })
         .transpose()
@@ -2588,12 +2595,29 @@ where
         id: ConnectionId,
         sealed_credentials: String,
     ) -> Result<bool, StoreError> {
-        let result =
-            sqlx::query("UPDATE bank_connections SET sealed_credentials = $1 WHERE id = $2")
-                .bind(sealed_credentials)
-                .bind(Self::id(id.as_u128()))
-                .execute(&self.writer)
-                .await?;
+        // The re-login secret was copied from the old credential: erase it
+        // in the same write (ADR-0005 § 4).
+        let result = sqlx::query(
+            "UPDATE bank_connections SET sealed_credentials = $1, sealed_relogin = NULL \
+             WHERE id = $2",
+        )
+        .bind(sealed_credentials)
+        .bind(Self::id(id.as_u128()))
+        .execute(&self.writer)
+        .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn set_connection_relogin(
+        &self,
+        id: ConnectionId,
+        sealed_relogin: Option<String>,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE bank_connections SET sealed_relogin = $1 WHERE id = $2")
+            .bind(sealed_relogin)
+            .bind(Self::id(id.as_u128()))
+            .execute(&self.writer)
+            .await?;
         Ok(DB::rows_affected(&result) > 0)
     }
 
@@ -2647,11 +2671,17 @@ where
         id: ConnectionId,
         source: SyncSourceKind,
     ) -> Result<bool, StoreError> {
-        let result = sqlx::query("UPDATE bank_connections SET sync_source = $1 WHERE id = $2")
-            .bind(sync_source_to_text(source).to_owned())
-            .bind(Self::id(id.as_u128()))
-            .execute(&self.writer)
-            .await?;
+        // Leaving the direct source erases the re-login secret in the same
+        // write (ADR-0005 § 4): its scheduled syncs stop.
+        let result = sqlx::query(
+            "UPDATE bank_connections SET sync_source = $1, \
+             sealed_relogin = CASE WHEN $1 = 'direct' THEN sealed_relogin ELSE NULL END \
+             WHERE id = $2",
+        )
+        .bind(sync_source_to_text(source).to_owned())
+        .bind(Self::id(id.as_u128()))
+        .execute(&self.writer)
+        .await?;
         Ok(DB::rows_affected(&result) > 0)
     }
 
@@ -3465,6 +3495,37 @@ where
         .bind(job_status_to_text(SyncJobStatus::Running).to_owned())
         .execute(&self.writer)
         .await?;
+        Ok(DB::rows_affected(&result) > 0)
+    }
+
+    async fn mark_sync_job_relogin(
+        &self,
+        lease: &SyncJobLease,
+        marker: ReloginMarker,
+    ) -> Result<bool, StoreError> {
+        // `Sent` needs no marker yet, `Accepted` needs `Sent`: a marker never
+        // goes back, so a job never sends the password twice.
+        let sql = match marker {
+            ReloginMarker::Sent => {
+                "UPDATE sync_jobs SET relogin_marker = $1, updated_at = $2 \
+                 WHERE id = $3 AND fencing_token = $4 AND worker = $5 AND status = $6 \
+                 AND relogin_marker IS NULL"
+            }
+            ReloginMarker::Accepted => {
+                "UPDATE sync_jobs SET relogin_marker = $1, updated_at = $2 \
+                 WHERE id = $3 AND fencing_token = $4 AND worker = $5 AND status = $6 \
+                 AND relogin_marker = 'sent'"
+            }
+        };
+        let result = sqlx::query(sql)
+            .bind(relogin_marker_to_text(marker).to_owned())
+            .bind(Self::ts(now()))
+            .bind(Self::id(lease.job.id.as_u128()))
+            .bind(i64::try_from(lease.token).map_err(|_| StoreError::Corrupt("fencing token"))?)
+            .bind(lease.worker.clone())
+            .bind(job_status_to_text(SyncJobStatus::Running).to_owned())
+            .execute(&self.writer)
+            .await?;
         Ok(DB::rows_affected(&result) > 0)
     }
 

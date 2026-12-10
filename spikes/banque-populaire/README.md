@@ -17,9 +17,15 @@ The deliverable of the spike is the report:
 | Accounts (synthesis: families, PFM ids, cards, amounts) | `probe` | § 4 |
 | Transactions: page size, depth, total count, fields, codes, amount parsing | `probe [--deep]` | § 4 |
 | Is the saved session usable without any credential (idle / absolute expiry)? | `reuse` | § 2.3 |
-| Password-only re-login on the trusted device, and does the server announce an SCA **before** the password is sent? | `relogin` | § 2.4 |
-| Are keypad images stable per digit across sessions? | `login`, `relogin` (hashes) | § 2.4 |
+| Password-only re-login on the trusted device | `relogin` | § 2.4 |
+| Fact 1 — does the server announce a second factor **before** the password is sent? | `precheck [--new-device]`, `login --new-device`, then `report` | § 4.5, § 7 |
+| Fact 2 — are keypad images stable per digit across sessions? | `precheck` (×N), then `report` | § 4.5, § 7 |
+| Fact 3 — how long does the device trust last after a Sécur'Pass? | `relogin` at +1 d, +7 d, +30 d, +90 d, then `report` | § 4.5, § 7 |
 | Token lifetime, refresh token, `amr` of the id_token | every command that mints a token | § 2.3 |
+
+The three facts are the conditions of the conditional go (S2 § 0), which the
+maintainer chose to pursue on 2026-12-08 (issue #56: amend the `Unattended`
+rule by ADR). The protocol to run them is § 7 of the report.
 
 ## Before the first run
 
@@ -60,6 +66,13 @@ cargo run -- reuse                  # e.g. after 5 min, 15 min, 1 h, 5 h
 
 # 4. Later still (hours, days): password-only login on the same device.
 cargo run -- relogin                # stops BEFORE the password if more than a password is announced
+
+# 5. Any time: what does the first step announce? No password is ever sent.
+cargo run -- precheck               # on the saved device and cookies
+cargo run -- precheck --new-device  # as a device the bank has never seen
+
+# 6. Read the journal: the three facts of the conditional go.
+cargo run -- report
 ```
 
 PowerShell:
@@ -72,6 +85,8 @@ cargo run -- login
 cargo run -- probe --deep
 cargo run -- reuse
 cargo run -- relogin
+cargo run -- precheck
+cargo run -- report
 ```
 
 `BP_LOGIN` in an environment variable lands in your shell history
@@ -114,9 +129,77 @@ device, which is how to measure "first login on a device" again.
   a **safety stop**: if the first step announces anything but a single
   `PASSWORD` factor — another factor, a polling validation, an SCA-like phase,
   a filled notification context, an unknown callback — the password is **not**
-  sent and the probe prints what was announced. If a Sécur'Pass only appears
-  *after* the password, it stops there too, does not wait for it, and says so:
-  that answers "can an unattended run abort before a push?" with a no.
+  sent and the probe prints what was announced. If any step but the password
+  one comes *after* the password (a Sécur'Pass, or a bare confirmation, a
+  polling wait, an unknown callback), it stops there too, does not answer it,
+  and says so: that answers "can an unattended run abort before a push?" with
+  a no.
+- **`precheck`**: the same as `login` up to the **first** step of the
+  `authent` tree (identifier, routing, IAG transaction, first `authenticate`
+  call), then it stops on purpose: it records the factors and SCA signals that
+  step announces and the keypad hashes, and **never** asks for positions or
+  sends a password. Without a flag it uses the saved device id and cookies;
+  with `--new-device` a fresh device id and an empty jar. Either way the saved
+  session is not changed. It is the cheap way to collect keypads for fact 2,
+  and to see what a device the bank no longer trusts is told before the
+  password. The first `authenticate` call is still marked `triggers_sca()`:
+  if a tree ever starts on a Sécur'Pass, it may push one, and you are there.
+- **`report`**: reads the journal (no network) and prints three Markdown
+  blocks, one per fact, with a verdict each:
+  1. *announced before the password*: **fails** as soon as one run sent the
+     password after a first step that asked for a password and nothing else,
+     and then met any other callbacks step, with or without `factors` (a
+     `PASSWORD` coming back is a wrong password, not a second factor);
+     **holds** when at least one run really met a second factor (a factor
+     other than `PASSWORD` in the first step, a step after the password, or a
+     Sécur'Pass) and every one seen was announced by the first step; **not
+     measured** until then, even if some first steps carried signals. It also
+     says whether the first step of every trusted-device run (a login with no
+     second factor) was free of signals: if not, the signal does not tell a
+     trusted device from an untrusted one;
+  2. *keypad stability*: compares the sets of image hashes of every recorded
+     keypad: the same 10 images every time (in any order) is **stable**, a
+     changed or repeated image is **not stable**; it also counts the images
+     common to every keypad and the distinct key orders;
+  3. *device trust*: per Sécur'Pass and per device, the ages of the logins
+     that needed no second factor, the first one that met a factor again,
+     the longest gap between two trusted logins, and a reading such as
+     "at least 30.0 d (still trusted)". Ages count from the Sécur'Pass. When
+     the trust ended, it also gives the gap just before the end (from the
+     last trusted login, or from the Sécur'Pass when there was none). If that
+     gap is no longer than one the trust already survived, the trust cannot
+     slide with each login: **fixed**, lasting between the last trusted login
+     and the end. Otherwise both readings fit, and the report says **fixed or
+     sliding: undetermined** with both: fixed between the last trusted login
+     and the end, or sliding with a window between the longest gap kept and
+     the gap before the end. For example, trusted logins at +1, +7 and +30
+     days and a second factor at +60 days fit a fixed 45-day trust as well as
+     a sliding 25-day one.
+
+## The journal
+
+`login`, `relogin` and `precheck` each append one entry to
+`.state/journal.json` (`0600`), even when they fail after the first step:
+
+| Field | Holds |
+|---|---|
+| `at` | the time of the run (RFC 3339, UTC) |
+| `command` | `login`, `relogin` or `precheck` |
+| `device` | the first 12 hex characters of SHA-256(`termId`), to tell devices apart |
+| `new_device`, `fresh_cookies` | whether the run started as a new device, or without the saved cookies (`login` always does) |
+| `before_password`, `signals` | the factors and the SCA signals of the first step |
+| `password_sent` | whether the password submit returned (the bank has the password) |
+| `after_password`, `after_signals` | the factors and the SCA signals of the step after the password, if one came; a step with no `factors` still has signals |
+| `ending` | `securpass`, `password_only`, `no_factor`, `stopped_before_password`, `stopped_after_password`, `announced` (precheck) or `failed` |
+| `amr` | the `amr` of the as-ext `id_token`, when the run logged in |
+| `keypad` | the SHA-256 of each keypad image, in the order the bank sent them |
+
+**Never** an identifier, a password, a keypad position, a digit, a cookie or
+a token. The positions you type are used once to build `IDToken1` and
+dropped; without them the image hashes say nothing about the password. The
+`report` prints ages relative to the first entry or to the Sécur'Pass and
+`d1`, `d2`… for devices: never a date or a fingerprint. Keep the journal for
+the whole measurement (90 days); `login --new-device` does not reset it.
 
 ## SDK contract
 
@@ -152,6 +235,9 @@ the hashes below).
   the login time. **No** identifier, password, keypad position or token. The
   IAG session cookie in it opens the account for up to 4 hours: it is a
   credential bundle;
+- `journal.json` (`0600`): one entry per `login`, `relogin` or `precheck`
+  run (see *The journal*): times, protocol codes and image hashes, no
+  credential;
 - `keypad/key-1.png` … `key-10.png` (`0600`, directory `0700`): the last keypad
   the bank sent, for your eyes only.
 
@@ -165,6 +251,8 @@ Remove-Item -Recurse -Force spikes\banque-populaire\.state   # PowerShell
 
 and log out from the bank's web app if you want the session gone server-side.
 Nothing else is written: no fixture, no raw payload, no log file.
+Deleting `.state/` also deletes the journal: copy the `report` output into
+the study first.
 
 ## What it prints
 
@@ -254,10 +342,11 @@ dependencies `crates/connectors/allowed-deps.toml` allows.
 
 | File | Role |
 |---|---|
-| `src/main.rs` | CLI: `login`, `probe`, `reuse`, `relogin` |
+| `src/main.rs` | CLI: `login`, `probe`, `reuse`, `relogin`, `precheck`, `report`; records each login run in the journal |
 | `src/config.rs` | settings from the environment, identifier prompt |
 | `src/client.rs` | SDK `HttpClient` + cookie jar + allow-list + explicit redirects |
-| `src/login.rs` | the IAG flow: routing, generate, ForgeRock tree, Sécur'Pass polling, tokens, `lastConnect`, `getSessionInfo`, silent `sso` mint, the relogin safety stop |
+| `src/login.rs` | the IAG flow: routing, generate, ForgeRock tree, Sécur'Pass polling, tokens, `lastConnect`, `getSessionInfo`, silent `sso` mint, the relogin safety stop, the precheck stop, the run's `LoginTrace` |
+| `src/journal.rs` | the login journal and the three analyses of `report`: announced before the password, keypad stability, device trust windows (with unit tests) |
 | `src/protocol.rs` | pure protocol pieces: config file, callbacks, announced factors and SCA signals, keypad, `IDToken1`, form_post page, id_token claims, PKCE, UUID (with unit tests) |
 | `src/data.rs` | synthesis and PFM page analysers, amount parsing into minor units (with unit tests) |
 | `src/report.rs` | the Markdown blocks |
@@ -277,4 +366,8 @@ cargo test
 No test touches the network, and every test uses obviously fake data: the
 unit tests cover the callbacks, the safety-stop signals, `IDToken1`, the
 form_post page, the id_token claims, PKCE, the cookie jar, the synthesis and
-transaction analysers, amount parsing and the report rendering.
+transaction analysers, amount parsing and the report rendering. The journal
+tests replay fictional runs (fake times, fake device fingerprints, fake image
+hashes) through the three verdicts, check that an entry holds only the fields
+listed above and no device id, that the report prints no date or
+fingerprint, and that the journal file is `0600`.

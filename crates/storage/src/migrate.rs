@@ -19,4 +19,4 @@ pub struct Migration {
 }
 
 /// Highest schema version this binary knows (the last migration).
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;

@@ -3,6 +3,17 @@
 - Status: proposed (draft from plan V1)
 - Date: 2026-11-12
 
+> **Amendment (2026-12-08):** [ADR-0005](0005-unattended-trusted-device-relogin.md)
+> amends the `Unattended` rule below. A scheduled sync may log in again with a
+> stored password, sealed under its own vault domain, on a connection whose
+> owner opted in, for a connector that declares it, on a device the bank
+> already trusts, and only when the bank announces no second factor before
+> the password. It still never starts or answers a 2FA challenge, and MCP and
+> API-token syncs are unchanged. The SDK context and the engine side are
+> built (the owner's opt-in is not exposed in the API yet), and no release
+> enables it for a bank connector before the three conditions of ADR-0005
+> § 5 are proven.
+
 ## Decision
 
 - Modular Rust monolith exposing REST `/api/v1` and MCP (`rmcp`, Streamable HTTP plus a stdio bridge) from a single binary.

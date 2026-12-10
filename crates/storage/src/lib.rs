@@ -48,8 +48,8 @@ pub use model::{
     IncomingQuote, IncomingTransaction, Invitation, InvitationId, NewAccount, NewAccountClaim,
     NewAccountSource, NewApiToken, NewBankApplication, NewBudget, NewCategorizationRule,
     NewCategory, NewConnection, NewInvitation, NewMember, NewSession, NewSyncJob, NewTransaction,
-    NewUser, Position, Quote, RuleChanges, Session, SessionId, SyncJob, SyncJobLease,
-    SyncJobOutcome, SyncSchedule, Timestamp, TransferLink, UserCredentials,
+    NewUser, Position, Quote, ReloginMarker, RuleChanges, Session, SessionId, SyncJob,
+    SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransferLink, UserCredentials,
 };
 pub use solde_core_domain::SyncJobId;
 pub use solde_core_domain::{AccountClaimId, BankApplicationId, ClaimStatus};

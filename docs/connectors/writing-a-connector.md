@@ -172,6 +172,55 @@ Data rules:
   `ctx.challenge` always returns `ScaRequired`. A connector therefore cannot
   start a password login, the usual OTP trigger, by construction.
 
+**Trusted-device re-login (implemented in the SDK and the engine; no bank
+connector declares it yet: Banque Populaire implements it behind a switch that
+stays off until its study proves the activation facts).**
+[ADR-0005](../adr/0005-unattended-trusted-device-relogin.md) amends the
+Unattended rule for banks whose session cannot outlive a schedule (Banque
+Populaire, [S2](../spikes/S2-banque-populaire.md)). It adds a third context,
+**unattended re-login**: credentials (identifier and password, from their own
+sealed blob) but still no interaction. The engine builds it only for a
+scheduled sync, of a connector whose manifest declares the capability, on a
+connection whose owner opted in, when the saved session carries a device
+identity the bank already trusts. Never for MCP or API-token syncs.
+
+You declare it with `Capabilities::none()....with_unattended_relogin()`, and
+recognise the context with `ctx.is_relogin()` (it is also
+`ctx.is_unattended()`, and `ctx.credentials()` is `Some` with the identifier
+and password only). Fake Bank's `relogin` is the reference. In that context
+your connector:
+
+- reads the bank's announced next step, with requests **not** marked
+  `triggers_sca()`, **before** sending the password, and returns
+  `ScaRequired` without sending the password if it names more than the
+  password alone (or if reading it needs a marked request);
+- sends the password submit as the **only** marked request the context lets
+  through: recording on the context that the next step is the password alone
+  (`ctx.record_password_only_step()`) lets exactly **one** password submit
+  through `ctx.send` per job, the engine's
+  retries and a reclaim after a restart included (the engine records
+  "password sent" on the job before the submit leaves, and refuses the submit
+  if it cannot);
+- records on the context that the bank accepted the password, as soon as it
+  recognises the answer as a success (`ctx.record_password_accepted().await?`),
+  and stops if that fails;
+- stops at once with `ScaRequired` if a second factor shows up after the
+  password, and with `AuthFailed` if the password is refused: a wrong attempt
+  can lock the user's online access;
+- knows that any other answer to the password submit (`Network`,
+  `RateLimited`, an answer it does not recognise), or a run aborted before
+  the success was recorded, ends the job without retry and switches re-login
+  off, as a refusal does: the engine never sends the password a second time
+  on its own. Once the submit is accepted, later errors follow the normal
+  retry table, and those retries reuse the opened session with no second
+  submit;
+- proves, in its `protocol.md`, the three facts of
+  [ADR-0005 § 5](../adr/0005-unattended-trusted-device-relogin.md#5-activation-the-three-conditions-of-the-conditional-go)
+  before the capability is enabled in a release.
+
+A connector that does not declare the capability never gets this context:
+its unattended context holds no credentials, as described above.
+
 **Redirect consent** (Enable Banking style) is available in the SDK: the
 app gives an interactive context a `RedirectTarget` (its callback URL and a
 single-use `state`). Build the consent URL from `ctx.redirect_target()`, ask
@@ -229,10 +278,18 @@ List every OTP trigger of your bank in its `protocol.md`.
   `http://`, caps responses at 16 MiB, does not follow redirects (you see the
   `3xx`), turns `429` into `RateLimited`, and calls the connection's
   `RateLimiter`. Modes: `Live`, `Replay(FixtureSet)` and `Record`.
-- **Cookies**: there is no cookie jar yet. Read `set-cookie` with
+- **Cookies**: there is no cookie jar in the SDK. Read `set-cookie` with
   `response.header_all("set-cookie")`, keep the `name=value` pairs you need in
   your `SessionBlob`, and send them with `.header("cookie", ..)`. After a
-  browser login, `BrowserState::cookie_header(host)` builds that header.
+  browser login, `BrowserState::cookie_header(host)` builds that header. A
+  login that bounces across several hosts (Banque Populaire's) keeps a small
+  jar of its own with domain, path and expiry matching
+  (`banque-populaire/src/session.rs`).
+- **Crypto and waiting**: `solde_connector_sdk::crypto` gives SHA-256, random
+  values (`random_token`, `uuid_v4`), base64 and an OAuth PKCE pair (`Pkce`),
+  so a connector needs no crypto crate of its own; `solde_connector_sdk::sleep`
+  waits between two polls (an app approval) at the interval the bank
+  announces.
 - **Request signing**: a bank that authenticates each call with a key (an
   aggregator's application key, say) declares that field as
   `CredentialKind::SigningKey`. The app opens it for every sync, unattended
@@ -311,7 +368,9 @@ Tests replay JSON fixtures (format in the `solde_connector_sdk::http` docs):
 one file per request, matched on method, path and query, served once each in
 file-name order (strict: running out is an error). Group them by scenario
 (`day1/`, `expired/`...) and overlay scenarios with `testkit::replay_env`.
-`FixtureSet::ignore_query_params` drops cache-busters from the match, and a
+`FixtureSet::ignore_query_params` drops cache-busters from the match
+(`testkit::replay_env_ignoring` builds the environment with it, for the random
+`state`, `nonce` or PKCE challenge a login puts in a URL), and a
 hand-written `body_sha256` tells apart two POSTs to the same URL.
 
 To capture real responses, run your connector locally in Record mode
@@ -371,6 +430,14 @@ Copy `crates/connectors/fake-bank/tests/connector.rs` and keep each check:
 - identical twins kept (`assert_twins_preserved`) and ids stable across runs
   (`assert_ids_stable`);
 - a pending transaction becoming booked (`assert_pending_became_booked`);
+- if you declare `unattended_relogin`: `testkit::login_relogin` with a
+  `RecordingLedger` (it checks no challenge, no refused marked request, at
+  most one password submit and its marker first) for an expired session (one
+  submit, accepted), a second factor announced (no submit), one after the
+  password (`ScaRequired`), a refused password (`AuthFailed`), a ledger that
+  cannot commit a marker (`RecordingLedger::refusing_sent` /
+  `refusing_accepted`), no trusted device (nothing sent), and the canary in
+  the logs;
 - edge cases: an empty page, broken pagination, an unknown currency, a
   rejected code.
 

@@ -19,9 +19,9 @@ default = [
 ]
 # Dev/demo only.
 bank-fake = ["dep:solde-connector-fake-bank"]
-# `enable-banking` and `trade-republic` are registered (see src/lib.rs);
-# `banque-populaire` and `banque-postale` are placeholders that do not
-# implement a connector yet and register nothing.
+# `enable-banking`, `banque-populaire` and `trade-republic` are registered
+# (see src/lib.rs); `banque-postale` is a placeholder that does not implement
+# a connector yet and registers nothing.
 bank-enable-banking = ["dep:solde-connector-enable-banking"]
 bank-trade-republic = ["dep:solde-connector-trade-republic"]
 bank-banque-populaire = ["dep:solde-connector-banque-populaire"]

@@ -22,6 +22,11 @@
 //!   request alone (ADR-0001).
 //! - Every job state change, challenge and source notice is published on the
 //!   [`EventBus`] for the connection owner only.
+//! - A scheduled job may log in again with a password only under ADR-0005:
+//!   the connector declares it, the owner opted in for that connection, and
+//!   the job holds no re-login marker. The password comes from its own sealed
+//!   blob (`relogin` domain), is submitted at most once per job behind a
+//!   write-ahead marker, and any outcome but a recognised success erases it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -32,8 +37,8 @@ use chrono::Utc;
 use solde_connector_sdk::http::{HttpClient, HttpConfig, Url};
 use solde_connector_sdk::{
     BankConnector, ChallengeResponse, Clock, ConnectorEnv, ConnectorError, ConnectorManifest,
-    CredentialKind, CredentialSet, LoginContext, LoginOutcome, RedirectTarget, RequestSigner,
-    RsaSigner, SecretString, SessionBlob, Stability, Tz,
+    CredentialKind, CredentialSet, LoginContext, LoginOutcome, RedirectTarget, ReloginLedger,
+    RequestSigner, RsaSigner, SecretString, SessionBlob, Stability, Tz, async_trait,
 };
 use solde_core_domain::{
     AccountId, Action, BankApplicationId, Connection, ConnectionId, Permission, SourceState,
@@ -43,7 +48,7 @@ use solde_secrets::{MasterKey, Sealed, Vault};
 use solde_services::{
     AccountChanges, BankApplication, ClaimDisposition, ConnectionSecrets, ConnectionSourceState,
     NewAccount, NewAccountClaim, NewAccountSource, NewBankApplication, NewConnection, NewSyncJob,
-    Store, StoreError, SyncJob, SyncJobLease, SyncJobOutcome, Timestamp,
+    ReloginMarker, Store, StoreError, SyncJob, SyncJobLease, SyncJobOutcome, Timestamp,
 };
 use solde_sync_facade::{
     ActionReason, AspspInfo, ChallengeIntake, ChallengeView, ConnectionDirectory, ConnectorInfo,
@@ -71,6 +76,9 @@ const CREDENTIALS_DOMAIN: &[u8] = b"credentials";
 const SESSION_DOMAIN: &[u8] = b"session";
 /// AAD domain for a shared bank application's credentials.
 const APPLICATION_DOMAIN: &[u8] = b"application";
+/// AAD domain for the re-login secret of ADR-0005 (identifier and password
+/// only), so it can never be swapped with, or opened as, any other blob.
+const RELOGIN_DOMAIN: &[u8] = b"relogin";
 /// The longest a `RateLimited` delay is honoured before a retry.
 const MAX_RATE_LIMIT_DELAY: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -232,6 +240,10 @@ pub enum SyncError {
     Gone,
     /// Another worker took the job over: this run was cancelled.
     LeaseLost,
+    /// An unattended re-login's password submit went out, and no success
+    /// was recorded for it (ADR-0005 § 3): the attempt is spent, the job
+    /// ends without retry and the connection's re-login is switched off.
+    ReloginUnconfirmed,
 }
 
 impl fmt::Display for SyncError {
@@ -243,6 +255,9 @@ impl fmt::Display for SyncError {
             Self::Invalid(what) => write!(f, "the bank data does not map: {what}"),
             Self::Gone => f.write_str("the connection or job is gone"),
             Self::LeaseLost => f.write_str("another worker took the job over"),
+            Self::ReloginUnconfirmed => {
+                f.write_str("the unattended re-login was not confirmed by the bank")
+            }
         }
     }
 }
@@ -339,6 +354,97 @@ impl SyncEngine {
 
     pub fn config(&self) -> &SyncConfig {
         &self.config
+    }
+
+    // --- Unattended re-login (ADR-0005) ---------------------------------
+
+    /// Turns unattended re-login on or off for one of `requester`'s
+    /// connections.
+    ///
+    /// On: the connector must declare
+    /// [`solde_connector_sdk::Capabilities::unattended_relogin`]
+    /// ([`FacadeError::Invalid`] otherwise) and the connection must be its
+    /// bank's active source ([`FacadeError::Conflict`] otherwise). The
+    /// connection's credential is opened, its identifier and password (every
+    /// field but a signing key) copied and sealed under the `relogin` domain.
+    /// No sync runs: whether the bank trusts the device is checked at each
+    /// scheduled run. Off: the secret is erased.
+    ///
+    /// The caller must only offer this to the owner in a browser session,
+    /// never through an API token or MCP (ADR-0005 § 1.2). Another member
+    /// gets [`FacadeError::NotFound`].
+    pub async fn set_unattended_relogin(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+        enabled: bool,
+    ) -> Result<(), FacadeError> {
+        let connection = self.owned(requester, connection).await?;
+        let sealed = if enabled {
+            let manifest = self
+                .connectors
+                .manifest(&connection.connector_id)
+                .filter(|manifest| manifest.capabilities.unattended_relogin)
+                .ok_or(FacadeError::Invalid)?;
+            self.refuse_inactive(&connection).await?;
+            let secrets = self
+                .secrets(connection.id)
+                .await
+                .map_err(|_| FacadeError::Conflict)?;
+            Some(
+                self.seal_relogin(connection.id, &secrets.sealed_credentials, &manifest)
+                    .map_err(|_| FacadeError::Conflict)?,
+            )
+        } else {
+            None
+        };
+        let updated = self
+            .store
+            .set_connection_relogin(connection.id, sealed)
+            .await
+            .map_err(|_| FacadeError::Conflict)?;
+        if !updated {
+            return Err(FacadeError::NotFound);
+        }
+        tracing::info!(connection = %connection.id, enabled, "unattended re-login changed by the owner");
+        Ok(())
+    }
+
+    /// Whether unattended re-login is on for one of `requester`'s
+    /// connections. Only this flag ever leaves the engine, never the secret.
+    pub async fn unattended_relogin_enabled(
+        &self,
+        requester: Requester,
+        connection: ConnectionId,
+    ) -> Result<bool, FacadeError> {
+        let connection = self.owned(requester, connection).await?;
+        let secrets = self
+            .secrets(connection.id)
+            .await
+            .map_err(|_| FacadeError::NotFound)?;
+        Ok(secrets.sealed_relogin.is_some())
+    }
+
+    /// Copies the identifier and password out of the sealed credential and
+    /// seals them under the `relogin` domain. Signing keys are left out.
+    fn seal_relogin(
+        &self,
+        connection: ConnectionId,
+        sealed_credentials: &str,
+        manifest: &ConnectorManifest,
+    ) -> Result<String, SyncError> {
+        let bytes = self.open(connection, CREDENTIALS_DOMAIN, sealed_credentials)?;
+        let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
+        let mut fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
+        fields.retain(|name, _| {
+            manifest
+                .credential_fields
+                .iter()
+                .any(|field| field.name == name && field.kind != CredentialKind::SigningKey)
+        });
+        let relogin =
+            credentials::to_blob(&fields).map_err(|_| SyncError::Invalid("credentials"))?;
+        self.seal(connection, RELOGIN_DOMAIN, relogin.as_bytes())
     }
 
     // --- The run loop -------------------------------------------------
@@ -638,6 +744,14 @@ impl SyncEngine {
             owner_of(&connection),
             self.config.redirect_timeout,
         );
+        // The re-login password of ADR-0005, when every condition holds.
+        let relogin = if interactive {
+            None
+        } else {
+            self.relogin_credentials(lease, &connection, &secrets, declared.as_ref())
+                .await?
+        };
+        let ledger = JobLedger::new(&*self.store, lease);
         let context = if interactive {
             // Filter with the manifest the signer was opened from, so the two
             // checks can never disagree.
@@ -660,18 +774,35 @@ impl SyncEngine {
                 context = context.with_redirect_target(target);
             }
             context
+        } else if let Some(credentials) = relogin {
+            tracing::info!(
+                connection = %connection.id,
+                "scheduled sync: unattended re-login allowed for this job"
+            );
+            LoginContext::unattended_relogin(credentials, &ledger)
         } else {
             LoginContext::unattended()
         };
 
-        let login = built.connector.login(&context, previous).await;
+        let login = built
+            .connector
+            .login(&context, previous)
+            .await
+            .map_err(SyncError::Connector);
         // The job is done with its consent redirect: a late callback must not
         // find it any more.
         self.challenges.clear_redirects(connection.id);
+        let login = if context.is_relogin() {
+            self.settle_relogin(connection.id, &context, &ledger, login)
+                .await
+        } else {
+            login
+        };
+        drop(context);
         let LoginOutcome {
             session,
             valid_until,
-        } = login.map_err(SyncError::Connector)?;
+        } = login?;
         // Record the announced consent expiry (best-effort). In the nominal
         // path the session is saved first, so a storage failure never loses a
         // login the owner just completed. When the bank says the consent is
@@ -887,6 +1018,98 @@ impl SyncEngine {
                 connection = %connection,
                 error = %error,
                 "cannot record the consent expiry"
+            ),
+        }
+    }
+
+    /// The re-login credentials for this job, when ADR-0005 allows one:
+    /// a scheduled job, a connector that declares the capability, an owner
+    /// who opted in on this connection, and no marker on the job yet.
+    ///
+    /// A job that already sent its password without a recorded success (a
+    /// run aborted, a lease lost, a restart) fails closed: the attempt is
+    /// spent, so the re-login is switched off and the job ends.
+    async fn relogin_credentials(
+        &self,
+        lease: &SyncJobLease,
+        connection: &Connection,
+        secrets: &ConnectionSecrets,
+        manifest: Option<&ConnectorManifest>,
+    ) -> Result<Option<CredentialSet>, SyncError> {
+        // MCP and API-token syncs never use the password (ADR-0005 § 1.5).
+        if lease.job.trigger != SyncTriggerKind::Scheduled {
+            return Ok(None);
+        }
+        match lease.job.relogin {
+            None => {}
+            // The accepted submit opened the session this job reuses.
+            Some(ReloginMarker::Accepted) => return Ok(None),
+            Some(ReloginMarker::Sent) => {
+                self.erase_relogin(
+                    connection.id,
+                    "a reclaimed job found its password submit unconfirmed",
+                )
+                .await;
+                return Err(SyncError::ReloginUnconfirmed);
+            }
+        }
+        let Some(manifest) = manifest.filter(|m| m.capabilities.unattended_relogin) else {
+            return Ok(None);
+        };
+        let Some(sealed) = &secrets.sealed_relogin else {
+            return Ok(None);
+        };
+        self.open_relogin(connection.id, sealed, manifest).map(Some)
+    }
+
+    /// Applies ADR-0005 § 3 to the end of a re-login: a submit without a
+    /// recorded success spends the attempt, switches re-login off and ends
+    /// the job without retry, unless the bank refused the password
+    /// (`AuthFailed`) or asked for a second factor (`ScaRequired`), which keep
+    /// their own outcome. A marker that could not be committed before the
+    /// submit means nothing was sent: the store error is retried as usual.
+    async fn settle_relogin(
+        &self,
+        connection: ConnectionId,
+        context: &LoginContext<'_>,
+        ledger: &JobLedger<'_>,
+        login: Result<LoginOutcome, SyncError>,
+    ) -> Result<LoginOutcome, SyncError> {
+        let failure = ledger.take_failure();
+        if !context.relogin_password_sent() {
+            // Nothing was sent: no attempt spent.
+            return match failure {
+                Some(err) => Err(err),
+                None => login,
+            };
+        }
+        if context.relogin_accepted() {
+            return login;
+        }
+        self.erase_relogin(connection, "the password submit was not confirmed")
+            .await;
+        match login {
+            Err(SyncError::Connector(
+                err @ (ConnectorError::ScaRequired | ConnectorError::AuthFailed),
+            )) if failure.is_none() => Err(SyncError::Connector(err)),
+            _ => Err(SyncError::ReloginUnconfirmed),
+        }
+    }
+
+    /// Switches the connection's re-login off by erasing its secret,
+    /// best-effort: a failure is logged (never the secret).
+    async fn erase_relogin(&self, connection: ConnectionId, why: &'static str) {
+        match self.store.set_connection_relogin(connection, None).await {
+            Ok(_) => tracing::warn!(
+                connection = %connection,
+                reason = why,
+                "unattended re-login switched off"
+            ),
+            Err(error) => tracing::warn!(
+                connection = %connection,
+                reason = why,
+                error = %error,
+                "cannot switch the unattended re-login off"
             ),
         }
     }
@@ -1327,6 +1550,20 @@ impl SyncEngine {
         let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
         // Signing keys are not credentials: they never reach the connector as
         // text, even in an interactive run.
+        Ok(credentials::into_set(fields, manifest))
+    }
+
+    /// The re-login secret, opened on its own path and domain: an unattended
+    /// run never opens `credentials` to log in.
+    fn open_relogin(
+        &self,
+        connection: ConnectionId,
+        sealed: &str,
+        manifest: &ConnectorManifest,
+    ) -> Result<CredentialSet, SyncError> {
+        let bytes = self.open(connection, RELOGIN_DOMAIN, sealed)?;
+        let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("relogin"))?;
+        let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("relogin"))?;
         Ok(credentials::into_set(fields, manifest))
     }
 
@@ -2173,6 +2410,59 @@ impl solde_sync_facade::ConsentCallback for SyncEngine {
     }
 }
 
+/// Commits an unattended re-login's write-ahead markers on the job, fenced by
+/// its lease and outside the run's store transaction (ADR-0005 § 2).
+///
+/// A marker that cannot be committed refuses what it guards (the context then
+/// sends nothing, or the connector stops); the reason is kept for the engine,
+/// which knows whether anything was sent.
+struct JobLedger<'a> {
+    store: &'a dyn Store,
+    lease: &'a SyncJobLease,
+    failure: std::sync::Mutex<Option<SyncError>>,
+}
+
+impl<'a> JobLedger<'a> {
+    fn new(store: &'a dyn Store, lease: &'a SyncJobLease) -> Self {
+        Self {
+            store,
+            lease,
+            failure: std::sync::Mutex::new(None),
+        }
+    }
+
+    async fn commit(&self, marker: ReloginMarker) -> Result<(), ConnectorError> {
+        let failure = match self.store.mark_sync_job_relogin(self.lease, marker).await {
+            Ok(true) => return Ok(()),
+            // The token moved, or the job already holds a later marker.
+            Ok(false) => SyncError::LeaseLost,
+            Err(err) => SyncError::Store(err),
+        };
+        tracing::warn!(job = %self.lease.job.id, ?marker, "cannot commit the re-login marker");
+        if let Ok(mut slot) = self.failure.lock() {
+            slot.get_or_insert(failure);
+        }
+        // Stop the login: without the marker, the password must not go out.
+        Err(ConnectorError::ScaRequired)
+    }
+
+    /// Why a marker could not be committed, if one could not.
+    fn take_failure(&self) -> Option<SyncError> {
+        self.failure.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+#[async_trait]
+impl ReloginLedger for JobLedger<'_> {
+    async fn password_sent(&self) -> Result<(), ConnectorError> {
+        self.commit(ReloginMarker::Sent).await
+    }
+
+    async fn password_accepted(&self) -> Result<(), ConnectorError> {
+        self.commit(ReloginMarker::Accepted).await
+    }
+}
+
 /// Forgets a connection's consent registrations when a run ends, however it
 /// ends: an aborted job never reaches the explicit cleanup after `login`.
 struct ClearRedirectsOnDrop<'a> {
@@ -2215,6 +2505,8 @@ fn outcome(
         // A sealed blob that does not open (wrong key, tampered data) never
         // heals: retrying would only cost three pointless attempts.
         Err(SyncError::Vault) => SyncJobOutcome::Failed,
+        // A spent password attempt is never retried (ADR-0005 § 3).
+        Err(SyncError::ReloginUnconfirmed) => SyncJobOutcome::Failed,
         // A store failure is transient (a hiccup, a busy lock).
         Err(SyncError::Store(_)) => retry_or_fail(config, attempts, None, now),
         Err(SyncError::Connector(err)) => connector_outcome(config, err, attempts, now),
@@ -2627,6 +2919,18 @@ mod tests {
     }
 
     #[test]
+    fn a_spent_relogin_attempt_is_never_retried() {
+        // Whatever the attempt count, the password is not sent again.
+        let result = Err(SyncError::ReloginUnconfirmed);
+        for attempts in 1..=3 {
+            assert_eq!(
+                outcome(&config(), &result, attempts, Utc::now()),
+                SyncJobOutcome::Failed
+            );
+        }
+    }
+
+    #[test]
     fn only_the_owner_started_interactive_job_may_interact() {
         let connection = Connection {
             id: ConnectionId::from_u128(1),
@@ -2647,6 +2951,7 @@ mod tests {
                 next_attempt_at: None,
                 created_at: Utc::now(),
                 finished_at: None,
+                relogin: None,
             },
             worker: "test".to_owned(),
             token: 1,

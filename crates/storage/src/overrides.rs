@@ -176,6 +176,11 @@ const PG_MIGRATIONS: &[Migration] = &[
         name: "quote_price_not_null",
         sql: include_str!("../migrations/postgres/0018_quote_price_not_null.sql"),
     },
+    Migration {
+        version: 19,
+        name: "unattended_relogin",
+        sql: include_str!("../migrations/postgres/0019_unattended_relogin.sql"),
+    },
 ];
 
 const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -268,6 +273,11 @@ const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 18,
         name: "quote_price_not_null",
         sql: include_str!("../migrations/sqlite/0018_quote_price_not_null.sql"),
+    },
+    Migration {
+        version: 19,
+        name: "unattended_relogin",
+        sql: include_str!("../migrations/sqlite/0019_unattended_relogin.sql"),
     },
 ];
 

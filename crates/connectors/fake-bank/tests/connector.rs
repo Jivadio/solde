@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use solde_connector_fake_bank::{FakeBank, manifest};
 use solde_connector_sdk::http::{HttpClient, Method, RequestSummary};
 use solde_connector_sdk::testkit::{
-    CANARY, Scripted, ScriptedInteraction, SyncRun, assert_ids_stable, assert_no_canary,
-    assert_pending_became_booked, assert_sends_nothing, assert_twins_preserved, assert_unique_ids,
-    block_on, canary_credentials, capture_logs, check_session_holds_no_credentials, full_sync,
-    interactive, live_credentials, live_env, login_unattended, replay_env,
+    CANARY, RecordingLedger, Scripted, ScriptedInteraction, SyncRun, assert_ids_stable,
+    assert_no_canary, assert_pending_became_booked, assert_sends_nothing, assert_twins_preserved,
+    assert_unique_ids, block_on, canary_credentials, capture_logs,
+    check_session_holds_no_credentials, full_sync, interactive, live_credentials, live_env,
+    login_relogin, login_unattended, replay_env,
 };
 use solde_connector_sdk::{
     BankConnector, Challenge, ConnectorError, CredentialSet, InteractionError, NaiveDate,
@@ -432,6 +433,223 @@ fn no_secret_in_logs() {
     let (result, logs) = capture_logs(|| block_on(bank.login(&interactive(&io, creds), None)));
     let err = result.err().unwrap();
     assert_no_canary(&format!("{err} {err:?}"), "the error");
+    assert_no_canary(&logs, "logs");
+}
+
+/// A saved session from a device the bank trusts, valid until `valid_until`.
+fn trusted_session(valid_until: &str) -> SessionBlob {
+    SessionBlob::new(
+        format!(
+            r#"{{"token":"tok-CANARY-7f3a9c","valid_until":"{valid_until}","device_id":"device-0001"}}"#
+        )
+        .into_bytes(),
+    )
+}
+
+#[test]
+fn an_interactive_login_keeps_the_trusted_device() {
+    let run = interactive_sync(&["day1"], day1());
+    let text = String::from_utf8_lossy(run.session.expose()).into_owned();
+    assert!(text.contains("device-0001"), "the device id is kept");
+}
+
+#[test]
+fn relogin_with_an_expired_session_logs_in_with_the_password_only() {
+    let (bank, http) = fake_bank(&["day1", "relogin"], day1());
+    let ledger = RecordingLedger::new();
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(trusted_session("2026-04-15")),
+        &ledger,
+    ));
+    let outcome = report.result.expect("re-login succeeds");
+    assert_eq!(report.password_submits, 1);
+    assert!(report.accepted);
+    assert_eq!((ledger.sent(), ledger.accepted()), (1, 1));
+    assert_eq!(
+        report.requests,
+        [
+            req(Method::Get, "/api/session"),
+            req(Method::Get, "/api/login/next-step"),
+            req(Method::Post, "/api/login/device"),
+        ]
+    );
+    // The new session keeps the device, and works for the data calls.
+    let text = String::from_utf8_lossy(outcome.session.expose()).into_owned();
+    assert!(text.contains("device-0001"));
+    assert!(outcome.valid_until.is_some());
+    assert_eq!(block_on(bank.accounts(&outcome.session)).unwrap().len(), 3);
+}
+
+#[test]
+fn relogin_reuses_a_valid_session_without_the_password() {
+    let (bank, http) = fake_bank(&["day1"], day1());
+    let ledger = RecordingLedger::new();
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(trusted_session("2026-04-15")),
+        &ledger,
+    ));
+    assert!(report.result.is_ok());
+    assert_eq!(report.password_submits, 0);
+    assert_eq!(ledger.sent(), 0);
+    assert_eq!(report.requests, [req(Method::Get, "/api/session")]);
+}
+
+#[test]
+fn relogin_stops_before_the_password_when_a_second_factor_is_announced() {
+    let (bank, http) = fake_bank(&["day1", "relogin", "relogin-second-factor"], day1());
+    let ledger = RecordingLedger::new();
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(trusted_session("2026-04-15")),
+        &ledger,
+    ));
+    assert_eq!(report.result.err(), Some(ConnectorError::ScaRequired));
+    assert_eq!(report.password_submits, 0, "the password was never sent");
+    assert_eq!(ledger.sent(), 0);
+    assert_eq!(
+        report.requests,
+        [
+            req(Method::Get, "/api/session"),
+            req(Method::Get, "/api/login/next-step"),
+        ]
+    );
+}
+
+#[test]
+fn relogin_without_a_trusted_device_sends_no_login() {
+    let (bank, http) = fake_bank(&["day1", "relogin"], day1());
+    let ledger = RecordingLedger::new();
+    // A session from before the device was trusted, known expired.
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(session("2026-01-10")),
+        &ledger,
+    ));
+    assert_eq!(report.result.err(), Some(ConnectorError::ScaRequired));
+    assert!(report.requests.is_empty(), "{:?}", report.requests);
+    // No session at all: the same.
+    let report = block_on(login_relogin(&bank, &http, creds(), None, &ledger));
+    assert_eq!(report.result.err(), Some(ConnectorError::ScaRequired));
+    assert!(report.requests.is_empty());
+    assert_eq!(ledger.sent(), 0);
+}
+
+#[test]
+fn relogin_answers_nothing_when_a_second_factor_comes_after_the_password() {
+    let (bank, http) = fake_bank(&["day1", "relogin", "relogin-after-password"], day1());
+    let ledger = RecordingLedger::new();
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(trusted_session("2026-04-15")),
+        &ledger,
+    ));
+    assert_eq!(report.result.err(), Some(ConnectorError::ScaRequired));
+    assert_eq!(report.password_submits, 1);
+    assert!(!report.accepted);
+    assert_eq!(ledger.accepted(), 0);
+    assert_eq!(report.requests.len(), 3, "nothing after the submit");
+}
+
+#[test]
+fn relogin_with_a_refused_or_unknown_answer_is_not_accepted() {
+    for (scenario, expected) in [
+        ("relogin-refused", ConnectorError::AuthFailed),
+        (
+            "relogin-unknown-answer",
+            ConnectorError::broken("device login: unrecognised answer"),
+        ),
+    ] {
+        let (bank, http) = fake_bank(&["day1", "relogin", scenario], day1());
+        let ledger = RecordingLedger::new();
+        let report = block_on(login_relogin(
+            &bank,
+            &http,
+            creds(),
+            Some(trusted_session("2026-04-15")),
+            &ledger,
+        ));
+        assert_eq!(report.result.err(), Some(expected), "{scenario}");
+        assert_eq!(report.password_submits, 1, "{scenario}");
+        assert!(!report.accepted, "{scenario}");
+    }
+}
+
+#[test]
+fn relogin_stops_when_a_marker_cannot_be_committed() {
+    // "Password sent" cannot be written: the submit never leaves.
+    let (bank, http) = fake_bank(&["day1", "relogin"], day1());
+    let ledger = RecordingLedger::refusing_sent();
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(trusted_session("2026-04-15")),
+        &ledger,
+    ));
+    assert!(report.result.is_err());
+    assert_eq!(report.password_submits, 0);
+    assert!(
+        !report
+            .requests
+            .contains(&req(Method::Post, "/api/login/device"))
+    );
+    // "Accepted" cannot be written: no session is handed back.
+    let (bank, http) = fake_bank(&["day1", "relogin"], day1());
+    let ledger = RecordingLedger::refusing_accepted();
+    let report = block_on(login_relogin(
+        &bank,
+        &http,
+        creds(),
+        Some(trusted_session("2026-04-15")),
+        &ledger,
+    ));
+    assert!(report.result.is_err());
+    assert_eq!(report.password_submits, 1);
+    assert!(!report.accepted);
+}
+
+#[test]
+fn plain_unattended_never_relogins() {
+    // A trusted device is not enough: without the re-login context, no
+    // password exists and nothing but the session check is sent.
+    let (bank, http) = fake_bank(&["day1", "relogin"], day1());
+    let report = block_on(login_unattended(
+        &bank,
+        &http,
+        Some(trusted_session("2026-04-15")),
+    ));
+    assert_eq!(report.result.err(), Some(ConnectorError::ScaRequired));
+    assert_eq!(report.requests, [req(Method::Get, "/api/session")]);
+}
+
+#[test]
+fn relogin_keeps_secrets_out_of_logs() {
+    let (bank, http) = fake_bank(&["day1", "relogin"], day1());
+    let ledger = RecordingLedger::new();
+    let creds = canary_credentials(&manifest());
+    let (report, logs) = capture_logs(|| {
+        block_on(login_relogin(
+            &bank,
+            &http,
+            creds,
+            Some(trusted_session("2026-04-15")),
+            &ledger,
+        ))
+    });
+    assert!(report.result.is_ok());
+    assert!(logs.contains("http request"), "{logs}");
     assert_no_canary(&logs, "logs");
 }
 

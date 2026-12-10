@@ -15,10 +15,21 @@
 //! [`HttpRequest::triggers_sca`] before they leave the machine. The plain
 //! [`HttpClient::send`] refuses marked requests outright, so marking one
 //! forces it through the context.
+//!
+//! A third kind, [`LoginContext::unattended_relogin`] (ADR-0005), lets a
+//! scheduled sync of a connector that declares
+//! [`crate::Capabilities::unattended_relogin`], on a connection whose owner
+//! opted in, log in again with its password on a device the bank already
+//! trusts. It is still unattended (no interaction, no challenge, no
+//! redirect): it only adds the identifier and password, and lets exactly one
+//! marked request through, the password submit, once the connector recorded
+//! that the bank announced the password alone
+//! ([`LoginContext::record_password_only_step`]) and the app committed its
+//! write-ahead marker ([`ReloginLedger`]).
 
 use std::fmt;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -101,12 +112,45 @@ pub trait Interaction: Send + Sync {
     async fn challenge(&self, c: Challenge) -> Result<ChallengeResponse, InteractionError>;
 }
 
+/// Implemented by the app for an unattended re-login (ADR-0005 § 2): it
+/// commits the job's write-ahead markers, fenced by the job's lease, outside
+/// the run's own store transaction.
+///
+/// An error means the marker is not committed: the context then refuses the
+/// password submit (nothing is sent), or the connector stops before using the
+/// session the submit opened. The error is what the connector returns.
+#[async_trait]
+pub trait ReloginLedger: Send + Sync {
+    /// Commits "password sent" on the job, before the submit leaves.
+    async fn password_sent(&self) -> Result<(), ConnectorError>;
+
+    /// Commits "accepted" on the job, once the connector recognised the
+    /// bank's answer to the submit as a success.
+    async fn password_accepted(&self) -> Result<(), ConnectorError>;
+}
+
+/// The state of an unattended re-login: its ledger, and the one password
+/// submit it may let through.
+struct Relogin<'a> {
+    ledger: &'a dyn ReloginLedger,
+    /// The connector recorded that the bank announced the password alone.
+    password_only: AtomicBool,
+    /// The one password submit was claimed: the budget is spent, even when
+    /// its marker could not be committed and nothing left.
+    submitted: AtomicBool,
+    /// The marker was committed and the submit handed to the client.
+    dispatched: AtomicBool,
+    /// The app committed "accepted".
+    accepted: AtomicBool,
+}
+
 /// What `login` gets: the mode, and in Interactive mode a way to ask the user.
 pub struct LoginContext<'a> {
     mode: InteractionMode,
     io: Option<&'a dyn Interaction>,
     credentials: Option<CredentialSet>,
     redirect: Option<RedirectTarget>,
+    relogin: Option<Relogin<'a>>,
     timeout: Duration,
     challenge_attempts: AtomicUsize,
     refused_requests: AtomicUsize,
@@ -125,6 +169,7 @@ impl<'a> LoginContext<'a> {
             io: Some(io),
             credentials: Some(credentials),
             redirect: None,
+            relogin: None,
             timeout: Self::DEFAULT_TIMEOUT,
             challenge_attempts: AtomicUsize::new(0),
             refused_requests: AtomicUsize::new(0),
@@ -140,6 +185,37 @@ impl<'a> LoginContext<'a> {
             io: None,
             credentials: None,
             redirect: None,
+            relogin: None,
+            timeout: Self::DEFAULT_TIMEOUT,
+            challenge_attempts: AtomicUsize::new(0),
+            refused_requests: AtomicUsize::new(0),
+            sca_requests_sent: AtomicUsize::new(0),
+        }
+    }
+
+    /// An unattended re-login (ADR-0005): a scheduled sync of a connector
+    /// that declares [`crate::Capabilities::unattended_relogin`], on a
+    /// connection whose owner opted in. The app builds it only then.
+    ///
+    /// It is unattended in every other respect: [`LoginContext::challenge`]
+    /// refuses, there is no redirect target, and marked requests are refused,
+    /// except ONE password submit, let through only after the connector
+    /// called [`LoginContext::record_password_only_step`] and `ledger`
+    /// committed "password sent". `credentials` holds the identifier and the
+    /// password only.
+    pub fn unattended_relogin(credentials: CredentialSet, ledger: &'a dyn ReloginLedger) -> Self {
+        Self {
+            mode: InteractionMode::Unattended,
+            io: None,
+            credentials: Some(credentials),
+            redirect: None,
+            relogin: Some(Relogin {
+                ledger,
+                password_only: AtomicBool::new(false),
+                submitted: AtomicBool::new(false),
+                dispatched: AtomicBool::new(false),
+                accepted: AtomicBool::new(false),
+            }),
             timeout: Self::DEFAULT_TIMEOUT,
             challenge_attempts: AtomicUsize::new(0),
             refused_requests: AtomicUsize::new(0),
@@ -189,13 +265,64 @@ impl<'a> LoginContext<'a> {
         self.mode
     }
 
+    /// True for an unattended re-login too: nobody can answer anything.
     pub fn is_unattended(&self) -> bool {
         self.mode == InteractionMode::Unattended
     }
 
-    /// The connection's credentials: `Some` in Interactive mode only.
+    /// Whether this is an unattended re-login context
+    /// ([`LoginContext::unattended_relogin`]).
+    pub fn is_relogin(&self) -> bool {
+        self.relogin.is_some()
+    }
+
+    /// The connection's credentials: `Some` in Interactive mode, and in an
+    /// unattended re-login (the identifier and password only). `None` in a
+    /// plain unattended context.
     pub fn credentials(&self) -> Option<&CredentialSet> {
         self.credentials.as_ref()
+    }
+
+    /// Records that the bank announced the password alone as the next step,
+    /// read through requests NOT marked [`HttpRequest::triggers_sca`].
+    /// Call it only then: it is what lets the one password submit through.
+    /// Does nothing outside a re-login context.
+    pub fn record_password_only_step(&self) {
+        if let Some(relogin) = &self.relogin {
+            relogin.password_only.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Records that the bank accepted the password submit: the app commits
+    /// "accepted" on the job. Call it as soon as the connector recognises the
+    /// answer as a success, before any other request. An error (no submit
+    /// went out, not a re-login, or the marker could not be committed) means
+    /// the connector must stop and return it.
+    pub async fn record_password_accepted(&self) -> Result<(), ConnectorError> {
+        let Some(relogin) = &self.relogin else {
+            return Err(ConnectorError::broken("not an unattended re-login"));
+        };
+        if !relogin.dispatched.load(Ordering::SeqCst) {
+            return Err(ConnectorError::broken("no password submit was sent"));
+        }
+        relogin.ledger.password_accepted().await?;
+        relogin.accepted.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Whether this re-login let its password submit through (its marker
+    /// committed, the request handed to the client).
+    pub fn relogin_password_sent(&self) -> bool {
+        self.relogin
+            .as_ref()
+            .is_some_and(|relogin| relogin.dispatched.load(Ordering::SeqCst))
+    }
+
+    /// Whether this re-login's submit was accepted and its marker committed.
+    pub fn relogin_accepted(&self) -> bool {
+        self.relogin
+            .as_ref()
+            .is_some_and(|relogin| relogin.accepted.load(Ordering::SeqCst))
     }
 
     /// Like [`LoginContext::credentials`], but `None` is
@@ -252,24 +379,48 @@ impl<'a> LoginContext<'a> {
     /// Sends `req` with `http`. A request marked
     /// [`HttpRequest::triggers_sca`] is refused in Unattended mode with
     /// [`ConnectorError::ScaRequired`], and nothing is sent.
+    ///
+    /// In an unattended re-login, the one exception is the password submit:
+    /// the first marked request after [`LoginContext::record_password_only_step`]
+    /// goes out once the ledger committed "password sent" (if it cannot, the
+    /// request is refused with the ledger's error and nothing is sent). Every
+    /// other marked request, before or after it, is refused.
     pub async fn send(
         &self,
         http: &HttpClient,
         req: HttpRequest,
     ) -> Result<HttpResponse, ConnectorError> {
         if req.is_sca_trigger() {
-            if self.is_unattended() {
-                self.refused_requests.fetch_add(1, Ordering::SeqCst);
-                tracing::warn!(
-                    method = %req.method(),
-                    path = %redact_path(req.url().path()),
-                    "refused an SCA-triggering request in unattended mode"
-                );
-                return Err(ConnectorError::ScaRequired);
+            if let Some(relogin) = &self.relogin {
+                let allowed = relogin.password_only.load(Ordering::SeqCst)
+                    && relogin
+                        .submitted
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                if !allowed {
+                    return Err(self.refuse(&req));
+                }
+                // Write-ahead: the marker is committed before the submit
+                // leaves, so a crash or a lost lease can never send it twice.
+                relogin.ledger.password_sent().await?;
+                relogin.dispatched.store(true, Ordering::SeqCst);
+            } else if self.is_unattended() {
+                return Err(self.refuse(&req));
             }
             self.sca_requests_sent.fetch_add(1, Ordering::SeqCst);
         }
         http.send_checked(req).await
+    }
+
+    /// Counts and logs a refused marked request.
+    fn refuse(&self, req: &HttpRequest) -> ConnectorError {
+        self.refused_requests.fetch_add(1, Ordering::SeqCst);
+        tracing::warn!(
+            method = %req.method(),
+            path = %redact_path(req.url().path()),
+            "refused an SCA-triggering request in unattended mode"
+        );
+        ConnectorError::ScaRequired
     }
 
     /// How many times the connector called [`LoginContext::challenge`].
@@ -545,6 +696,181 @@ mod tests {
         assert_eq!(ctx.send(&http, plain).await.unwrap().status(), 200);
         assert_eq!(ctx.sca_requests_sent(), 1);
         assert_eq!(http.request_count(), 2);
+    }
+
+    /// A ledger that records its markers, and can refuse to commit them.
+    #[derive(Default)]
+    struct Ledger {
+        sent: AtomicUsize,
+        accepted: AtomicUsize,
+        refuse_sent: bool,
+        refuse_accepted: bool,
+    }
+
+    #[async_trait]
+    impl ReloginLedger for Ledger {
+        async fn password_sent(&self) -> Result<(), ConnectorError> {
+            if self.refuse_sent {
+                return Err(ConnectorError::Network("marker not committed".to_owned()));
+            }
+            self.sent.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn password_accepted(&self) -> Result<(), ConnectorError> {
+            if self.refuse_accepted {
+                return Err(ConnectorError::Network("marker not committed".to_owned()));
+            }
+            self.accepted.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn submits(count: usize) -> HttpClient {
+        let fixtures: Vec<(&str, &str)> = [
+            (
+                "1.json",
+                r#"{"request":{"method":"POST","path":"/login"},"response":{"status":200}}"#,
+            ),
+            (
+                "2.json",
+                r#"{"request":{"method":"POST","path":"/login"},"response":{"status":200}}"#,
+            ),
+        ]
+        .into_iter()
+        .take(count)
+        .collect();
+        HttpClient::replay(FixtureSet::from_static(&fixtures).unwrap()).unwrap()
+    }
+
+    /// The one marked request of a re-login (it carries no body here).
+    fn marked_submit() -> HttpRequest {
+        HttpRequest::post(Url::parse("https://b.invalid/login").unwrap()).triggers_sca()
+    }
+
+    fn relogin_creds() -> CredentialSet {
+        CredentialSet::new()
+            .with("username", "jane.doe")
+            .with("password", "not-a-real-password")
+    }
+
+    #[tokio::test]
+    async fn relogin_is_unattended_with_credentials() {
+        let ledger = Ledger::default();
+        let target = RedirectTarget::new(
+            Url::parse("https://app.invalid/cb").unwrap(),
+            SecretString::new("s"),
+        );
+        let ctx =
+            LoginContext::unattended_relogin(relogin_creds(), &ledger).with_redirect_target(target);
+        assert!(ctx.is_unattended());
+        assert!(ctx.is_relogin());
+        assert_eq!(
+            ctx.credentials_required().unwrap().expose("password"),
+            Some("not-a-real-password")
+        );
+        assert!(
+            ctx.redirect_target().is_none(),
+            "no redirect without the user"
+        );
+        assert!(matches!(
+            ctx.challenge(otp()).await,
+            Err(ConnectorError::ScaRequired)
+        ));
+        // A plain unattended context is not a re-login, whatever it is told.
+        let plain = LoginContext::unattended();
+        plain.record_password_only_step();
+        assert!(!plain.is_relogin());
+        let http = submits(1);
+        assert!(matches!(
+            plain.send(&http, marked_submit()).await,
+            Err(ConnectorError::ScaRequired)
+        ));
+        assert_eq!(http.request_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn relogin_refuses_a_marked_request_before_the_announcement() {
+        let ledger = Ledger::default();
+        let ctx = LoginContext::unattended_relogin(relogin_creds(), &ledger);
+        let http = submits(1);
+        assert!(matches!(
+            ctx.send(&http, marked_submit()).await,
+            Err(ConnectorError::ScaRequired)
+        ));
+        assert_eq!(ctx.refused_requests(), 1);
+        assert_eq!(ctx.sca_requests_sent(), 0);
+        assert_eq!(ledger.sent.load(Ordering::SeqCst), 0, "no marker written");
+        assert_eq!(http.request_count(), 0, "nothing sent");
+        assert!(!ctx.relogin_password_sent());
+    }
+
+    #[tokio::test]
+    async fn relogin_lets_one_password_submit_through() {
+        let ledger = Ledger::default();
+        let ctx = LoginContext::unattended_relogin(relogin_creds(), &ledger);
+        let http = submits(2);
+        // Accepting before anything was sent is a connector bug.
+        assert!(ctx.record_password_accepted().await.is_err());
+        ctx.record_password_only_step();
+        assert_eq!(
+            ctx.send(&http, marked_submit()).await.unwrap().status(),
+            200
+        );
+        assert_eq!(ledger.sent.load(Ordering::SeqCst), 1);
+        assert_eq!(ctx.sca_requests_sent(), 1);
+        assert!(ctx.relogin_password_sent());
+        // Any other marked request, after it, is refused.
+        assert!(matches!(
+            ctx.send(&http, marked_submit()).await,
+            Err(ConnectorError::ScaRequired)
+        ));
+        assert_eq!(ctx.refused_requests(), 1);
+        assert_eq!(ledger.sent.load(Ordering::SeqCst), 1);
+        assert_eq!(http.request_count(), 1);
+        // Unmarked requests are unaffected.
+        assert!(!ctx.relogin_accepted());
+        ctx.record_password_accepted().await.unwrap();
+        assert!(ctx.relogin_accepted());
+        assert_eq!(ledger.accepted.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn relogin_sends_nothing_when_the_marker_cannot_be_written() {
+        let ledger = Ledger {
+            refuse_sent: true,
+            ..Ledger::default()
+        };
+        let ctx = LoginContext::unattended_relogin(relogin_creds(), &ledger);
+        ctx.record_password_only_step();
+        let http = submits(1);
+        assert!(matches!(
+            ctx.send(&http, marked_submit()).await,
+            Err(ConnectorError::Network(_))
+        ));
+        assert_eq!(http.request_count(), 0, "the submit never left");
+        assert_eq!(ctx.sca_requests_sent(), 0);
+        assert!(!ctx.relogin_password_sent());
+        // The budget is spent all the same: no second try in this run.
+        assert!(matches!(
+            ctx.send(&http, marked_submit()).await,
+            Err(ConnectorError::ScaRequired)
+        ));
+        assert_eq!(http.request_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn relogin_acceptance_needs_its_marker() {
+        let ledger = Ledger {
+            refuse_accepted: true,
+            ..Ledger::default()
+        };
+        let ctx = LoginContext::unattended_relogin(relogin_creds(), &ledger);
+        ctx.record_password_only_step();
+        let http = submits(1);
+        ctx.send(&http, marked_submit()).await.unwrap();
+        assert!(ctx.record_password_accepted().await.is_err());
+        assert!(!ctx.relogin_accepted(), "not accepted without the marker");
     }
 
     /// The counter measures dispatches, not answered challenges or successful

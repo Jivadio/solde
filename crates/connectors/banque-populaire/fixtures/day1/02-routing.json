@@ -1,0 +1,19 @@
+{
+  "request": {
+    "method": "POST",
+    "path": "/bapi/user/v1/users/identificationRouting"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body": {
+      "characteristics": {
+        "bankId": "99999",
+        "userCode": "user-CANARY-7f3a9c",
+        "numberCode": ""
+      }
+    }
+  }
+}

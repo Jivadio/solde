@@ -6,7 +6,10 @@
 //! - zero challenge and no SCA-triggering request in Unattended mode ([`login_unattended`]);
 //! - no secret in logs ([`capture_logs`], [`canary_credentials`], [`assert_no_canary`]);
 //! - identical twins kept ([`assert_twins_preserved`]);
-//! - pending becoming booked ([`assert_pending_became_booked`]).
+//! - pending becoming booked ([`assert_pending_became_booked`]);
+//! - for a connector declaring `unattended_relogin` (ADR-0005): one password
+//!   submit at most, behind its write-ahead marker, and none when the bank
+//!   announces a second factor ([`login_relogin`], [`RecordingLedger`]).
 //!
 //! Helpers panic with a readable message when a check fails. Tests stay
 //! offline: HTTP is replayed ([`replay_env`]), WebSockets are replayed
@@ -17,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -39,6 +43,7 @@ use crate::dto::{
 use crate::http::{FixtureSet, HttpClient, RequestSummary};
 use crate::interaction::{
     Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext, RedirectTarget,
+    ReloginLedger,
 };
 use crate::secret::{CredentialSet, SecretString, SessionBlob};
 use crate::ws::{WsBackend, WsClient, WsConnection, WsMessage, WsRequest};
@@ -301,6 +306,25 @@ pub fn replay_env(
     (ConnectorEnv::new(http.clone(), Clock::fixed(today)), http)
 }
 
+/// Like [`replay_env`], leaving the query parameters `ignored` out of the
+/// match ([`FixtureSet::ignore_query_params`]): the random `state`, `nonce`
+/// or PKCE challenge a login puts in a URL.
+pub fn replay_env_ignoring(
+    dirs: &[impl AsRef<std::path::Path>],
+    ignored: &[&str],
+    today: NaiveDate,
+) -> (ConnectorEnv, HttpClient) {
+    let set = match FixtureSet::from_dirs(dirs) {
+        Ok(set) => set.ignore_query_params(ignored),
+        Err(e) => panic!("cannot load fixtures: {e}"),
+    };
+    let http = match HttpClient::replay(set) {
+        Ok(http) => http,
+        Err(e) => panic!("cannot build the replay client: {e}"),
+    };
+    (ConnectorEnv::new(http.clone(), Clock::fixed(today)), http)
+}
+
 /// A live [`WsClient`] (`wss://` only) for a local `#[ignore]` test:
 /// `live_env(zone).with_ws(live_ws())`.
 pub fn live_ws() -> WsClient {
@@ -499,6 +523,127 @@ pub async fn login_unattended(
     };
     if no_session {
         assert_sends_nothing(&report);
+    }
+    report
+}
+
+/// A [`ReloginLedger`] that records the write-ahead markers in memory, as
+/// the sync engine commits them on the job. It can refuse to commit one, to
+/// test that the connector stops.
+#[derive(Default)]
+pub struct RecordingLedger {
+    sent: AtomicUsize,
+    accepted: AtomicUsize,
+    refuse_sent: bool,
+    refuse_accepted: bool,
+}
+
+impl RecordingLedger {
+    /// A ledger that commits every marker.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A ledger whose "password sent" write fails: the submit must not leave.
+    pub fn refusing_sent() -> Self {
+        Self {
+            refuse_sent: true,
+            ..Self::default()
+        }
+    }
+
+    /// A ledger whose "accepted" write fails: the connector must stop.
+    pub fn refusing_accepted() -> Self {
+        Self {
+            refuse_accepted: true,
+            ..Self::default()
+        }
+    }
+
+    /// How many "password sent" markers were committed.
+    pub fn sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    /// How many "accepted" markers were committed.
+    pub fn accepted(&self) -> usize {
+        self.accepted.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ReloginLedger for RecordingLedger {
+    async fn password_sent(&self) -> Result<(), ConnectorError> {
+        if self.refuse_sent {
+            return Err(ConnectorError::ScaRequired);
+        }
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn password_accepted(&self) -> Result<(), ConnectorError> {
+        if self.refuse_accepted {
+            return Err(ConnectorError::ScaRequired);
+        }
+        self.accepted.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// What an unattended re-login did.
+pub struct ReloginReport {
+    pub result: Result<LoginOutcome, ConnectorError>,
+    /// Requests sent during the login (method and path).
+    pub requests: Vec<RequestSummary>,
+    /// Marked requests the context let through: the password submit, at
+    /// most one.
+    pub password_submits: usize,
+    /// Whether the connector recorded the bank's acceptance.
+    pub accepted: bool,
+}
+
+/// Runs `login` with an unattended re-login context (ADR-0005) holding
+/// `credentials`, and panics if the connector tried to ask the user, tried a
+/// marked request the context refused (a well-behaved connector stops on
+/// its own before that), sent more than one password submit, or sent one
+/// without the "password sent" marker committed first.
+pub async fn login_relogin(
+    connector: &dyn BankConnector,
+    http: &HttpClient,
+    credentials: CredentialSet,
+    prev: Option<SessionBlob>,
+    ledger: &RecordingLedger,
+) -> ReloginReport {
+    let ctx = LoginContext::unattended_relogin(credentials, ledger);
+    let before = http.request_count();
+    let result = connector.login(&ctx, prev).await;
+    assert_eq!(
+        ctx.challenge_attempts(),
+        0,
+        "the connector tried to ask the user during an unattended re-login"
+    );
+    assert_eq!(
+        ctx.refused_requests(),
+        0,
+        "the connector tried a marked request the re-login context refused"
+    );
+    assert!(
+        ctx.sca_requests_sent() <= 1,
+        "more than one password submit in one re-login"
+    );
+    assert_eq!(
+        ledger.sent(),
+        ctx.sca_requests_sent(),
+        "a password submit left without its write-ahead marker"
+    );
+    let report = ReloginReport {
+        result,
+        requests: http.requests().split_off(before),
+        password_submits: ctx.sca_requests_sent(),
+        accepted: ctx.relogin_accepted(),
+    };
+    if report.accepted {
+        assert_eq!(ledger.accepted(), 1, "acceptance was not committed");
     }
     report
 }

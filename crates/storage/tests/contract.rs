@@ -29,9 +29,9 @@ use solde_storage::{
     ConnectionSourceState, IncomingPosition, IncomingQuote, IncomingTransaction, NewAccount,
     NewAccountClaim, NewAccountSource, NewApiToken, NewBankApplication, NewBudget,
     NewCategorizationRule, NewCategory, NewConnection, NewInvitation, NewMember, NewSession,
-    NewSyncJob, NewTransaction, NewUser, RuleChanges, SCHEMA_VERSION, SqlStore, Store, StoreError,
-    SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp, TransactionCategoryFilter,
-    TransactionCursor, TransactionListFilters, TransferLink,
+    NewSyncJob, NewTransaction, NewUser, ReloginMarker, RuleChanges, SCHEMA_VERSION, SqlStore,
+    Store, StoreError, SyncJobLease, SyncJobOutcome, SyncSchedule, Timestamp,
+    TransactionCategoryFilter, TransactionCursor, TransactionListFilters, TransferLink,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
@@ -223,6 +223,7 @@ contracts!(
     sync_jobs,
     sync_schedules,
     connection_lifecycle,
+    unattended_relogin,
     account_identities,
     ingestion,
     positions_and_quotes,
@@ -4254,6 +4255,255 @@ async fn sync_schedules(store: Arc<dyn Store>) {
 
 /// Reading a connection's schedule, latest job and source choice, and
 /// deleting it (owner only).
+/// The re-login secret of ADR-0005 and the per-job write-ahead marker.
+async fn unattended_relogin(store: Arc<dyn Store>) {
+    let (home, alice, bob) = household(&*store).await;
+    let connection = store
+        .create_connection(connection(home, alice))
+        .await
+        .expect("connection");
+    let unknown = ConnectionId::from_u128(996);
+    let relogin = |id| {
+        let store = Arc::clone(&store);
+        async move {
+            store
+                .connection_secrets(id)
+                .await
+                .expect("secrets")
+                .expect("exists")
+                .sealed_relogin
+        }
+    };
+
+    // Off by default; stored, then erased.
+    assert_eq!(relogin(connection.id).await, None);
+    assert!(
+        store
+            .set_connection_relogin(connection.id, Some("sealed-relogin-1".to_owned()))
+            .await
+            .expect("set")
+    );
+    assert_eq!(
+        relogin(connection.id).await.as_deref(),
+        Some("sealed-relogin-1")
+    );
+    let secrets = store
+        .connection_secrets(connection.id)
+        .await
+        .expect("secrets")
+        .expect("exists");
+    assert_eq!(secrets.sealed_credentials, "sealed-fake-credentials");
+    assert!(
+        store
+            .set_connection_relogin(connection.id, None)
+            .await
+            .expect("erase")
+    );
+    assert_eq!(relogin(connection.id).await, None);
+    assert!(
+        !store
+            .set_connection_relogin(unknown, Some("x".to_owned()))
+            .await
+            .expect("unknown")
+    );
+
+    // Replacing the credential erases it in the same write.
+    store
+        .set_connection_relogin(connection.id, Some("sealed-relogin-2".to_owned()))
+        .await
+        .expect("set");
+    assert!(
+        store
+            .set_connection_credentials(connection.id, "sealed-new-credentials".to_owned())
+            .await
+            .expect("credentials")
+    );
+    assert_eq!(relogin(connection.id).await, None);
+
+    // Choosing Enable Banking erases it; choosing direct keeps it.
+    store
+        .set_connection_relogin(connection.id, Some("sealed-relogin-3".to_owned()))
+        .await
+        .expect("set");
+    assert!(
+        store
+            .set_connection_source(connection.id, SyncSourceKind::Direct)
+            .await
+            .expect("direct")
+    );
+    assert_eq!(
+        relogin(connection.id).await.as_deref(),
+        Some("sealed-relogin-3")
+    );
+    assert!(
+        store
+            .set_connection_source(connection.id, SyncSourceKind::EnableBanking)
+            .await
+            .expect("enable banking")
+    );
+    assert_eq!(relogin(connection.id).await, None);
+    store
+        .set_connection_source(connection.id, SyncSourceKind::Direct)
+        .await
+        .expect("back to direct");
+    assert_eq!(relogin(connection.id).await, None, "a new opt-in is needed");
+
+    // Another connection is untouched by all of this.
+    let other = store
+        .create_connection(self::connection(home, bob))
+        .await
+        .expect("other");
+    store
+        .set_connection_relogin(other.id, Some("sealed-relogin-bob".to_owned()))
+        .await
+        .expect("set");
+    store
+        .set_connection_credentials(connection.id, "sealed-again".to_owned())
+        .await
+        .expect("credentials");
+    assert_eq!(
+        relogin(other.id).await.as_deref(),
+        Some("sealed-relogin-bob")
+    );
+    // Deleting the connection drops it with the row.
+    assert!(
+        store
+            .delete_connection(bob, other.id)
+            .await
+            .expect("delete")
+    );
+    assert!(
+        store
+            .connection_secrets(other.id)
+            .await
+            .expect("secrets")
+            .is_none()
+    );
+
+    // The job marker: none on a new job.
+    let created = store
+        .ensure_sync_job(job(home, connection.id))
+        .await
+        .expect("job");
+    assert_eq!(created.relogin, None);
+    let lease = store
+        .claim_due_sync_job("worker-1", at_micros(0), at_micros(30))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(lease.job.relogin, None);
+
+    // `Accepted` needs `Sent` first.
+    assert!(
+        !store
+            .mark_sync_job_relogin(&lease, ReloginMarker::Accepted)
+            .await
+            .expect("accepted first")
+    );
+    // A stale token writes nothing.
+    let stale = SyncJobLease {
+        token: lease.token + 1,
+        ..lease.clone()
+    };
+    assert!(
+        !store
+            .mark_sync_job_relogin(&stale, ReloginMarker::Sent)
+            .await
+            .expect("stale")
+    );
+    assert!(
+        store
+            .mark_sync_job_relogin(&lease, ReloginMarker::Sent)
+            .await
+            .expect("sent")
+    );
+    // Never twice.
+    assert!(
+        !store
+            .mark_sync_job_relogin(&lease, ReloginMarker::Sent)
+            .await
+            .expect("sent twice")
+    );
+    assert_eq!(
+        store
+            .get_sync_job(created.id)
+            .await
+            .expect("get")
+            .expect("exists")
+            .relogin,
+        Some(ReloginMarker::Sent)
+    );
+
+    // A retry keeps the marker, and a reclaim sees it.
+    assert!(
+        store
+            .finish_sync_job(
+                &lease,
+                SyncJobOutcome::Retry { at: at_micros(40) },
+                at_micros(10)
+            )
+            .await
+            .expect("retry")
+    );
+    let again = store
+        .claim_due_sync_job("worker-2", at_micros(50), at_micros(80))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(again.job.relogin, Some(ReloginMarker::Sent));
+    // The old lease can no longer write, the new one can.
+    assert!(
+        !store
+            .mark_sync_job_relogin(&lease, ReloginMarker::Accepted)
+            .await
+            .expect("old lease")
+    );
+    assert!(
+        store
+            .mark_sync_job_relogin(&again, ReloginMarker::Accepted)
+            .await
+            .expect("accepted")
+    );
+    assert!(
+        !store
+            .mark_sync_job_relogin(&again, ReloginMarker::Sent)
+            .await
+            .expect("no way back")
+    );
+    assert_eq!(
+        store
+            .active_sync_job(connection.id)
+            .await
+            .expect("active")
+            .expect("exists")
+            .relogin,
+        Some(ReloginMarker::Accepted)
+    );
+    // A finished job no longer takes markers.
+    assert!(
+        store
+            .finish_sync_job(&again, SyncJobOutcome::Succeeded, at_micros(60))
+            .await
+            .expect("finish")
+    );
+    assert_eq!(
+        store
+            .latest_sync_job(connection.id)
+            .await
+            .expect("latest")
+            .expect("exists")
+            .relogin,
+        Some(ReloginMarker::Accepted)
+    );
+    // The next job starts without one.
+    let next = store
+        .ensure_sync_job(job(home, connection.id))
+        .await
+        .expect("next job");
+    assert_ne!(next.id, created.id);
+    assert_eq!(next.relogin, None);
+}
+
 async fn connection_lifecycle(store: Arc<dyn Store>) {
     let (home, alice, bob) = household(&*store).await;
     let connection = store
@@ -5342,6 +5592,8 @@ async fn sqlite_file_upgrade_pairs_existing_transfers() {
          DROP TABLE positions; DROP TABLE quotes; DROP TABLE account_identities; \
          DROP INDEX transactions_booking_idx; \
          DROP INDEX transactions_category_booking_idx; \
+         ALTER TABLE bank_connections DROP COLUMN sealed_relogin; \
+         ALTER TABLE sync_jobs DROP COLUMN relogin_marker; \
          DELETE FROM schema_meta WHERE version >= 10;",
     )
     .execute(&raw)

@@ -1,0 +1,108 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/bapi/pfm/user/v1.1/transactions",
+    "query": "businessType=UserProfile&include=Merchant&take=50&skip=50&orderBy=ByParsedData&parsedDataNameToOrderBy=accountingDate&includeSummary=true&useAndSearchForParsedData=false&accountIds=pfm-chk-0001"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "x-total-count": "55"
+    },
+    "body": {
+      "data": [
+        {
+          "id": "tx-chk-0050",
+          "amount": -4.2,
+          "currency": "EUR",
+          "text": "CARD PAYMENT BAKERY",
+          "date": "2025-12-04T00:00:00",
+          "dueDate": "2025-12-04T00:00:00",
+          "originalDate": "2025-12-04T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-04",
+            "originalText": "CARD PAYMENT BAKERY"
+          }
+        },
+        {
+          "id": "tx-chk-0051",
+          "amount": -100,
+          "currency": "EUR",
+          "text": "TRANSFER TO SAVINGS",
+          "date": "2025-12-03T00:00:00",
+          "dueDate": "2025-12-03T00:00:00",
+          "originalDate": "2025-12-03T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-03",
+            "originalText": "TRANSFER TO SAVINGS"
+          }
+        },
+        {
+          "id": "tx-chk-0052",
+          "amount": -40,
+          "currency": "EUR",
+          "text": "ATM WITHDRAWAL",
+          "date": "2025-12-02T00:00:00",
+          "dueDate": "2025-12-02T00:00:00",
+          "originalDate": "2025-12-02T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-02",
+            "originalText": "ATM WITHDRAWAL"
+          }
+        },
+        {
+          "id": "tx-chk-0053",
+          "amount": -12.07,
+          "currency": "EUR",
+          "text": "CARD PAYMENT PHARMACY",
+          "date": "2025-12-01T00:00:00",
+          "dueDate": "2025-12-01T00:00:00",
+          "originalDate": "2025-12-01T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-12-01",
+            "originalText": "CARD PAYMENT PHARMACY"
+          }
+        },
+        {
+          "id": "tx-chk-0054",
+          "amount": -8,
+          "currency": "EUR",
+          "text": "CARD PAYMENT NEWSAGENT",
+          "date": "2025-11-28T00:00:00",
+          "dueDate": "2025-11-28T00:00:00",
+          "originalDate": "2025-11-28T00:00:00",
+          "accountId": "pfm-account",
+          "categoryId": 1,
+          "parsedData": {
+            "status": "AC",
+            "transactionTypeCode": "CB",
+            "accountingDate": "2025-11-28",
+            "originalText": "CARD PAYMENT NEWSAGENT"
+          }
+        }
+      ],
+      "meta": {
+        "totalCount": 55,
+        "totalAmount": 0,
+        "nextPageToken": null
+      }
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "request": { "method": "POST", "path": "/api/login/device" },
+  "response": {
+    "status": 202,
+    "headers": { "content-type": "application/json" },
+    "body": { "challenge_id": "device-challenge-0001", "factor": "app" }
+  }
+}
