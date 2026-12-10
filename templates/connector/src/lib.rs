@@ -43,12 +43,12 @@ pub fn manifest() -> ConnectorManifest {
             CredentialField::text("username", "Username"),
             CredentialField::secret("password", "Password"),
         ],
-        // Every new direct connector starts Experimental: banks change their
-        // private APIs without notice.
         // The web flow that walks the member through this connector's setup,
         // by name: `GENERIC_FLOW` when its fields are the whole sign-in, or
         // the name of a flow shipped in `apps/web/src/connectors/`.
         setup_flow: GENERIC_FLOW,
+        // Every new direct connector starts Experimental: banks change their
+        // private APIs without notice.
         stability: Stability::Experimental,
     }
 }

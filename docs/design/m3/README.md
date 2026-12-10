@@ -99,6 +99,10 @@ mobile, focus states and dark-mode tokens.
 ## Points
 
 The `DESIGN.md` sections on `Notice`, `Card`, `Skeleton` and the Banks screen
-now describe the patterns M3 introduced: card banners, consent renewal notices,
-grouping by application, the connector picker with its declared setup flows,
-the 2FA dialog and bank applications.
+now describe the patterns M3 introduced:
+
+- card banners: consent renewal, action required, deferred check, proposal;
+- banks grouped under their Enable Banking application;
+- the connector picker and the setup flow each connector declares;
+- the 2FA dialog, its "Later" deferral, and Trade Republic's own check;
+- bank applications: reuse, key rotation and deletion.

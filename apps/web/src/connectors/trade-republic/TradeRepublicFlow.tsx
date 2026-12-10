@@ -345,7 +345,12 @@ export function TradeRepublicFlow({
             <DialogFooter>
               <Button
                 variant="ghost"
-                onClick={onClose}
+                onClick={() => {
+                  // "Later" really defers: the shared dialog must not pop up
+                  // for this check; the card's banner brings it back.
+                  events.hideChallenge(challenge.id);
+                  onClose();
+                }}
                 disabled={answer.isPending}
               >
                 {t('challenge.later')}
@@ -371,7 +376,10 @@ export function TradeRepublicFlow({
             <DialogFooter>
               <Button
                 variant="ghost"
-                onClick={onClose}
+                onClick={() => {
+                  events.hideChallenge(challenge.id);
+                  onClose();
+                }}
                 disabled={answer.isPending}
               >
                 {t('challenge.later')}

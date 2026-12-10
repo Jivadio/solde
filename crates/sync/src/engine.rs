@@ -1590,9 +1590,16 @@ impl SyncEngine {
         let bytes = self.open(connection, CREDENTIALS_DOMAIN, &secrets.sealed_credentials)?;
         let blob = std::str::from_utf8(&bytes).map_err(|_| SyncError::Invalid("credentials"))?;
         let fields = credentials::parse(blob).map_err(|_| SyncError::Invalid("credentials"))?;
-        let pem = fields
-            .get(field.name)
-            .ok_or(SyncError::Invalid("signing key"))?;
+        // Absent is not broken: a connector that declares the key optional works
+        // without it (`ConnectorEnv::signer()` is `None`), and intake already
+        // drops a blank optional value before sealing.
+        let Some(pem) = fields.get(field.name) else {
+            return if field.required {
+                Err(SyncError::Invalid("signing key"))
+            } else {
+                Ok(None)
+            };
+        };
         let signer =
             RsaSigner::from_pkcs8_pem(pem).map_err(|_| SyncError::Invalid("signing key"))?;
         Ok(Some(Arc::new(signer)))

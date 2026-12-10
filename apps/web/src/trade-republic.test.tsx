@@ -251,7 +251,7 @@ describe('Trade Republic flow', () => {
     await waitFor(() => expect(state.answers).toEqual(['']));
   });
 
-  it('gives the check back to the shared dialog when it is closed unanswered', async () => {
+  it('defers the check to the card when it is closed unanswered', async () => {
     const user = userEvent.setup();
     const { state, stream } = setup();
     const dialog = await openFlow(user);
@@ -265,7 +265,19 @@ describe('Trade Republic flow', () => {
 
     await within(dialog).findByLabelText('Code');
     await user.click(within(dialog).getByRole('button', { name: 'Later' }));
-    // The connection stays; its check is found again on the Banks screen.
+    // Deferred: the shared dialog must not pop up for the check we put aside.
+    expect(
+      await screen.findByRole('region', { name: 'Trade Republic' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', {
+        name: 'Trade Republic asks for a security check',
+      }),
+    ).not.toBeInTheDocument();
+    // The card's banner brings the check back.
+    await user.click(
+      screen.getByRole('button', { name: 'Answer the check' }),
+    );
     expect(
       await screen.findByRole('dialog', {
         name: 'Trade Republic asks for a security check',

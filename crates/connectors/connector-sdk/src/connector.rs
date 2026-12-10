@@ -206,6 +206,7 @@ impl FieldConstraints {
 
     /// Between `min` and `max` characters, inclusive.
     pub const fn between(min: usize, max: usize) -> Self {
+        debug_assert!(min <= max, "FieldConstraints::between needs min <= max");
         Self {
             exact_length: None,
             min_length: Some(min),
@@ -256,6 +257,10 @@ impl CredentialField {
 
     /// A masked numeric code of exactly `length` digits, entered on a keypad.
     pub const fn digits(name: &'static str, label: &'static str, length: usize) -> Self {
+        debug_assert!(
+            length > 0,
+            "a digits field needs at least one digit in its length"
+        );
         Self::new(
             name,
             label,
@@ -544,4 +549,13 @@ mod tests {
     // `BankConnector` must stay dyn-compatible: the registry boxes connectors.
     #[allow(dead_code)]
     fn assert_dyn_compatible(_: &dyn BankConnector) {}
+
+    #[test]
+    fn a_field_no_value_could_satisfy_is_refused_in_debug() {
+        assert!(std::panic::catch_unwind(|| FieldConstraints::between(5, 4)).is_err());
+        assert!(std::panic::catch_unwind(|| CredentialField::digits("code", "Code", 0)).is_err());
+        // The valid forms still build.
+        assert!(FieldConstraints::between(1, 1).accepts("a"));
+        assert!(CredentialField::digits("code", "Code", 6).accepts("123456"));
+    }
 }

@@ -25,6 +25,8 @@ use solde_sync_facade::{ConnectionDirectory, InteractiveSync, Requester, SecretS
 
 const KEY: &str = include_str!("../../connectors/connector-sdk/tests/data/signing-key.pk8.pem");
 const CONNECTOR_ID: &str = "signing-test";
+/// A connector whose signing key is optional: it works with or without one.
+const OPTIONAL_ID: &str = "signing-optional";
 
 fn manifest() -> ConnectorManifest {
     ConnectorManifest {
@@ -41,6 +43,21 @@ fn manifest() -> ConnectorManifest {
     }
 }
 
+fn optional_manifest() -> ConnectorManifest {
+    ConnectorManifest {
+        id: OPTIONAL_ID,
+        display_name: "Optional signing bank",
+        capabilities: Capabilities::none().with_accounts().with_transactions(),
+        credential_fields: vec![
+            CredentialField::text("application_id", "Application id"),
+            CredentialField::secret("password", "Password"),
+            CredentialField::signing_key("private_key", "Application private key").optional(),
+        ],
+        setup_flow: "generic",
+        stability: Stability::Experimental,
+    }
+}
+
 /// What a login saw: did it get a signer, and which credential fields?
 #[derive(Default)]
 struct Seen {
@@ -48,9 +65,11 @@ struct Seen {
     credential_fields: Mutex<Vec<String>>,
 }
 
-/// A bank that can only work if the engine gave it a signer.
+/// A bank that signs when the engine gives it a signer, and refuses to run
+/// without one when its manifest requires the key.
 struct SigningBank {
     signer: Option<Arc<dyn RequestSigner>>,
+    needs_signer: bool,
     seen: Arc<Seen>,
     /// What the bank announces as its expiry; the test can change it between
     /// two runs.
@@ -60,7 +79,11 @@ struct SigningBank {
 #[async_trait]
 impl BankConnector for SigningBank {
     fn manifest(&self) -> ConnectorManifest {
-        manifest()
+        if self.needs_signer {
+            manifest()
+        } else {
+            optional_manifest()
+        }
     }
 
     async fn login(
@@ -73,10 +96,12 @@ impl BankConnector for SigningBank {
         {
             *seen = credentials.field_names().map(str::to_owned).collect();
         }
-        let signer = self
-            .signer
-            .as_ref()
-            .ok_or_else(|| ConnectorError::broken("no signer for this connection"))?;
+        let Some(signer) = self.signer.as_ref() else {
+            if self.needs_signer {
+                return Err(ConnectorError::broken("no signer for this connection"));
+            }
+            return Ok(LoginOutcome::new(SessionBlob::new(b"session".to_vec())));
+        };
         let claims = JwtClaims {
             issuer: "issuer.example".to_owned(),
             audience: "api.example".to_owned(),
@@ -139,12 +164,15 @@ impl ConnectorSource for SigningConnectors {
         connector_id: &str,
         signer: Option<Arc<dyn RequestSigner>>,
     ) -> Result<BuiltConnector, ConnectorError> {
-        if connector_id != CONNECTOR_ID {
-            return Err(ConnectorError::Unsupported);
-        }
+        let needs_signer = match connector_id {
+            CONNECTOR_ID => true,
+            OPTIONAL_ID => false,
+            _ => return Err(ConnectorError::Unsupported),
+        };
         Ok(BuiltConnector {
             connector: Box::new(SigningBank {
                 signer,
+                needs_signer,
                 seen: Arc::clone(&self.seen),
                 expires: Arc::clone(&self.expires),
             }),
@@ -153,7 +181,11 @@ impl ConnectorSource for SigningConnectors {
     }
 
     fn manifest(&self, connector_id: &str) -> Option<ConnectorManifest> {
-        (connector_id == CONNECTOR_ID).then(manifest)
+        match connector_id {
+            CONNECTOR_ID => Some(manifest()),
+            OPTIONAL_ID => Some(optional_manifest()),
+            _ => None,
+        }
     }
 }
 
@@ -199,6 +231,13 @@ impl Drop for TempDb {
 async fn setup(
     credentials: serde_json::Value,
 ) -> (Arc<dyn Store>, Requester, ConnectionId, TempDb) {
+    setup_for(CONNECTOR_ID, credentials).await
+}
+
+async fn setup_for(
+    connector_id: &str,
+    credentials: serde_json::Value,
+) -> (Arc<dyn Store>, Requester, ConnectionId, TempDb) {
     let db = TempDb::new();
     let store: Arc<dyn Store> = solde_services::connect(&db.url()).await.expect("store");
     let (household, alice) = solde_services::bootstrap(
@@ -217,7 +256,7 @@ async fn setup(
         .create_connection(NewConnection {
             household_id: household.id,
             owner_user_id: alice.id,
-            connector_id: CONNECTOR_ID.to_owned(),
+            connector_id: connector_id.to_owned(),
             sealed_credentials: "placeholder".to_owned(),
             sealed_session: None,
         })
@@ -495,6 +534,46 @@ async fn a_signing_key_that_cannot_be_opened_fails_the_job() {
             engine.challenges().waiting(connection).is_none(),
             "a broken key asks for no 2FA either"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_optional_signing_key_may_be_absent() {
+    // Intake accepts a connection without the key; every sync then runs with
+    // `signer: None` instead of failing on an opaque "signing key" error. A
+    // key that is provided is still opened and used.
+    for (credentials, signed) in [
+        (
+            serde_json::json!({
+                "application_id": "app-1",
+                "password": "not-a-real-password",
+            }),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "application_id": "app-1",
+                "password": "not-a-real-password",
+                "private_key": KEY,
+            }),
+            true,
+        ),
+    ] {
+        let (store, _requester, connection, _db) = setup_for(OPTIONAL_ID, credentials).await;
+        let seen = Arc::new(Seen::default());
+        let engine = engine(Arc::clone(&store), Arc::clone(&seen));
+        schedule(&*store, connection).await;
+
+        assert_eq!(
+            engine
+                .poll_once(Utc::now())
+                .await
+                .expect("poll")
+                .expect("ran"),
+            SyncJobStatus::Succeeded,
+            "an absent optional signing key must not fail the job"
+        );
+        assert_eq!(seen.signed.load(Ordering::SeqCst), signed);
     }
 }
 

@@ -117,9 +117,11 @@ pub fn manifest() -> ConnectorManifest {
             CredentialField::text("username", "Username"),
             CredentialField::secret("password", "Password"),
         ],
+        // The web flow this connector declares. Fake Bank has its own, the
+        // reference to copy; `GENERIC_FLOW` needs no component.
+        setup_flow: "fake-bank",
         // New direct connectors start Experimental: banks change their private
         // APIs without notice. (Fake Bank never breaks, but it is the template.)
-        setup_flow: "fake-bank",
         stability: Stability::Experimental,
     }
 }
