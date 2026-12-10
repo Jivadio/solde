@@ -39,9 +39,9 @@ use solde_connector_sdk::timers::pause;
 use solde_connector_sdk::ws::WsClient;
 use solde_connector_sdk::{
     AccountKind, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv,
-    ConnectorError, ConnectorManifest, CredentialField, CredentialKind, Currency, LoginContext,
-    LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote,
-    RemoteTransaction, SessionBlob, Stability, async_trait,
+    ConnectorError, ConnectorManifest, CredentialField, Currency, LoginContext, LoginOutcome,
+    NaiveDate, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote, RemoteTransaction,
+    SessionBlob, Stability, async_trait,
 };
 
 use crate::session::Session;
@@ -79,19 +79,13 @@ pub fn manifest() -> ConnectorManifest {
             .with_positions()
             .with_quotes(),
         credential_fields: vec![
-            CredentialField {
-                name: "phone",
-                label: "Phone number",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "pin",
-                label: "PIN",
-                kind: CredentialKind::Secret,
-            },
+            CredentialField::text("phone", "Phone number"),
+            CredentialField::secret("pin", "PIN"),
         ],
         // A private, undocumented protocol: the bank may change it at any
-        // time. Every new direct connector starts here.
+        // time. The web app's `trade-republic` flow normalises the phone
+        // number and answers the security check inside the connection dialog.
+        setup_flow: "trade-republic",
         stability: Stability::Experimental,
     }
 }

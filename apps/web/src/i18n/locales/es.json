@@ -563,7 +563,8 @@
     "aspsp_name": "Bank name",
     "aspsp_country": "Bank country",
     "application_id": "Application ID",
-    "private_key": "Private key"
+    "private_key": "Private key",
+    "phone": "Mobile number"
   },
   "connections": {
     "title": "Banks",
@@ -634,16 +635,14 @@
     "add": {
       "title": "Connect a bank",
       "intro": "Solde signs in to your bank to read your accounts. It never moves money.",
-      "method": "How to connect",
-      "methodHint": {
-        "direct": "Solde talks to your bank itself, with your bank sign-in details.",
-        "enable_banking": "Enable Banking, a licensed aggregator, reads your bank for Solde. You consent on your bank’s own page."
-      },
-      "bank": "Bank",
-      "experimental": "Experimental: your bank may change its site and break this connection at any time.",
-      "noDirect": "This server offers no direct bank connection.",
-      "noEnableBanking": "This server doesn’t offer Enable Banking.",
+      "chooseBank": "Choose a bank",
+      "experimentalBadge": "Experimental",
+      "experimental": "Experimental: this connection may change or stop working at any time while its connector is still being tested.",
+      "back": "Choose another bank",
+      "noConnectors": "This server offers no bank connection yet.",
       "fieldRequired": "Fill in this field.",
+      "fieldInvalid": "Check this value.",
+      "noFlow": "This version of Solde has no setup form for this bank. Update Solde to connect it.",
       "sealed": "Solde encrypts these details on the server and never shows them again.",
       "chooseKey": "Choose a PEM file",
       "pasteInstead": "Paste the key instead",
@@ -665,7 +664,6 @@
       "banksFailed": "The bank list couldn’t be loaded",
       "chooseCountry": "Choose a country",
       "chooseCountryFirst": "Choose a country first",
-      "chooseBank": "Choose a bank",
       "typeManually": "Enter the bank by hand",
       "chooseFromList": "Choose from the list",
       "submit": "Connect",
@@ -703,6 +701,24 @@
       "deleteConfirm": "Delete the application",
       "deleted": "Application deleted.",
       "deleteFailed": "The application wasn’t deleted"
+    },
+    "tradeRepublic": {
+      "country": "Country",
+      "countryHint": "Choose where your mobile number is registered. A number starting with + is used as is.",
+      "phone": "Mobile number",
+      "phoneHint": "Enter the number without the country code, or keep its + prefix. Trade Republic sends its codes to this mobile.",
+      "phoneInvalid": "Enter a valid mobile number.",
+      "checkTitle": "Trade Republic security check",
+      "unknownCheck": "Complete this check in the Trade Republic app, then sync again from the Banks screen.",
+      "syncing": "Signing in to Trade Republic…",
+      "syncFailed": "The sign-in couldn’t start",
+      "retry": "Try the sync again",
+      "actionTitle": "Trade Republic needs you",
+      "actionBody": "The security check expired or was refused. Sync again from the Banks screen to get a new one.",
+      "connectedTitle": "Trade Republic connected",
+      "connectedBody": "Your accounts are up to date. You can close this dialog.",
+      "failedBody": "The first sync failed. Try again, or close and sync from the Banks screen.",
+      "waiting": "Trade Republic is signing in. This can take a few seconds."
     }
   },
   "challenge": {

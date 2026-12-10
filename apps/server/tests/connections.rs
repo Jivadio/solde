@@ -611,7 +611,11 @@ async fn connection_routes_honour_ownership(db: Db) {
         .clone();
     assert_eq!(fake["credential_fields"][0]["name"], "username");
     assert_eq!(fake["credential_fields"][0]["kind"], "text");
+    assert_eq!(fake["credential_fields"][0]["required"], true);
+    assert!(fake["credential_fields"][0]["constraints"].is_object());
     assert_eq!(fake["credential_fields"][1]["kind"], "secret");
+    // The connector declares its setup flow; the app never guesses it.
+    assert_eq!(fake["setup_flow"], "fake-bank");
 
     // Creating: a browser session, a known connector, a matching credential.
     let res = server

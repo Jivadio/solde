@@ -1251,6 +1251,11 @@ export interface components {
             display_name: string;
             /** @description Pass it as `connector_id` to create a connection. */
             id: string;
+            /**
+             * @description The setup flow to render, as the connector declares it. An unknown
+             *     flow is reported to the member, never guessed.
+             */
+            setup_flow: string;
             stability: components["schemas"]["ConnectorStabilityDto"];
         };
         /**
@@ -1426,17 +1431,27 @@ export interface components {
         };
         /** @description One input of the "add a bank" form. */
         CredentialFieldDto: {
+            /**
+             * @description Bounds the server checks before sealing: outside them, the connection
+             *     is refused with `invalid_credential`.
+             */
+            constraints: components["schemas"]["FieldConstraintsDto"];
             kind: components["schemas"]["CredentialFieldKindDto"];
             /** @description English label; translate known names. */
             label: string;
             /** @description The key to use in the credential object. */
             name: string;
+            /**
+             * @description Whether the member must fill it. Leave a blank optional field out of
+             *     the credential object.
+             */
+            required: boolean;
         };
         /**
          * @description What one credential field holds.
          * @enum {string}
          */
-        CredentialFieldKindDto: "text" | "secret" | "signing_key";
+        CredentialFieldKindDto: "text" | "secret" | "digits" | "signing_key";
         /** @description Error body of every non-2xx answer. */
         ErrorBody: {
             /** @description Stable machine-readable code (`not_found`, `invalid_email`, ...). */
@@ -1446,6 +1461,15 @@ export interface components {
              *     translated message chosen from `code`.
              */
             message: string;
+        };
+        /** @description Length bounds the server checks on a value before sealing it. */
+        FieldConstraintsDto: {
+            /** @description The value must hold exactly this many characters. */
+            exact_length?: number | null;
+            /** @description The value must hold at most this many characters. */
+            max_length?: number | null;
+            /** @description The value must hold at least this many characters. */
+            min_length?: number | null;
         };
         GrantAccessRequest: {
             permission: components["schemas"]["PermissionDto"];

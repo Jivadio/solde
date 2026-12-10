@@ -5,21 +5,24 @@
 //! by itself; only the owner's request does, and then the direct connection
 //! imports nothing).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use chrono::Utc;
 use solde_connector_sdk::{
     BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
-    RemoteTransaction, RequestSigner, SessionBlob, Stability, async_trait,
+    LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemoteTransaction,
+    RequestSigner, SessionBlob, Stability, async_trait,
 };
 use solde_core_domain::{ConnectionId, SyncJobStatus};
+use solde_secrets::{Sealed, Vault};
 use solde_services::{NewConnection, NewMemberInput, Store, SyncSchedule};
 use solde_sync::{BuiltConnector, ConnectorSource, MasterKey, SyncConfig, SyncEngine};
 use solde_sync_facade::{
-    ConnectionDirectory, EnableBankingOffer, FacadeError, NewApplicationInput, NewConnectionInput,
-    Requester, SecretString, SourceChoiceError, SourceKind, SyncEvent, SyncTrigger,
+    ConnectionDirectory, CredentialInput, CredentialIntake, EnableBankingOffer, FacadeError,
+    NewApplicationInput, NewConnectionInput, Requester, SecretString, SourceChoiceError,
+    SourceKind, SyncEvent, SyncTrigger,
 };
 
 const FAKE_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$ZmFrZXNhbHQ$ZmFrZWhhc2hmb3J0ZXN0cw";
@@ -39,11 +42,11 @@ fn manifest() -> ConnectorManifest {
         id: CONNECTOR,
         display_name: "Test bank",
         capabilities: Capabilities::none().with_accounts(),
-        credential_fields: vec![CredentialField {
-            name: "password",
-            label: "Password",
-            kind: CredentialKind::Secret,
-        }],
+        credential_fields: vec![
+            CredentialField::secret("password", "Password"),
+            CredentialField::text("account", "Account").optional(),
+        ],
+        setup_flow: "generic",
         stability: Stability::Experimental,
     }
 }
@@ -275,6 +278,77 @@ async fn creating_a_connection_seals_and_schedules_it() {
             .choose_source(stranger, connection, SourceKind::EnableBanking)
             .await,
         Err(SourceChoiceError::Facade(FacadeError::NotFound))
+    );
+}
+
+/// Opens a connection's sealed credential with the same key and AAD as the
+/// engine, so the test checks the plaintext the connector will receive.
+fn open_credentials(
+    vault: &Vault,
+    connection: ConnectionId,
+    sealed: &str,
+) -> BTreeMap<String, String> {
+    let envelope: Sealed = serde_json::from_str(sealed).expect("sealed envelope");
+    let bytes = vault
+        .unseal(
+            &envelope,
+            connection.to_string().as_bytes(),
+            b"credentials",
+            1,
+        )
+        .expect("opens the sealed credentials");
+    serde_json::from_slice(&bytes[..]).expect("credential JSON")
+}
+
+/// Replacing a credential follows the creation pipeline: a blank optional
+/// field is dropped before sealing, and a refused blob changes nothing.
+#[tokio::test]
+async fn replacing_a_credential_drops_blank_optional_fields() {
+    let (store, engine, _, alice) = setup().await;
+    let connection = create(&engine, alice).await;
+    let vault = Vault::new(&MasterKey::from_base64(&fake_key()).expect("valid key"), 1);
+
+    engine
+        .submit_credential(
+            alice,
+            CredentialInput {
+                connection,
+                credential: SecretString::new(
+                    r#"{"password":"new-not-real","account":"   "}"#.to_owned(),
+                ),
+            },
+        )
+        .await
+        .expect("a blank optional field is accepted");
+    let sealed = store
+        .connection_secrets(connection)
+        .await
+        .expect("read")
+        .expect("exists");
+    let fields = open_credentials(&vault, connection, &sealed.sealed_credentials);
+    assert_eq!(fields.len(), 1, "the blank optional field is not sealed");
+    assert_eq!(fields["password"], "new-not-real");
+
+    assert_eq!(
+        engine
+            .submit_credential(
+                alice,
+                CredentialInput {
+                    connection,
+                    credential: SecretString::new(r#"{"password":"other","extra":"x"}"#.to_owned()),
+                },
+            )
+            .await,
+        Err(FacadeError::Invalid)
+    );
+    let after = store
+        .connection_secrets(connection)
+        .await
+        .expect("read")
+        .expect("exists");
+    assert_eq!(
+        after.sealed_credentials, sealed.sealed_credentials,
+        "a refused credential changes nothing"
     );
 }
 

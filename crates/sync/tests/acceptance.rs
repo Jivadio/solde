@@ -1153,6 +1153,7 @@ impl solde_connector_sdk::BankConnector for ValuationBank {
                 .with_positions()
                 .with_quotes(),
             credential_fields: Vec::new(),
+            setup_flow: "generic",
             stability: solde_connector_sdk::Stability::Experimental,
         }
     }

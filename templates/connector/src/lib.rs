@@ -16,7 +16,7 @@
 
 use solde_connector_sdk::{
     BankConnector, Capabilities, ConnectorEnv, ConnectorError, ConnectorManifest, CredentialField,
-    CredentialKind, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
+    GENERIC_FLOW, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
     RemoteTransaction, SessionBlob, Stability, async_trait,
 };
 
@@ -33,19 +33,20 @@ pub fn manifest() -> ConnectorManifest {
         // Remove what you do not implement.
         capabilities: Capabilities::none().with_accounts().with_transactions(),
         // The fields of the "add a bank" form, in display order. `name` is the
-        // key in the `CredentialSet`; keep personal data out of labels.
+        // key in the `CredentialSet`; keep personal data out of labels. Build
+        // each one with a constructor: `text`, `secret`, `digits` (a masked
+        // numeric code of an exact length) or `signing_key`. Chain
+        // `.optional()` for a field the member may leave blank, and
+        // `.constraints(FieldConstraints::between(6, 10))` to bound a value.
+        // The server checks every declaration before it seals the credential.
         credential_fields: vec![
-            CredentialField {
-                name: "username",
-                label: "Username",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "password",
-                label: "Password",
-                kind: CredentialKind::Secret,
-            },
+            CredentialField::text("username", "Username"),
+            CredentialField::secret("password", "Password"),
         ],
+        // The web flow that walks the member through this connector's setup,
+        // by name: `GENERIC_FLOW` when its fields are the whole sign-in, or
+        // the name of a flow shipped in `apps/web/src/connectors/`.
+        setup_flow: GENERIC_FLOW,
         // Every new direct connector starts Experimental: banks change their
         // private APIs without notice.
         stability: Stability::Experimental,

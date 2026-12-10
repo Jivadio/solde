@@ -466,6 +466,8 @@ fn field(name: &str, label: &str, kind: CredentialFieldKind) -> CredentialFieldI
         name: name.to_owned(),
         label: label.to_owned(),
         kind,
+        required: true,
+        constraints: solde_sync_facade::FieldConstraintsInfo::default(),
     }
 }
 
@@ -515,6 +517,7 @@ impl SyncBackend for ApplicationsBackend {
         vec![ConnectorInfo {
             id: "enable-banking".to_owned(),
             display_name: "Enable Banking".to_owned(),
+            setup_flow: "enable-banking".to_owned(),
             stability: ConnectorStability::Experimental,
             credential_fields: vec![
                 field(

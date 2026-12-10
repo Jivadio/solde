@@ -60,6 +60,12 @@ export interface FakeState {
   insecureCookies?: boolean;
   /** The server runs without the sync engine (`503 sync_unavailable`). */
   syncUnavailable?: boolean;
+  /** `POST /connections/{id}/sync` fails with a 500 (to test a failed start). */
+  failSync?: boolean;
+  /** `POST /connections` fails with a 500 (the bank was never reached). */
+  failConnections?: boolean;
+  /** The challenge answer is refused with a 422 (a wrong or expired code). */
+  rejectAnswer?: boolean;
   connectors: Connector[];
   /** The signed-in member's bank connections. */
   connections: Connection[];
@@ -73,35 +79,50 @@ export interface FakeState {
   answers: string[];
 }
 
+/** A declared credential field: required, with no length bound. */
+function declared(
+  name: string,
+  label: string,
+  kind: Connector['credential_fields'][number]['kind'],
+): Connector['credential_fields'][number] {
+  return { name, label, kind, required: true, constraints: {} };
+}
+
 export const FAKE_BANK: Connector = {
   id: 'fake-bank',
   display_name: 'Fake Bank',
+  setup_flow: 'fake-bank',
   stability: 'experimental',
   credential_fields: [
-    { name: 'username', label: 'Username', kind: 'text' },
-    { name: 'password', label: 'Password', kind: 'secret' },
+    declared('username', 'Username', 'text'),
+    declared('password', 'Password', 'secret'),
   ],
 };
 
 export const ENABLE_BANKING_CONNECTOR: Connector = {
   id: 'enable-banking',
   display_name: 'Enable Banking',
-  stability: 'stable',
+  setup_flow: 'enable-banking',
+  stability: 'experimental',
   credential_fields: [
     // The connector's own English labels: the form shows the translated
     // ones ("Application ID", "Private key").
-    { name: 'application_id', label: 'Enable Banking application id', kind: 'text' },
-    { name: 'aspsp_name', label: 'Bank name', kind: 'text' },
-    {
-      name: 'aspsp_country',
-      label: 'Bank country (ISO 3166-1 alpha-2)',
-      kind: 'text',
-    },
-    {
-      name: 'private_key',
-      label: 'Application private key (PEM)',
-      kind: 'signing_key',
-    },
+    declared('application_id', 'Enable Banking application id', 'text'),
+    declared('aspsp_name', 'Bank name', 'text'),
+    declared('aspsp_country', 'Bank country (ISO 3166-1 alpha-2)', 'text'),
+    declared('private_key', 'Application private key (PEM)', 'signing_key'),
+  ],
+};
+
+/** Trade Republic's declared fields; its flow adds the country choice. */
+export const TRADE_REPUBLIC: Connector = {
+  id: 'trade-republic',
+  display_name: 'Trade Republic',
+  setup_flow: 'trade-republic',
+  stability: 'experimental',
+  credential_fields: [
+    declared('phone', 'Phone number', 'text'),
+    declared('pin', 'PIN', 'secret'),
   ],
 };
 
@@ -287,11 +308,17 @@ export function installFakeApi(state: FakeState) {
     };
   };
 
-  const budgetRows = (budget: Budget, year: number, month: number): Transaction[] => {
+  const budgetRows = (
+    budget: Budget,
+    year: number,
+    month: number,
+  ): Transaction[] => {
     const prefix = `${year}-${String(month).padStart(2, '0')}`;
     return Object.entries(state.transactions)
       .filter(([accountId]) =>
-        state.access[accountId]?.some((entry) => entry.user_id === state.session),
+        state.access[accountId]?.some(
+          (entry) => entry.user_id === state.session,
+        ),
       )
       .flatMap(([, rows]) => rows)
       .filter(
@@ -547,8 +574,7 @@ export function installFakeApi(state: FakeState) {
       state.rules.push(rule);
       return json(201, rule);
     }
-    const ruleMatch =
-      /^\/rules\/([^/]+)(\/preview|\/apply)?$/.exec(path);
+    const ruleMatch = /^\/rules\/([^/]+)(\/preview|\/apply)?$/.exec(path);
     if (ruleMatch) {
       const [, ruleId = '', action = ''] = ruleMatch;
       const rule = state.rules.find((r) => r.id === ruleId);
@@ -626,11 +652,7 @@ export function installFakeApi(state: FakeState) {
       if (category.kind !== 'expense') {
         return error(422, 'not_an_expense_category');
       }
-      if (
-        state.budgets.some(
-          (budget) => budget.category.id === category.id,
-        )
-      ) {
+      if (state.budgets.some((budget) => budget.category.id === category.id)) {
         return error(409, 'conflict');
       }
       const currency = String(b.currency ?? 'EUR');
@@ -659,8 +681,9 @@ export function installFakeApi(state: FakeState) {
       state.budgets.push(budget);
       return json(201, budgetView(budget, year, month));
     }
-    const budgetTransactionsMatch =
-      /^\/budgets\/([^/]+)\/transactions$/.exec(path);
+    const budgetTransactionsMatch = /^\/budgets\/([^/]+)\/transactions$/.exec(
+      path,
+    );
     if (method === 'GET' && budgetTransactionsMatch) {
       const budget = state.budgets.find(
         (candidate) => candidate.id === budgetTransactionsMatch[1],
@@ -970,9 +993,7 @@ function handleConnections(
     state.applications.push(application);
     return json(201, application);
   }
-  const applicationAspsps = /^\/bank-applications\/([^/]+)\/aspsps$/.exec(
-    path,
-  );
+  const applicationAspsps = /^\/bank-applications\/([^/]+)\/aspsps$/.exec(path);
   if (method === 'POST' && applicationAspsps) {
     const application = state.applications.find(
       (candidate) => candidate.id === applicationAspsps[1],
@@ -1031,6 +1052,7 @@ function handleConnections(
     return json(200, state.connections);
   }
   if (method === 'POST' && path === '/connections') {
+    if (state.failConnections) return error(500, 'connection_failed');
     const connector = state.connectors.find((c) => c.id === b.connector_id);
     if (!connector) return error(422, 'unknown_connector');
     const credential = JSON.parse(String(b.credential)) as Record<
@@ -1045,18 +1067,22 @@ function handleConnections(
       return error(404, 'not_found');
     }
     // With an application, the body carries only the bank choice; the
-    // application supplies the rest.
-    const names = connector.credential_fields
-      .map((field) => field.name)
-      .filter(
-        (name) =>
-          !application ||
-          (name !== 'application_id' && name !== 'private_key'),
-      )
-      .sort();
+    // application supplies the rest. Only declared, required fields must be
+    // there: a blank optional field is left out by the form.
+    const fields = connector.credential_fields.filter(
+      (field) =>
+        !application ||
+        (field.name !== 'application_id' && field.name !== 'private_key'),
+    );
+    const declared = new Set(
+      connector.credential_fields.map((field) => field.name),
+    );
+    const received = Object.keys(credential);
     if (
-      JSON.stringify(Object.keys(credential).sort()) !==
-        JSON.stringify(names) ||
+      received.some((name) => !declared.has(name)) ||
+      fields.some(
+        (field) => field.required && !received.includes(field.name),
+      ) ||
       Object.values(credential).some((v) => !v)
     ) {
       return error(422, 'invalid_credential');
@@ -1075,6 +1101,7 @@ function handleConnections(
   }
   const challengeMatch = /^\/challenges\/([^/]+)\/answer$/.exec(path);
   if (method === 'POST' && challengeMatch) {
+    if (state.rejectAnswer) return error(422, 'invalid_answer');
     const connection = state.connections.find(
       (c) => c.challenge?.id === challengeMatch[1],
     );
@@ -1144,6 +1171,7 @@ function handleConnections(
     return json(204);
   }
   if (method === 'POST' && rest === '/sync') {
+    if (state.failSync) return error(500, 'sync_failed');
     if (connection.active_job?.status === 'running') {
       return error(409, 'sync_conflict');
     }

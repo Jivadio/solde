@@ -64,6 +64,10 @@ interface SyncEventsValue {
   hiddenChallenges: ReadonlySet<string>;
   hideChallenge: (challengeId: string) => void;
   showChallenge: (challengeId: string) => void;
+  /** Connections whose setup flow shows its own security-check step. */
+  flowChallenges: ReadonlySet<string>;
+  claimChallenge: (connectionId: string) => void;
+  releaseChallenge: (connectionId: string) => void;
   /** Connections read again every `POLL_EVERY_MS` (no live stream). */
   polling: ReadonlySet<string>;
 }
@@ -73,6 +77,9 @@ const SyncEventsContext = createContext<SyncEventsValue>({
   hiddenChallenges: new Set(),
   hideChallenge: () => {},
   showChallenge: () => {},
+  flowChallenges: new Set(),
+  claimChallenge: () => {},
+  releaseChallenge: () => {},
   polling: new Set(),
 });
 
@@ -120,6 +127,9 @@ export function SyncEventsProvider({ children }: { children: ReactNode }) {
     new Map(),
   );
   const [hiddenChallenges, setHidden] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const [flowChallenges, setFlowChallenges] = useState<ReadonlySet<string>>(
     new Set(),
   );
   const connections = useQuery({
@@ -311,9 +321,14 @@ export function SyncEventsProvider({ children }: { children: ReactNode }) {
       hiddenChallenges,
       hideChallenge: (id) => setHidden((current) => withItem(current, id)),
       showChallenge: (id) => setHidden((current) => withoutItem(current, id)),
+      flowChallenges,
+      claimChallenge: (id) =>
+        setFlowChallenges((current) => withItem(current, id)),
+      releaseChallenge: (id) =>
+        setFlowChallenges((current) => withoutItem(current, id)),
       polling,
     }),
-    [follow, hiddenChallenges, polling],
+    [follow, hiddenChallenges, flowChallenges, polling],
   );
 
   return (

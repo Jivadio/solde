@@ -27,7 +27,7 @@ import {
   useSyncNow,
 } from '../sync/connections';
 import { isRunning, useSyncEvents } from '../sync/SyncEvents';
-import { AddConnectionDialog, type Method } from './AddConnectionDialog';
+import { AddConnectionDialog } from './AddConnectionDialog';
 import { ApplicationsDialog } from './ApplicationsDialog';
 import {
   ConnectionSettingsDialog,
@@ -43,7 +43,9 @@ export function ConnectionsScreen() {
   const connections = useQuery(connectionsQuery);
   const applications = useQuery(bankApplicationsQuery);
   const syncNow = useSyncNow();
-  const [adding, setAdding] = useState<Method | null>(null);
+  // `null` closes the dialog; an empty string opens it on the bank list, and
+  // a connector id opens that bank's flow directly.
+  const [adding, setAdding] = useState<string | null>(null);
   const [managing, setManaging] = useState(false);
   const [editing, setEditing] = useState<Connection | null>(null);
   const [removing, setRemoving] = useState<Connection | null>(null);
@@ -99,7 +101,7 @@ export function ConnectionsScreen() {
     return ordered;
   })();
   const addButton = (
-    <Button icon="plus" onClick={() => setAdding('direct')}>
+    <Button icon="plus" onClick={() => setAdding('')}>
       {t('connections.add.title')}
     </Button>
   );
@@ -168,7 +170,7 @@ export function ConnectionsScreen() {
                         remove.reset();
                         setRemoving(connection);
                       }}
-                      onSetUpEnableBanking={() => setAdding('enable_banking')}
+                      onSetUpEnableBanking={() => setAdding(ENABLE_BANKING)}
                     />
                   </li>
                 ))}
@@ -179,9 +181,9 @@ export function ConnectionsScreen() {
       )}
       <AddConnectionDialog
         open={adding !== null}
-        initialMethod={adding ?? 'direct'}
+        initialConnectorId={adding || undefined}
         onClose={() => setAdding(null)}
-        onConnected={(id) => syncNow.mutate(id)}
+        onConnected={(id) => syncNow.mutateAsync(id)}
       />
       <ApplicationsDialog
         open={managing}

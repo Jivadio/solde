@@ -4,7 +4,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { api, call, type Connection } from '../api/client';
 import { connectionsQuery, connectorsQuery } from '../api/queries';
-import { type ConsentNotice, consentNotice, nextConsentBoundary } from './consent';
+import {
+  type ConsentNotice,
+  consentNotice,
+  nextConsentBoundary,
+} from './consent';
 import { useSyncEvents } from './SyncEvents';
 
 /** The manifest id of the Enable Banking connector. */
@@ -66,7 +70,7 @@ export function useSyncNow() {
           params: { path: { connection_id: connectionId } },
         }),
       ),
-    onSuccess: async (job, connectionId) => {
+    onSuccess: (job, connectionId) => {
       queryClient.setQueryData<Connection[] | null>(
         connectionsQuery.queryKey,
         (list) =>
@@ -81,7 +85,9 @@ export function useSyncNow() {
           ) ?? list,
       );
       follow(connectionId);
-      await queryClient.invalidateQueries({
+      // Refreshed in the background: the flow that awaits this mutation must
+      // not stay busy while the stream is slow.
+      void queryClient.invalidateQueries({
         queryKey: connectionsQuery.queryKey,
       });
     },

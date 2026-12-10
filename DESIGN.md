@@ -476,6 +476,30 @@ interface SegmentedControlProps {
 }
 ```
 
+## Choice list
+
+A list of named options, each a row that opens what it names: picking the bank to connect, a provider, a source. Use it where a segmented control would have too many options.
+
+- A `ul.sd-choices` of `button.sd-choice` rows, never radios: the row is the action.
+- Each row is at least `control-md` high, with a border, `radius-md`, the name on the left and a `chevron-right` on the right.
+- Hover strengthens the border; keyboard focus shows the `focus` ring on the row.
+- An optional `Badge` follows the name (a stability warning, for instance); the row's `aria-label` stays the plain name, so the badge is not read as part of it.
+- A list step has no primary action of its own: `Cancel` closes, and the chosen row's screen offers `Back` to return.
+
+```ts
+<ul className="sd-choices" aria-label="Choose a bank">
+  <li>
+    <button type="button" className="sd-choice" aria-label="Fake Bank">
+      <span className="sd-choice__body">
+        <span className="sd-choice__name">Fake Bank</span>
+        <Badge tone="warning">Experimental</Badge>
+      </span>
+      <Icon name="chevron-right" size={18} />
+    </button>
+  </li>
+</ul>
+```
+
 ## AmountField
 
 Entry of an amount (default) or of text (`variant="text"`): budget limits, savings goals, manual entries.
@@ -737,10 +761,11 @@ The member's own bank connections, at `/connections` (nobody else in the househo
 - One `Card` per bank, in a single column: the brand name, a `Badge` for the source (Direct or Enable Banking), a `warning` "Action required" badge when it waits, one line of status ("Last synced on …", "Syncing now.", "The last sync failed on …", "Not synced yet."), the automatic schedule in `caption` ("Automatic sync: Every 6 hours", or "Automatic sync is off."), then "Sync now" (`secondary`, `primary` when action is required; `loading` while a job runs) and a `Menu` with Settings and Disconnect (confirmed). A direct bank switched to Enable Banking has no "Sync now": a `caption` says it now syncs through Enable Banking and where to change it.
 - Banks that reuse an Enable Banking application are grouped under the application's name (`label`, `ink-muted`), the others follow without a title. Groups sit `space-6` apart (`space-8` from `md`), cards `space-4`. The header adds "Manage applications" (`secondary`) before "Connect a bank" once the member has an application.
 - Banners inside the card, in this order: the consent renewal notice, when the bank announced its consent or session ends within 14 days and nothing else waits (`info` "Consent for <bank> expires on <date>" from 14 days, `warning` from 3 days and on the last day, saying how much time is left); `warning` "<bank> needs you" when a sync waits for its owner; `warning` with "Answer the check" (`primary`, small) when a 2FA dialog was put aside; `info` "<bank>'s direct connection is broken" with "Switch to Enable Banking" (or "Connect Enable Banking" when the member has none yet) and "Not now". The source never changes without the member's click.
-- "Connect a bank" is a `Dialog`: a `SegmentedControl` for the method (Direct or Enable Banking) with one `caption` line explaining it, the bank `Select` for direct connectors (with an "Experimental" hint), then the connector's own fields (secrets masked, a key that the member picks as a PEM file or pastes) and a `caption` saying the details are encrypted and never shown again. Known field names (username, password, PIN, application ID, private key, bank name and country) take their label from the catalogue; any other keeps the connector's English label. With Enable Banking, a stored application is offered in a `Select` (with "New application" last); a new one asks for its name, ID and key. Enable Banking's "Bank name" and "Bank country" are the ASPSP, not the application: once the application and its key are filled, the form loads the banks that application can use and offers country and bank selects (the bank fields stay hidden and "Connect" is disabled while it loads), with manual entry as a fallback. Connecting starts the first sync at once.
-- Settings is a `Dialog`: the same method `SegmentedControl` as the bank's source (direct connections only) and the automatic schedule `Select` (off, every hour to every week).
+- "Connect a bank" is a `Dialog` in two steps. Step one is a choice list (`ul.sd-choices`, see "Choice list") of every connector the server offers: one row per connector, the brand name and a `warning` "Experimental" badge (announced as the row's description), one click opening that connector's declared setup flow. Step two shows the bank's name, the full "Experimental: this connection may change…" sentence for experimental connectors, "Choose another bank" (ghost, small, disabled while a request runs) and the connector's own flow; a `setup_flow` this build does not ship answers a negative `Notice` instead of a guessed form. A card banner's "Connect Enable Banking" opens the dialog straight on Enable Banking's flow.
+  The generic flow renders the declared fields: secrets and `digits` masked (`digits` with a numeric keypad and a maximum length), optional fields marked "(optional)", and a `caption` saying the details are encrypted and never shown again. Known field names (username, password, PIN, application ID, private key, bank name and country) take their label from the catalogue; any other keeps the connector's English label. Enable Banking's flow offers a stored application in a `Select` (with "New application" last); a new one asks for its name, ID and key. Enable Banking's "Bank name" and "Bank country" are the ASPSP, not the application: once the application and its key are filled, the form loads the banks that application can use and offers country and bank selects (the bank fields stay hidden and "Connect" is disabled while it loads), with manual entry as a fallback. Connecting starts the first sync at once.
+- Settings is a `Dialog`: a `SegmentedControl` for the source (direct connections only, the same choice as the card's badge) and the automatic schedule `Select` (off, every hour to every week).
 - "Manage applications" is a `Dialog` listing the member's bank applications, separated by a `border` line: the name, how many banks use it, its creation date, then "Replace key" (`secondary`, small) and "Delete" (`danger`, small). Deleting is disabled while banks use it, with a `caption` saying why; otherwise it asks in place, in a `warning` notice. Replacing the key opens its fields in place, under an `info` notice that states the impact.
-- The 2FA dialog opens over any screen as soon as the bank asks: the bank's name in the title, one sentence per kind (a code, an approval in the bank's app, or a consent page opened from a link, never on the member's behalf), a caption saying the bank waits five minutes, "Later" (ghost) and "Send" or "I approved it" (primary). After five minutes it closes by itself and the card asks for action.
+- The 2FA dialog opens over any screen as soon as the bank asks: the bank's name in the title, one sentence per kind (a code, an approval in the bank's app, or a consent page opened from a link, never on the member's behalf), a caption saying the bank waits five minutes, "Later" (ghost) and "Send" or "I approved it" (primary). After five minutes it closes by itself and the card asks for action. Trade Republic is the exception: its setup flow answers its own check inside the connect dialog (the same fields and copy), and "Later" defers it to the card's "Answer the check" banner instead of reopening the shared dialog.
 
 ---
 

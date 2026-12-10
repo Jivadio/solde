@@ -62,7 +62,7 @@ Every state has eight files,
 | `challenge` | `app-approval` | The 2FA dialog asking for an approval in the bank's app. |
 | `challenge` | `redirect` | The 2FA dialog with the bank's consent page and the address to paste back. |
 | `challenge` | `code-missing` | "Send" without a code: the field error, focus on the field. |
-| `connect` | `direct` | "Connect a bank", Direct method: bank select with the experimental hint, sign-in fields. |
+| `connect` | `direct` | "Connect a bank": the connector list, then the chosen connector's declared setup flow (bank name, experimental sentence, back, sign-in fields). |
 | `connect` | `direct-errors` | The same after "Connect" with empty fields. |
 | `connect` | `enable-banking-new` | Enable Banking without a stored application: application name, ID and the PEM picker. |
 | `connect` | `enable-banking-banks` | Enable Banking reusing a stored application: its bank list loaded, a country chosen. |
@@ -96,7 +96,13 @@ mobile, focus states and dark-mode tokens.
 | 13 | Focus, contrast, dark tokens | The first field (or the safe action) of each dialog takes the `focus` ring in both themes; notices, badges and buttons use their tokens in dark mode with no hard-coded colour. | No change needed. |
 | 14 | Captures only | The first run left the last button clicked in its hover colour, and full-page mobile shots drew the fixed tab bar in the middle of the page. | **Fixed in the capture script** (the pointer moves away; the window grows to the page). Not an app issue. |
 
+## Points
+
 The `DESIGN.md` sections on `Notice`, `Card`, `Skeleton` and the Banks screen
-now describe the patterns M3 introduced: card banners, consent renewal notices,
-grouping by application, the method selector, the 2FA dialog and bank
-applications.
+now describe the patterns M3 introduced:
+
+- card banners: consent renewal, action required, deferred check, proposal;
+- banks grouped under their Enable Banking application;
+- the connector picker and the setup flow each connector declares;
+- the 2FA dialog, its "Later" deferral, and Trade Republic's own check;
+- bank applications: reuse, key rotation and deletion.

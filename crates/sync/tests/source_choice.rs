@@ -48,6 +48,7 @@ impl BankConnector for CountingEnableBanking {
             display_name: "Enable Banking (test double)",
             capabilities: Capabilities::none().with_accounts().with_transactions(),
             credential_fields: Vec::new(),
+            setup_flow: "generic",
             stability: Stability::Experimental,
         }
     }
