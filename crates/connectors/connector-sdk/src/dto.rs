@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::money::{Currency, Quantity};
 
@@ -164,8 +164,12 @@ pub struct RemotePosition {
     /// Untrusted bank text.
     pub name: String,
     pub quantity: Quantity,
-    /// Price of one unit, in minor units of `currency`.
-    pub unit_price_minor: Option<i64>,
+    /// Price of one unit, in major units of `currency`, kept exact: a bank
+    /// may price to more decimals than the currency has.
+    pub unit_price: Option<Quantity>,
+    /// What one unit cost on average, in major units of `currency`, exact for
+    /// the same reason.
+    pub unit_cost: Option<Quantity>,
     /// Value of the whole position, in minor units of `currency`.
     pub market_value_minor: Option<i64>,
     pub currency: Currency,
@@ -177,7 +181,8 @@ impl RemotePosition {
             isin: None,
             name: name.into(),
             quantity,
-            unit_price_minor: None,
+            unit_price: None,
+            unit_cost: None,
             market_value_minor: None,
             currency,
         }
@@ -188,13 +193,53 @@ impl RemotePosition {
         self
     }
 
-    pub fn with_unit_price_minor(mut self, unit_price_minor: Option<i64>) -> Self {
-        self.unit_price_minor = unit_price_minor;
+    pub fn with_unit_price(mut self, unit_price: Option<Quantity>) -> Self {
+        self.unit_price = unit_price;
+        self
+    }
+
+    pub fn with_unit_cost(mut self, unit_cost: Option<Quantity>) -> Self {
+        self.unit_cost = unit_cost;
         self
     }
 
     pub fn with_market_value_minor(mut self, market_value_minor: Option<i64>) -> Self {
         self.market_value_minor = market_value_minor;
+        self
+    }
+}
+
+/// A live price for one instrument, in an investment or life-insurance
+/// account. Build it with [`RemoteQuote::new`] and the `with_*` methods.
+///
+/// A quote is a snapshot, not history: the engine keeps the latest one per
+/// instrument and account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemoteQuote {
+    /// The instrument's ISIN. Quotes are only accepted for identified
+    /// instruments: an unnamed price cannot be matched to a holding.
+    pub isin: String,
+    /// Price of one unit, in major units of `currency`, kept exact.
+    pub price: Quantity,
+    pub currency: Currency,
+    /// When the bank says the price was observed. `None` when it does not
+    /// say: the sync time then stands in for it.
+    pub quoted_at: Option<DateTime<Utc>>,
+}
+
+impl RemoteQuote {
+    pub fn new(isin: impl Into<String>, price: Quantity, currency: Currency) -> Self {
+        Self {
+            isin: isin.into(),
+            price,
+            currency,
+            quoted_at: None,
+        }
+    }
+
+    pub fn with_quoted_at(mut self, quoted_at: Option<DateTime<Utc>>) -> Self {
+        self.quoted_at = quoted_at;
         self
     }
 }

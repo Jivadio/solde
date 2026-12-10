@@ -416,6 +416,58 @@ pub struct IncomingTransaction {
     pub status: TransactionStatus,
 }
 
+// --- Positions and quotes ---------------------------------------------
+
+/// One holding of an account's current snapshot, ready for a replace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingPosition {
+    pub isin: Option<String>,
+    /// Untrusted bank text.
+    pub name: String,
+    /// Exact decimal quantity, as text (`"12.5"`): never a float.
+    pub quantity: String,
+    /// Exact decimal price of one unit, as text.
+    pub unit_price: Option<String>,
+    /// Exact decimal average cost of one unit, as text.
+    pub unit_cost: Option<String>,
+    pub market_value_minor: Option<i64>,
+    pub currency: Currency,
+}
+
+/// A stored holding, with the instant of its snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub isin: Option<String>,
+    /// Untrusted bank text.
+    pub name: String,
+    pub quantity: String,
+    pub unit_price: Option<String>,
+    pub unit_cost: Option<String>,
+    pub market_value_minor: Option<i64>,
+    pub currency: Currency,
+    pub observed_at: Timestamp,
+}
+
+/// A price snapshot for one instrument, keyed on its ISIN.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingQuote {
+    pub isin: String,
+    /// Exact decimal price of one unit, as text.
+    pub price: String,
+    pub currency: Currency,
+    /// When the bank observed it; the sync time stands in when `None`.
+    pub quoted_at: Option<Timestamp>,
+}
+
+/// A stored quote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Quote {
+    pub isin: String,
+    pub price: String,
+    pub currency: Currency,
+    pub quoted_at: Timestamp,
+}
+
 // --- Account claims ---------------------------------------------------
 
 /// A pending claim to record. The store normalizes `iban`.

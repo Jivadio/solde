@@ -314,7 +314,7 @@ Negative:
 
 ## Implementation
 
-Built (schema v13):
+Built (schema v19):
 
 - the third `LoginContext` kind, `LoginContext::unattended_relogin`, with
   `Capabilities::unattended_relogin`, `record_password_only_step`,

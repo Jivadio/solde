@@ -113,6 +113,12 @@ fn full_replay() {
     assert_eq!(positions.len(), 2);
     assert_eq!(positions[0].quantity.to_string(), "12.5");
     assert_eq!(positions[0].market_value_minor, Some(123_000));
+
+    let quotes = &run.quotes[&RemoteAccountId::new("INV-001")];
+    assert_eq!(quotes.len(), 2);
+    assert_eq!(quotes[0].isin, "XX0000000001");
+    assert_eq!(quotes[0].price.to_string(), "99.1");
+    assert!(quotes[0].quoted_at.is_some());
 }
 
 #[test]

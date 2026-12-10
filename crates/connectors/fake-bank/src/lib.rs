@@ -20,6 +20,7 @@
 //! | `GET /api/accounts` | accounts |
 //! | `GET /api/accounts/{id}/transactions?page=N` | newest first, paginated |
 //! | `GET /api/accounts/{id}/positions` | holdings of an investment account |
+//! | `GET /api/accounts/{id}/quotes` | current prices of those holdings |
 //!
 //! Fake Bank also shows the unattended re-login of ADR-0005: once an
 //! interactive login made the device trusted, a scheduled sync whose saved
@@ -32,8 +33,9 @@ use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::{
     AccountKind, BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv,
     ConnectorError, ConnectorManifest, CredentialField, CredentialKind, Currency, DateTime,
-    LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemotePosition,
-    RemoteTransaction, SessionBlob, Stability, TransactionStatus, Utc, async_trait,
+    LoginContext, LoginOutcome, NaiveDate, Quantity, RemoteAccount, RemoteAccountId,
+    RemotePosition, RemoteQuote, RemoteTransaction, SessionBlob, Stability, TransactionStatus, Utc,
+    async_trait,
 };
 
 /// Connector id.
@@ -82,6 +84,10 @@ const DEMO_FIXTURES: &[(&str, &str)] = &[
         "09-inv-positions.json",
         include_str!("../fixtures/day1/09-inv-positions.json"),
     ),
+    (
+        "10-inv-quotes.json",
+        include_str!("../fixtures/day1/10-inv-quotes.json"),
+    ),
 ];
 
 /// The demo's "today", matching the `day1` fixtures.
@@ -103,6 +109,7 @@ pub fn manifest() -> ConnectorManifest {
             .with_accounts()
             .with_transactions()
             .with_positions()
+            .with_quotes()
             // Shows the unattended re-login of ADR-0005. A real connector
             // declares it only once its study proved the three activation
             // facts (ADR-0005 § 5).
@@ -443,6 +450,19 @@ struct WirePosition {
     currency: String,
 }
 
+#[derive(Deserialize)]
+struct QuotesPage {
+    quotes: Vec<WireQuote>,
+}
+
+#[derive(Deserialize)]
+struct WireQuote {
+    isin: String,
+    price: String,
+    currency: String,
+    quoted_at: Option<String>,
+}
+
 fn date(text: &str) -> Result<NaiveDate, ConnectorError> {
     NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| ConnectorError::broken("invalid date"))
 }
@@ -457,6 +477,13 @@ fn minor(text: &str, currency: Currency) -> Result<i64, ConnectorError> {
     currency
         .parse_minor(text)
         .ok_or_else(|| ConnectorError::broken("invalid amount"))
+}
+
+/// A bank decimal kept exact (a unit price may have more decimals than the
+/// currency).
+fn quantity(text: &str) -> Result<Quantity, ConnectorError> {
+    text.parse()
+        .map_err(|_| ConnectorError::broken("invalid quantity"))
 }
 
 fn account_kind(kind: &str) -> Result<AccountKind, ConnectorError> {
@@ -603,24 +630,45 @@ impl BankConnector for FakeBank {
             .into_iter()
             .map(|p| {
                 let currency = currency(&p.currency)?;
-                let quantity = p
+                let units = p
                     .quantity
                     .parse()
                     .map_err(|_| ConnectorError::broken("invalid quantity"))?;
-                Ok(RemotePosition::new(p.name, quantity, currency)
+                Ok(RemotePosition::new(p.name, units, currency)
                     .with_isin(p.isin)
-                    .with_unit_price_minor(
-                        p.unit_price
-                            .as_deref()
-                            .map(|v| minor(v, currency))
-                            .transpose()?,
-                    )
+                    .with_unit_price(p.unit_price.as_deref().map(quantity).transpose()?)
                     .with_market_value_minor(
                         p.market_value
                             .as_deref()
                             .map(|v| minor(v, currency))
                             .transpose()?,
                     ))
+            })
+            .collect()
+    }
+
+    async fn quotes(
+        &self,
+        s: &SessionBlob,
+        account: &RemoteAccountId,
+    ) -> Result<Vec<RemoteQuote>, ConnectorError> {
+        let url = self.url(&["api", "accounts", account.as_str(), "quotes"])?;
+        let page: QuotesPage = self.get(s, url).await?.json()?;
+        page.quotes
+            .into_iter()
+            .map(|q| {
+                let currency = currency(&q.currency)?;
+                let quoted_at = q
+                    .quoted_at
+                    .as_deref()
+                    .map(|text| {
+                        DateTime::parse_from_rfc3339(text)
+                            .map(|at| at.with_timezone(&Utc))
+                            .map_err(|_| ConnectorError::broken("invalid quote date"))
+                    })
+                    .transpose()?;
+                Ok(RemoteQuote::new(q.isin, quantity(&q.price)?, currency)
+                    .with_quoted_at(quoted_at))
             })
             .collect()
     }

@@ -10,7 +10,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 
 use crate::browser::BrowserClient;
 use crate::clock::Clock;
-use crate::dto::{RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction};
+use crate::dto::{RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote, RemoteTransaction};
 use crate::http::HttpClient;
 use crate::interaction::{InteractionError, LoginContext};
 use crate::secret::{CredentialSet, SessionBlob};
@@ -38,6 +38,7 @@ pub struct Capabilities {
     pub accounts: bool,
     pub transactions: bool,
     pub positions: bool,
+    pub quotes: bool,
     /// Can log in again with the stored password, without the user, on a
     /// device the bank already trusts (ADR-0005). Only then may the app,
     /// for a connection whose owner opted in, give a scheduled sync a
@@ -65,6 +66,11 @@ impl Capabilities {
 
     pub fn with_positions(mut self) -> Self {
         self.positions = true;
+        self
+    }
+
+    pub fn with_quotes(mut self) -> Self {
+        self.quotes = true;
         self
     }
 
@@ -285,7 +291,8 @@ pub struct Aspsp {
 
 #[async_trait]
 pub trait BankConnector: Send + Sync {
-    /// id, capabilities {accounts, transactions, positions}, credential fields, stability.
+    /// id, capabilities {accounts, transactions, positions, quotes},
+    /// credential fields, stability.
     fn manifest(&self) -> ConnectorManifest;
 
     /// `prev` is the last saved session, if any. The credentials are in
@@ -333,6 +340,18 @@ pub trait BankConnector: Send + Sync {
         _s: &SessionBlob,
         _account: &RemoteAccountId,
     ) -> Result<Vec<RemotePosition>, ConnectorError> {
+        Err(ConnectorError::Unsupported)
+    }
+
+    /// Current prices of the instruments held in `account`. A snapshot, not
+    /// history: the engine keeps the latest quote per instrument.
+    ///
+    /// Default: Err(Unsupported).
+    async fn quotes(
+        &self,
+        _s: &SessionBlob,
+        _account: &RemoteAccountId,
+    ) -> Result<Vec<RemoteQuote>, ConnectorError> {
         Err(ConnectorError::Unsupported)
     }
 

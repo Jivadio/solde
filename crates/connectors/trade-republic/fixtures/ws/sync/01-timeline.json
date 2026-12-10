@@ -1,0 +1,12 @@
+{
+  "request": { "path": "/" },
+  "frames": [
+    { "text": "connected" },
+    {
+      "text": "1 A {\"items\":[{\"id\":\"ev-0001\",\"eventType\":\"TRADING_SAVINGSPLAN_EXECUTED\",\"timestamp\":\"2026-01-13T10:00:00Z\",\"amount\":\"-42.90\",\"status\":\"EXECUTED\",\"title\":\"Buy EXAMPLE WORLD INDEX FUND\",\"subtitle\":\"Savings plan\"},{\"id\":\"ev-0002\",\"eventType\":\"DIVIDEND\",\"timestamp\":\"2026-01-12T08:00:00Z\",\"amount\":\"12.34\",\"title\":\"Dividend EXAMPLE BOND FUND\"},{\"id\":\"ev-0003\",\"eventType\":\"STOCK_SPLIT\",\"timestamp\":\"2026-01-12T08:00:00Z\",\"amount\":\"0\"},{\"id\":\"ev-0005\",\"eventType\":\"CARD_TRANSACTION\",\"timestamp\":\"2026-01-11T08:00:00Z\",\"amount\":\"-9.99\",\"deleted\":true}],\"cursors\":{\"after\":\"cursor-0002\"}}"
+    },
+    {
+      "text": "2 A {\"items\":[{\"id\":\"ev-0004\",\"eventType\":\"BANK_TRANSACTION_INCOMING\",\"timestamp\":\"2025-12-01T09:00:00Z\",\"amount\":\"1000.00\",\"title\":\"Deposit\"}],\"cursors\":{\"after\":null}}"
+    }
+  ]
+}

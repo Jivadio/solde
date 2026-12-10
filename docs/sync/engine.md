@@ -132,7 +132,7 @@ through: the password submit. Every other marked request, before or after,
 is refused (`ScaRequired`).
 
 The budget is one submit per job, retries and reclaims included, kept by a
-**write-ahead marker** on the job (`sync_jobs.relogin_marker`, schema v13),
+**write-ahead marker** on the job (`sync_jobs.relogin_marker`, schema v19),
 written by `Store::mark_sync_job_relogin` as its own write, fenced by the
 job's token, outside the run:
 
@@ -253,7 +253,7 @@ envelope, see `docs/adr/0002-crypto-rotation.md`):
   the `credentials` AAD domain;
 - `sealed_session`: the connector's `SessionBlob` bytes, sealed under the
   `session` domain;
-- `sealed_relogin` (schema v13, usually empty): the re-login secret of
+- `sealed_relogin` (schema v19, usually empty): the re-login secret of
   ADR-0005, only the identifier and password copied from the credential when
   the owner opted in, sealed under the `relogin` domain and bound to the
   connection id. A re-login blob cannot be swapped with, or opened as, any
@@ -465,12 +465,56 @@ The engine asks for `backfill_days` (14) of history from the connector's
 clock, so the first sync of an account has some history; a longer outage is a
 documented limitation (the window only moves forward with the clock).
 
+## Positions and quotes
+
+For an investment or life-insurance account, the same sync also asks the
+connector for its holdings (`positions`) and their prices (`quotes`), when its
+manifest declares those capabilities. Both are **snapshots, not history**:
+
+- `Store::replace_positions` drops the account's rows and writes the fresh
+  fetch, so a holding the bank no longer reports disappears, with its price;
+- `Store::upsert_quotes` keeps one price per `(account, ISIN)`, the latest win.
+
+Each holding also keeps its **average cost** (`unit_cost`), when the bank
+gives one, and both prices are exact decimals: a bank prices to more decimals
+than the currency has, so rounding happens once, after multiplying by the
+quantity. The sync then values the account: each position is worth its market
+value, else quantity × latest price, else quantity × average cost; the account's
+balance is that total, so a securities account shows a value even before its
+first quote. A holding that cannot be valued leaves the balance unknown rather
+than understated, and an empty portfolio reports nothing (not zero). A later
+sync that fetches the holdings and cannot value them clears the opening balance,
+so a sale never leaves the previous valuation on screen.
+`current_balance` stays opening balance plus booked transactions, and the
+valuation is written through the same opening-balance alignment as a bank
+balance.
+
 ## Re-running after an interruption
 
 A job that failed halfway is retried from the start. Ingestion is idempotent,
 so rows already stored are recognised by their key, missing ones are added,
 and the id-less pending set is replaced atomically. Cleanup of identified
 pending rows happens only after a successful, complete fetch.
+
+## Reconnecting a bank
+
+A connection's `account_sources` rows die with it (the foreign key cascades),
+so the bank's own account ids would be lost. `account_identities` keeps, per
+login (household, owner and connector), which local account a bank account id
+stands for, independently of any connection. The owner is part of the key
+because a bank account id is only unique within one login: two members each
+connecting their own Trade Republic account must not share (or adopt) the same
+accounts. Discovery order is:
+
+1. this connection's source;
+2. the IBAN (shared or private accounts, with the claim flow);
+3. the account identity (a previous connection of this login already linked
+   this bank account), used when there is no IBAN or it matches no account;
+4. a new account.
+
+So removing a bank and adding it again feeds the same accounts and
+transactions; a member who can no longer see a linked account gets nothing
+written, never a duplicate.
 
 ## Acceptance
 

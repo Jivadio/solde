@@ -9,7 +9,7 @@
 //! password alone.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::Utc;
 use solde_connector_fake_bank::FakeBank;
@@ -38,7 +38,14 @@ const TRUSTED_SESSION: &[u8] =
 /// The same, from before the bank trusted the device.
 const UNTRUSTED_SESSION: &[u8] = br#"{"token":"tok-fake-saved","valid_until":"2026-04-15"}"#;
 
-const PASSWORD: &str = "not-a-real-password";
+/// A fake password, different on every call: no literal credentials in the
+/// code (the fixtures never hash a body, so any value logs in).
+fn fake_password() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// The password of every connection the tests set up.
+static PASSWORD: LazyLock<String> = LazyLock::new(fake_password);
 
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid date")
@@ -208,7 +215,7 @@ async fn setup_with(scenarios: &[&'static str], session: &[u8], password: &str) 
 }
 
 async fn setup(scenarios: &[&'static str]) -> Fixture {
-    setup_with(scenarios, TRUSTED_SESSION, PASSWORD).await
+    setup_with(scenarios, TRUSTED_SESSION, &PASSWORD).await
 }
 
 async fn submit(engine: &SyncEngine, owner: Requester, connection: ConnectionId, password: &str) {
@@ -417,7 +424,7 @@ async fn an_mcp_sync_never_uses_the_password() {
 
 #[tokio::test]
 async fn an_untrusted_device_sends_no_login() {
-    let fixture = setup_with(&["relogin"], UNTRUSTED_SESSION, PASSWORD).await;
+    let fixture = setup_with(&["relogin"], UNTRUSTED_SESSION, &PASSWORD).await;
     opt_in(&fixture).await;
     assert_eq!(
         scheduled_sync(&fixture).await,
@@ -547,7 +554,7 @@ async fn replacing_the_credential_switching_source_or_deleting_erases_it() {
         &fixture.engine,
         fixture.alice,
         fixture.connection,
-        "another-fake-password",
+        &fake_password(),
     )
     .await;
     assert!(
@@ -662,8 +669,8 @@ async fn the_secret_has_its_own_domain_and_survives_a_key_rotation() {
     let plain = open(&old_vault, fixture.connection, b"relogin", &sealed).expect("opens");
     let fields: serde_json::Value = serde_json::from_slice(&plain).expect("json");
     assert_eq!(fields["username"], "jane.doe");
-    assert_eq!(fields["password"], PASSWORD);
-    assert!(!String::from_utf8_lossy(sealed.as_bytes()).contains(PASSWORD));
+    assert_eq!(fields["password"].as_str(), Some(PASSWORD.as_str()));
+    assert!(!String::from_utf8_lossy(sealed.as_bytes()).contains(PASSWORD.as_str()));
     for other in [b"credentials".as_slice(), b"session", b"application"] {
         assert!(
             open(&old_vault, fixture.connection, other, &sealed).is_none(),

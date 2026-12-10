@@ -9,6 +9,7 @@
 //! OTP), and a second sync stores nothing twice.
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -19,7 +20,7 @@ use solde_core_domain::{
 };
 use solde_secrets::Vault;
 use solde_services::{
-    NewConnection, NewManualAccount, NewMemberInput, Store, SyncSchedule, Viewer,
+    NewAccount, NewConnection, NewManualAccount, NewMemberInput, Store, SyncSchedule, Viewer,
 };
 use solde_sync::{
     BuiltConnector, ConnectorSource, MasterKey, RegistryConnectors, SyncConfig, SyncEngine,
@@ -289,6 +290,25 @@ async fn unattended_syncs_wait_for_the_owner_then_an_interactive_one_runs() {
         .await
         .expect("accounts");
     assert!(!accounts.is_empty(), "the fake bank reports accounts");
+
+    // The investment account's snapshot is stored: holdings and their prices.
+    let investments = accounts
+        .iter()
+        .find(|account| account.kind == solde_core_domain::AccountKind::Investment)
+        .expect("the fake bank reports an investment account");
+    let positions = store
+        .list_positions(investments.id)
+        .await
+        .expect("positions");
+    assert!(!positions.is_empty(), "holdings are stored");
+    let quotes = store.list_quotes(investments.id).await.expect("quotes");
+    assert!(!quotes.is_empty(), "their prices are stored");
+    assert!(
+        quotes.iter().all(|quote| positions
+            .iter()
+            .any(|p| p.isin.as_deref() == Some(quote.isin.as_str()))),
+        "a quote belongs to a held instrument"
+    );
     let before = transaction_count(&*store, &accounts).await;
     assert!(
         before > 0,
@@ -1005,5 +1025,725 @@ async fn a_second_source_imports_no_duplicate_after_the_share() {
             .filter(|row| row.status == TransactionStatus::Pending)
             .count()
             <= 2
+    );
+}
+
+/// Disconnecting a bank and adding it again must feed the same accounts: the
+/// connection's sources die with it, but the account identity outlives them.
+#[tokio::test]
+async fn reconnecting_the_same_bank_feeds_the_same_accounts() {
+    let (store, requester, first) = setup().await;
+    let engine = engine(Arc::clone(&store));
+    submit_credentials(&engine, requester, first).await;
+    assert_eq!(
+        run_interactive(&engine, requester, first).await,
+        SyncJobStatus::Succeeded
+    );
+    let before: Vec<u128> = store
+        .list_accounts(requester.household)
+        .await
+        .expect("accounts")
+        .into_iter()
+        .map(|account| account.id.as_u128())
+        .collect();
+    assert!(!before.is_empty(), "the fake bank reports accounts");
+
+    // Disconnect: the connection, its jobs and its sources go; the accounts
+    // and their transactions stay.
+    assert!(
+        store
+            .delete_connection(requester.user, first)
+            .await
+            .expect("delete")
+    );
+    let second = store
+        .create_connection(NewConnection {
+            household_id: requester.household,
+            owner_user_id: requester.user,
+            connector_id: "fake-bank".to_owned(),
+            sealed_credentials: "placeholder".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("reconnect");
+    submit_credentials(&engine, requester, second.id).await;
+    assert_eq!(
+        run_interactive(&engine, requester, second.id).await,
+        SyncJobStatus::Succeeded
+    );
+
+    let mut after: Vec<u128> = store
+        .list_accounts(requester.household)
+        .await
+        .expect("accounts")
+        .into_iter()
+        .map(|account| account.id.as_u128())
+        .collect();
+    let mut expected = before;
+    expected.sort_unstable();
+    after.sort_unstable();
+    assert_eq!(
+        after, expected,
+        "reconnecting feeds the same accounts instead of duplicating them"
+    );
+}
+
+/// A mutable portfolio snapshot, so a test can change what the bank reports
+/// between two syncs.
+struct Portfolio {
+    positions: Vec<solde_connector_sdk::RemotePosition>,
+    quotes: Vec<solde_connector_sdk::RemoteQuote>,
+    /// When set, `quotes` fails: the engine must value the account from the
+    /// holdings' own price or cost and keep the stored prices.
+    fail_quotes: bool,
+}
+
+impl Portfolio {
+    /// Two units at 8.00 cost, quoted at 10.00.
+    fn valued(
+        position_currency: solde_connector_sdk::Currency,
+        quote_currency: solde_connector_sdk::Currency,
+    ) -> Self {
+        Self {
+            positions: vec![
+                solde_connector_sdk::RemotePosition::new(
+                    "Fund",
+                    solde_connector_sdk::Quantity::new(2, 0).expect("2"),
+                    position_currency,
+                )
+                .with_isin(Some("XX0000000001".to_owned()))
+                .with_unit_cost(Some(
+                    solde_connector_sdk::Quantity::new(8, 0).expect("8.00"),
+                )),
+            ],
+            quotes: vec![solde_connector_sdk::RemoteQuote::new(
+                "XX0000000001",
+                solde_connector_sdk::Quantity::new(10, 0).expect("10.00"),
+                quote_currency,
+            )],
+            fail_quotes: false,
+        }
+    }
+
+    fn lock(state: &Arc<Mutex<Self>>) -> std::sync::MutexGuard<'_, Self> {
+        match state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+/// A connector whose investment account has no bank balance: only its
+/// holdings and quotes can value it.
+struct ValuationBank {
+    portfolio: Arc<Mutex<Portfolio>>,
+}
+
+const VALUATION_ID: &str = "valuation-bank";
+
+#[async_trait::async_trait]
+impl solde_connector_sdk::BankConnector for ValuationBank {
+    fn manifest(&self) -> solde_connector_sdk::ConnectorManifest {
+        solde_connector_sdk::ConnectorManifest {
+            id: VALUATION_ID,
+            display_name: "Valuation Bank",
+            capabilities: solde_connector_sdk::Capabilities::none()
+                .with_accounts()
+                .with_transactions()
+                .with_positions()
+                .with_quotes(),
+            credential_fields: Vec::new(),
+            stability: solde_connector_sdk::Stability::Experimental,
+        }
+    }
+
+    async fn login(
+        &self,
+        _ctx: &solde_connector_sdk::LoginContext<'_>,
+        _prev: Option<solde_connector_sdk::SessionBlob>,
+    ) -> Result<solde_connector_sdk::LoginOutcome, ConnectorError> {
+        Ok(solde_connector_sdk::LoginOutcome::new(
+            solde_connector_sdk::SessionBlob::new(b"{}".to_vec()),
+        ))
+    }
+
+    async fn accounts(
+        &self,
+        _s: &solde_connector_sdk::SessionBlob,
+    ) -> Result<Vec<solde_connector_sdk::RemoteAccount>, ConnectorError> {
+        Ok(vec![solde_connector_sdk::RemoteAccount::new(
+            solde_connector_sdk::RemoteAccountId::new("INV"),
+            solde_connector_sdk::AccountKind::Investment,
+            "Investments",
+            solde_connector_sdk::Currency::EUR,
+        )])
+    }
+
+    async fn transactions(
+        &self,
+        _s: &solde_connector_sdk::SessionBlob,
+        _account: &solde_connector_sdk::RemoteAccountId,
+        _since: NaiveDate,
+    ) -> Result<Vec<solde_connector_sdk::RemoteTransaction>, ConnectorError> {
+        Ok(Vec::new())
+    }
+
+    async fn positions(
+        &self,
+        _s: &solde_connector_sdk::SessionBlob,
+        _account: &solde_connector_sdk::RemoteAccountId,
+    ) -> Result<Vec<solde_connector_sdk::RemotePosition>, ConnectorError> {
+        Ok(Portfolio::lock(&self.portfolio).positions.clone())
+    }
+
+    async fn quotes(
+        &self,
+        _s: &solde_connector_sdk::SessionBlob,
+        _account: &solde_connector_sdk::RemoteAccountId,
+    ) -> Result<Vec<solde_connector_sdk::RemoteQuote>, ConnectorError> {
+        let state = Portfolio::lock(&self.portfolio);
+        if state.fail_quotes {
+            return Err(ConnectorError::broken("no prices today"));
+        }
+        Ok(state.quotes.clone())
+    }
+}
+
+struct ValuationSource {
+    portfolio: Arc<Mutex<Portfolio>>,
+}
+
+impl ConnectorSource for ValuationSource {
+    fn build(
+        &self,
+        connector_id: &str,
+        _signer: Option<Arc<dyn solde_connector_sdk::RequestSigner>>,
+    ) -> Result<BuiltConnector, ConnectorError> {
+        if connector_id != VALUATION_ID {
+            return Err(ConnectorError::Unsupported);
+        }
+        Ok(BuiltConnector {
+            connector: Box::new(ValuationBank {
+                portfolio: Arc::clone(&self.portfolio),
+            }),
+            clock: Clock::fixed(fixture_today()),
+        })
+    }
+
+    fn manifest(&self, connector_id: &str) -> Option<solde_connector_sdk::ConnectorManifest> {
+        (connector_id == VALUATION_ID)
+            .then_some(ValuationBank {
+                portfolio: Arc::clone(&self.portfolio),
+            })
+            .map(|bank| solde_connector_sdk::BankConnector::manifest(&bank))
+    }
+}
+
+async fn valuation_engine_with(
+    portfolio: Arc<Mutex<Portfolio>>,
+) -> (
+    Arc<dyn Store>,
+    Requester,
+    ConnectionId,
+    Arc<SyncEngine>,
+    Arc<Mutex<Portfolio>>,
+) {
+    let store: Arc<dyn Store> = solde_services::connect("sqlite::memory:")
+        .await
+        .expect("in-memory store");
+    let (household, alice) = solde_services::bootstrap(
+        &*store,
+        "Valuation home",
+        NewMemberInput {
+            name: "Alice Test".to_owned(),
+            email: "alice@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+    )
+    .await
+    .expect("bootstrap");
+    let connection = store
+        .create_connection(NewConnection {
+            household_id: household.id,
+            owner_user_id: alice.id,
+            connector_id: VALUATION_ID.to_owned(),
+            sealed_credentials: "placeholder".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("connection");
+    let key = MasterKey::from_base64(&fake_key()).expect("valid key");
+    let engine = Arc::new(SyncEngine::new(
+        Arc::clone(&store),
+        &key,
+        1,
+        Arc::new(ValuationSource {
+            portfolio: Arc::clone(&portfolio),
+        }),
+        SyncConfig::with_worker("test-worker"),
+    ));
+    let requester = Requester {
+        user: alice.id,
+        household: household.id,
+    };
+    engine
+        .submit_credential(
+            requester,
+            CredentialInput {
+                connection: connection.id,
+                credential: SecretString::new("{}".to_owned()),
+            },
+        )
+        .await
+        .expect("credentials");
+    (store, requester, connection.id, engine, portfolio)
+}
+
+async fn valuation_engine(
+    position_currency: solde_connector_sdk::Currency,
+    quote_currency: solde_connector_sdk::Currency,
+) -> (Arc<dyn Store>, Requester, ConnectionId, Arc<SyncEngine>) {
+    let (store, requester, connection, engine, _) = valuation_engine_with(Arc::new(Mutex::new(
+        Portfolio::valued(position_currency, quote_currency),
+    )))
+    .await;
+    (store, requester, connection, engine)
+}
+
+async fn stored_balance(store: &dyn Store, requester: Requester) -> Option<i64> {
+    let accounts = store
+        .list_accounts(requester.household)
+        .await
+        .expect("accounts");
+    assert_eq!(accounts.len(), 1, "the bank reports one investment account");
+    accounts[0].balance.map(|money| money.amount_minor())
+}
+
+#[tokio::test]
+async fn an_investment_account_without_a_bank_balance_is_valued() {
+    let (store, requester, connection, engine) = valuation_engine(
+        solde_connector_sdk::Currency::EUR,
+        solde_connector_sdk::Currency::EUR,
+    )
+    .await;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    // 2 x 10.00 from the quote, not 2 x 8.00 at cost.
+    assert_eq!(stored_balance(&*store, requester).await, Some(2_000));
+}
+
+#[tokio::test]
+async fn a_quote_in_another_currency_is_ignored() {
+    let (store, requester, connection, engine) = valuation_engine(
+        solde_connector_sdk::Currency::EUR,
+        solde_connector_sdk::Currency::USD,
+    )
+    .await;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    // The USD quote is not used for a EUR position: the cost stands in.
+    assert_eq!(stored_balance(&*store, requester).await, Some(1_600));
+}
+
+#[tokio::test]
+async fn a_position_in_another_currency_leaves_the_balance_unknown() {
+    let (store, requester, connection, engine) = valuation_engine(
+        solde_connector_sdk::Currency::USD,
+        solde_connector_sdk::Currency::USD,
+    )
+    .await;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    // No conversion exists: the balance stays unknown rather than wrong.
+    assert_eq!(stored_balance(&*store, requester).await, None);
+}
+
+#[tokio::test]
+async fn a_sold_out_portfolio_clears_the_last_valuation() {
+    let (store, requester, connection, engine, portfolio) =
+        valuation_engine_with(Arc::new(Mutex::new(Portfolio::valued(
+            solde_connector_sdk::Currency::EUR,
+            solde_connector_sdk::Currency::EUR,
+        ))))
+        .await;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(stored_balance(&*store, requester).await, Some(2_000));
+
+    // Everything is sold: the bank answers with an empty portfolio.
+    {
+        let mut state = Portfolio::lock(&portfolio);
+        state.positions.clear();
+        state.quotes.clear();
+    }
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(
+        stored_balance(&*store, requester).await,
+        None,
+        "the previous valuation must not survive an empty snapshot"
+    );
+}
+
+#[tokio::test]
+async fn an_unvaluable_holding_clears_the_last_valuation() {
+    let (store, requester, connection, engine, portfolio) =
+        valuation_engine_with(Arc::new(Mutex::new(Portfolio::valued(
+            solde_connector_sdk::Currency::EUR,
+            solde_connector_sdk::Currency::EUR,
+        ))))
+        .await;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(stored_balance(&*store, requester).await, Some(2_000));
+
+    // A new holding with no price, no cost and no quote cannot be valued.
+    {
+        let mut state = Portfolio::lock(&portfolio);
+        state.positions = vec![
+            solde_connector_sdk::RemotePosition::new(
+                "Fund",
+                solde_connector_sdk::Quantity::new(3, 0).expect("3"),
+                solde_connector_sdk::Currency::EUR,
+            )
+            .with_isin(Some("XX0000000002".to_owned())),
+        ];
+        state.quotes.clear();
+    }
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(
+        stored_balance(&*store, requester).await,
+        None,
+        "an unvaluable holding makes the balance unknown"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_quotes_fetch_keeps_the_account_valued_and_the_last_prices() {
+    let (store, requester, connection, engine, portfolio) =
+        valuation_engine_with(Arc::new(Mutex::new(Portfolio::valued(
+            solde_connector_sdk::Currency::EUR,
+            solde_connector_sdk::Currency::EUR,
+        ))))
+        .await;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(stored_balance(&*store, requester).await, Some(2_000));
+
+    // Prices are best effort: the job succeeds, the cost stands in, and the
+    // stored prices are not wiped.
+    Portfolio::lock(&portfolio).fail_quotes = true;
+    assert_eq!(
+        run_sync(&engine, requester, connection).await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(stored_balance(&*store, requester).await, Some(1_600));
+    let accounts = store
+        .list_accounts(requester.household)
+        .await
+        .expect("accounts");
+    assert_eq!(
+        store
+            .list_quotes(accounts[0].id)
+            .await
+            .expect("quotes")
+            .len(),
+        1,
+        "a failed fetch never deletes the stored prices"
+    );
+}
+
+struct TwoMemberSetup {
+    store: Arc<dyn Store>,
+    engine: Arc<SyncEngine>,
+    household: solde_core_domain::HouseholdId,
+    alice: Viewer,
+    bob: Viewer,
+    alice_connection: ConnectionId,
+    bob_connection: ConnectionId,
+}
+
+/// Alice and Bob, each with their own connection to the same connector. Both
+/// connections report the same remote id and no IBAN.
+async fn two_member_setup() -> TwoMemberSetup {
+    let store: Arc<dyn Store> = solde_services::connect("sqlite::memory:")
+        .await
+        .expect("in-memory store");
+    let (household, alice) = solde_services::bootstrap(
+        &*store,
+        "Identity home",
+        NewMemberInput {
+            name: "Alice Test".to_owned(),
+            email: "alice@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+    )
+    .await
+    .expect("bootstrap");
+    let alice_viewer = Viewer::load(&*store, alice.id).await.expect("alice viewer");
+    let invitation =
+        solde_services::create_invitation(&*store, &alice_viewer, Role::Member, Utc::now())
+            .await
+            .expect("invite");
+    let bob = solde_services::accept_invitation(
+        &*store,
+        invitation.token.expose(),
+        NewMemberInput {
+            name: "Bob Test".to_owned(),
+            email: "bob@example.test".to_owned(),
+            password_hash: FAKE_HASH.to_owned(),
+        },
+        Utc::now(),
+    )
+    .await
+    .expect("accept");
+    let bob_viewer = Viewer::load(&*store, bob.id).await.expect("bob viewer");
+    let alice_connection = store
+        .create_connection(NewConnection {
+            household_id: household.id,
+            owner_user_id: alice.id,
+            connector_id: VALUATION_ID.to_owned(),
+            sealed_credentials: "placeholder".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("alice connection");
+    let bob_connection = store
+        .create_connection(NewConnection {
+            household_id: household.id,
+            owner_user_id: bob.id,
+            connector_id: VALUATION_ID.to_owned(),
+            sealed_credentials: "placeholder".to_owned(),
+            sealed_session: None,
+        })
+        .await
+        .expect("bob connection");
+    let key = MasterKey::from_base64(&fake_key()).expect("valid key");
+    let engine = Arc::new(SyncEngine::new(
+        Arc::clone(&store),
+        &key,
+        1,
+        Arc::new(ValuationSource {
+            portfolio: Arc::new(Mutex::new(Portfolio::valued(
+                solde_connector_sdk::Currency::EUR,
+                solde_connector_sdk::Currency::EUR,
+            ))),
+        }),
+        SyncConfig::with_worker("test-worker"),
+    ));
+    for (viewer, connection) in [
+        (&alice_viewer, alice_connection.id),
+        (&bob_viewer, bob_connection.id),
+    ] {
+        engine
+            .submit_credential(
+                requester_of(viewer),
+                CredentialInput {
+                    connection,
+                    credential: SecretString::new("{}".to_owned()),
+                },
+            )
+            .await
+            .expect("credentials");
+    }
+    TwoMemberSetup {
+        store,
+        engine,
+        household: household.id,
+        alice: alice_viewer,
+        bob: bob_viewer,
+        alice_connection: alice_connection.id,
+        bob_connection: bob_connection.id,
+    }
+}
+
+#[tokio::test]
+async fn two_members_keep_their_own_account_for_the_same_remote_id() {
+    let setup = two_member_setup().await;
+    assert_eq!(
+        run_sync(
+            &setup.engine,
+            requester_of(&setup.alice),
+            setup.alice_connection
+        )
+        .await,
+        SyncJobStatus::Succeeded
+    );
+    assert_eq!(
+        run_sync(
+            &setup.engine,
+            requester_of(&setup.bob),
+            setup.bob_connection
+        )
+        .await,
+        SyncJobStatus::Succeeded
+    );
+
+    let alice_account = setup
+        .store
+        .account_by_identity(setup.household, setup.alice.user_id(), VALUATION_ID, "INV")
+        .await
+        .expect("query")
+        .expect("alice account");
+    let bob_account = setup
+        .store
+        .account_by_identity(setup.household, setup.bob.user_id(), VALUATION_ID, "INV")
+        .await
+        .expect("query")
+        .expect("bob account");
+    assert_ne!(
+        alice_account, bob_account,
+        "an id is unique within a login, not within a household"
+    );
+    assert_eq!(
+        setup
+            .store
+            .list_accounts(setup.household)
+            .await
+            .expect("accounts")
+            .len(),
+        2,
+        "each member gets their own account"
+    );
+
+    let alice_sources = setup
+        .store
+        .list_account_sources(alice_account)
+        .await
+        .expect("alice sources");
+    assert_eq!(alice_sources.len(), 1);
+    assert_eq!(alice_sources[0].connection_id, setup.alice_connection);
+    let bob_sources = setup
+        .store
+        .list_account_sources(bob_account)
+        .await
+        .expect("bob sources");
+    assert_eq!(bob_sources.len(), 1);
+    assert_eq!(bob_sources[0].connection_id, setup.bob_connection);
+
+    assert_eq!(
+        setup
+            .store
+            .list_positions(alice_account)
+            .await
+            .expect("alice positions")
+            .len(),
+        1
+    );
+    assert_eq!(
+        setup
+            .store
+            .list_positions(bob_account)
+            .await
+            .expect("bob positions")
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_identity_bound_to_another_members_private_account_is_skipped() {
+    let setup = two_member_setup().await;
+    let bob_account = setup
+        .store
+        .create_account(
+            NewAccount {
+                household_id: setup.household,
+                kind: AccountKind::Investment,
+                name: "Bob private".to_owned(),
+                iban: None,
+                currency: Currency::EUR,
+                balance_minor: None,
+            },
+            setup.bob.user_id(),
+        )
+        .await
+        .expect("bob account")
+        .id;
+    // A stale or malicious link: Alice's identity points at Bob's account.
+    setup
+        .store
+        .bind_account_identity(
+            setup.household,
+            setup.alice.user_id(),
+            VALUATION_ID,
+            "INV",
+            bob_account,
+        )
+        .await
+        .expect("bind");
+
+    assert_eq!(
+        run_sync(
+            &setup.engine,
+            requester_of(&setup.alice),
+            setup.alice_connection
+        )
+        .await,
+        SyncJobStatus::Succeeded
+    );
+
+    assert_eq!(
+        setup
+            .store
+            .list_accounts(setup.household)
+            .await
+            .expect("accounts")
+            .len(),
+        1,
+        "nothing is created for Alice"
+    );
+    assert!(
+        setup
+            .store
+            .connection_source(setup.alice_connection, "INV")
+            .await
+            .expect("source")
+            .is_none(),
+        "no source is written for an account Alice cannot see"
+    );
+    assert!(
+        setup
+            .store
+            .list_positions(bob_account)
+            .await
+            .expect("positions")
+            .is_empty(),
+        "Bob's account receives nothing"
+    );
+    assert!(
+        setup
+            .store
+            .list_quotes(bob_account)
+            .await
+            .expect("quotes")
+            .is_empty(),
+        "Bob's prices receive nothing"
+    );
+    assert_eq!(
+        setup
+            .store
+            .account_by_identity(setup.household, setup.alice.user_id(), VALUATION_ID, "INV",)
+            .await
+            .expect("query"),
+        Some(bob_account),
+        "the link is not rewritten"
     );
 }

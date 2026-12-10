@@ -37,7 +37,7 @@ use crate::connector::{
     BankConnector, ConnectorEnv, ConnectorError, ConnectorManifest, LoginOutcome,
 };
 use crate::dto::{
-    AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteTransaction,
+    AccountKind, RemoteAccount, RemoteAccountId, RemotePosition, RemoteQuote, RemoteTransaction,
     TransactionStatus,
 };
 use crate::http::{FixtureSet, HttpClient, RequestSummary};
@@ -366,6 +366,8 @@ pub enum Scripted {
     Chosen(usize),
     /// The callback URL the bank "redirected" to.
     Redirected(String),
+    /// The user never answers (the connector must finish on its own).
+    Wait,
     Fail(InteractionError),
 }
 
@@ -409,6 +411,7 @@ impl Interaction for ScriptedInteraction {
             Some(Scripted::Redirected(url)) => Ok(ChallengeResponse::Redirected {
                 callback_url: SecretString::new(url),
             }),
+            Some(Scripted::Wait) => std::future::pending().await,
             Some(Scripted::Fail(e)) => Err(e),
             None => Err(InteractionError::Cancelled),
         }
@@ -421,6 +424,7 @@ pub struct SyncRun {
     pub accounts: Vec<RemoteAccount>,
     pub transactions: BTreeMap<RemoteAccountId, Vec<RemoteTransaction>>,
     pub positions: BTreeMap<RemoteAccountId, Vec<RemotePosition>>,
+    pub quotes: BTreeMap<RemoteAccountId, Vec<RemoteQuote>>,
 }
 
 impl SyncRun {
@@ -430,9 +434,9 @@ impl SyncRun {
     }
 }
 
-/// Login, then accounts, transactions since `since` for each account, and
-/// positions for investment and life-insurance accounts when the manifest
-/// declares that capability.
+/// Login, then accounts, transactions since `since` for each account,
+/// positions and quotes for investment and life-insurance accounts when the
+/// manifest declares those capabilities.
 pub async fn full_sync(
     connector: &dyn BankConnector,
     ctx: &LoginContext<'_>,
@@ -444,6 +448,7 @@ pub async fn full_sync(
     let accounts = connector.accounts(&session).await?;
     let mut transactions = BTreeMap::new();
     let mut positions = BTreeMap::new();
+    let mut quotes = BTreeMap::new();
     for account in &accounts {
         if manifest.capabilities.transactions {
             let txs = connector
@@ -451,14 +456,18 @@ pub async fn full_sync(
                 .await?;
             transactions.insert(account.remote_id.clone(), txs);
         }
-        if manifest.capabilities.positions
-            && matches!(
-                account.kind,
-                AccountKind::Investment | AccountKind::LifeInsurance
-            )
-        {
-            let pos = connector.positions(&session, &account.remote_id).await?;
-            positions.insert(account.remote_id.clone(), pos);
+        if matches!(
+            account.kind,
+            AccountKind::Investment | AccountKind::LifeInsurance
+        ) {
+            if manifest.capabilities.positions {
+                let pos = connector.positions(&session, &account.remote_id).await?;
+                positions.insert(account.remote_id.clone(), pos);
+            }
+            if manifest.capabilities.quotes {
+                let q = connector.quotes(&session, &account.remote_id).await?;
+                quotes.insert(account.remote_id.clone(), q);
+            }
         }
     }
     Ok(SyncRun {
@@ -466,6 +475,7 @@ pub async fn full_sync(
         accounts,
         transactions,
         positions,
+        quotes,
     })
 }
 

@@ -711,10 +711,15 @@ mod tests {
     #[test]
     fn the_password_answer_fills_the_password_callback_only() {
         let step = callbacks(&password_step(keypad_factor()));
-        let answer = password_answer(&step, "key-1 key-2").expect("answer");
+        // Generated: no literal credentials in the code.
+        let typed = solde_connector_sdk::crypto::uuid_v4().expect("random");
+        let answer = password_answer(&step, &typed).expect("answer");
         assert_eq!(answer["authId"], "fake-auth-id");
         assert_eq!(answer["callbacks"].as_array().map(Vec::len), Some(2));
-        assert_eq!(answer["callbacks"][0]["input"][0]["value"], "key-1 key-2");
+        assert_eq!(
+            answer["callbacks"][0]["input"][0]["value"].as_str(),
+            Some(typed.as_str())
+        );
         assert_eq!(answer["callbacks"][1]["input"][0]["value"], 0);
         assert_eq!(
             poll_answer(&step)["callbacks"].as_array().map(Vec::len),
