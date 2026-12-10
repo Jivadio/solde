@@ -204,9 +204,15 @@ describe('banks screen', () => {
       name: 'Connect a bank',
     });
     await user.click(within(dialog).getByRole('button', { name: 'Fake Bank' }));
+    // Focus follows the step: into the flow's first field...
+    expect(within(dialog).getByLabelText('Username')).toHaveFocus();
     await user.click(
       within(dialog).getByRole('button', { name: 'Choose another bank' }),
     );
+    // ...and back to the list when the flow is left.
+    expect(
+      within(dialog).getByRole('button', { name: 'Fake Bank' }),
+    ).toHaveFocus();
     expect(
       within(dialog).getByRole('button', { name: 'Fake Bank' }),
     ).toBeInTheDocument();

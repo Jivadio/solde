@@ -62,7 +62,7 @@ Every state has eight files,
 | `challenge` | `app-approval` | The 2FA dialog asking for an approval in the bank's app. |
 | `challenge` | `redirect` | The 2FA dialog with the bank's consent page and the address to paste back. |
 | `challenge` | `code-missing` | "Send" without a code: the field error, focus on the field. |
-| `connect` | `direct` | "Connect a bank", Direct method: bank select with the experimental hint, sign-in fields. |
+| `connect` | `direct` | "Connect a bank": the connector list, then the chosen connector's declared setup flow (bank name, experimental sentence, back, sign-in fields). |
 | `connect` | `direct-errors` | The same after "Connect" with empty fields. |
 | `connect` | `enable-banking-new` | Enable Banking without a stored application: application name, ID and the PEM picker. |
 | `connect` | `enable-banking-banks` | Enable Banking reusing a stored application: its bank list loaded, a country chosen. |

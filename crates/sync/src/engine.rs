@@ -1879,6 +1879,10 @@ impl ConnectionDirectory for SyncEngine {
             .filter(|manifest| manifest.stability != Stability::Planned)
             .ok_or(FacadeError::Invalid)?;
         let fields = credentials::parse(credential.as_str()).map_err(|_| FacadeError::Invalid)?;
+        // A blank optional field is not a value: never hand it to the
+        // connector as "". The lookup keeps what it needs (the application
+        // id and its key), and `check_known` still refuses anything else.
+        let fields = credentials::normalize(fields, &manifest);
         credentials::check_known(&fields, &manifest).map_err(|_| FacadeError::Invalid)?;
         let key_field = manifest
             .credential_fields

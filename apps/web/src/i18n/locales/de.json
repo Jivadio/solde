@@ -637,7 +637,7 @@
       "intro": "Solde signs in to your bank to read your accounts. It never moves money.",
       "chooseBank": "Choose a bank",
       "experimentalBadge": "Experimental",
-      "experimental": "Experimental: your bank may change its site and break this connection at any time.",
+      "experimental": "Experimental: this connection may change or stop working at any time while its connector is still being tested.",
       "back": "Choose another bank",
       "noConnectors": "This server offers no bank connection yet.",
       "fieldRequired": "Fill in this field.",

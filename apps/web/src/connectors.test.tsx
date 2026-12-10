@@ -110,7 +110,7 @@ describe('connector flows', () => {
     );
     // The flow repeats what "Experimental" means, for everyone.
     expect(
-      within(dialog).getByText(/^Experimental: your bank may change/),
+      within(dialog).getByText(/^Experimental: this connection may/),
     ).toBeInTheDocument();
 
     const code = within(dialog).getByLabelText('Six-digit code');

@@ -5,13 +5,13 @@
 //! plaintext level.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{TimeZone as _, Utc};
 use solde_connector_sdk::{
-    BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
-    LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId, RemoteTransaction,
-    RequestSigner, SessionBlob, Stability, async_trait,
+    Aspsp, BankConnector, Capabilities, Clock, ConnectorError, ConnectorManifest, CredentialField,
+    CredentialSet, LoginContext, LoginOutcome, NaiveDate, RemoteAccount, RemoteAccountId,
+    RemoteTransaction, RequestSigner, SessionBlob, Stability, async_trait,
 };
 use solde_core_domain::{BankApplicationId, ConnectionId, Role};
 use solde_secrets::{MasterKey, Sealed, Vault};
@@ -38,18 +38,35 @@ fn manifest(id: &'static str) -> ConnectorManifest {
             CredentialField::text("aspsp_name", "Bank name"),
             CredentialField::text("aspsp_country", "Bank country"),
             CredentialField::signing_key("private_key", "Private key"),
+            CredentialField::text("label", "Label").optional(),
         ],
         setup_flow: "generic",
         stability: Stability::Experimental,
     }
 }
 
-struct Instance;
+/// What the connector saw, for assertions: one bank lookup at a time.
+#[derive(Default)]
+struct Seen {
+    fields: Mutex<Vec<String>>,
+}
+
+struct Instance(Arc<Seen>);
 
 #[async_trait]
 impl BankConnector for Instance {
     fn manifest(&self) -> ConnectorManifest {
         manifest(CONNECTOR)
+    }
+
+    async fn aspsps(
+        &self,
+        credentials: &CredentialSet,
+        _country: Option<&str>,
+    ) -> Result<Vec<Aspsp>, ConnectorError> {
+        *self.0.fields.lock().expect("fields") =
+            credentials.field_names().map(str::to_owned).collect();
+        Ok(Vec::new())
     }
 
     async fn login(
@@ -76,7 +93,7 @@ impl BankConnector for Instance {
     }
 }
 
-struct Source;
+struct Source(Arc<Seen>);
 
 impl ConnectorSource for Source {
     fn build(
@@ -88,7 +105,7 @@ impl ConnectorSource for Source {
             return Err(ConnectorError::Unsupported);
         }
         Ok(BuiltConnector {
-            connector: Box::new(Instance),
+            connector: Box::new(Instance(Arc::clone(&self.0))),
             clock: Clock::fixed(NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid date")),
         })
     }
@@ -110,6 +127,7 @@ struct Fixture {
     store: Arc<dyn Store>,
     engine: SyncEngine,
     vault: Vault,
+    seen: Arc<Seen>,
     alice: Requester,
     bob: Requester,
     household: solde_core_domain::HouseholdId,
@@ -154,11 +172,12 @@ async fn setup() -> Fixture {
     .expect("bob joins");
 
     let key = MasterKey::from_base64(&fake_key()).expect("valid key");
+    let seen: Arc<Seen> = Arc::new(Seen::default());
     let engine = SyncEngine::new(
         Arc::clone(&store),
         &key,
         1,
-        Arc::new(Source),
+        Arc::new(Source(Arc::clone(&seen))),
         SyncConfig::with_worker("test-worker"),
     );
     let vault = Vault::new(&key, 1);
@@ -166,6 +185,7 @@ async fn setup() -> Fixture {
         store,
         engine,
         vault,
+        seen,
         alice: Requester {
             user: alice.id,
             household: household.id,
@@ -229,6 +249,33 @@ fn connection_input(application: BankApplicationId, bank: &str) -> NewConnection
         })),
         application: Some(application),
     }
+}
+
+/// The bank lookup hands the connector only real values: a blank optional
+/// field is not sent as an empty string.
+#[tokio::test]
+async fn the_bank_lookup_never_hands_over_a_blank_optional_field() {
+    let fixture = setup().await;
+    let credential = SecretString::new(
+        serde_json::json!({
+            "application_id": "app-1",
+            "private_key": KEY,
+            "label": "   ",
+        })
+        .to_string(),
+    );
+    let banks = fixture
+        .engine
+        .aspsps(CONNECTOR, credential, None)
+        .await
+        .expect("lookup");
+    assert!(banks.is_empty());
+    let seen = fixture.seen.fields.lock().expect("fields").clone();
+    assert!(seen.contains(&"application_id".to_owned()));
+    assert!(
+        !seen.contains(&"label".to_owned()),
+        "a blank optional field is not handed to the connector"
+    );
 }
 
 #[tokio::test]

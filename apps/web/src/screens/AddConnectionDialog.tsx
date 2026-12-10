@@ -5,7 +5,7 @@
 // so one bank's sign-in can change without touching another's. The details
 // are sent once, sealed by the server and never shown again.
 import { useQuery } from '@tanstack/react-query';
-import { createElement, useId, useState } from 'react';
+import { createElement, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Connector } from '../api/client';
 import { connectorsQuery } from '../api/queries';
@@ -67,6 +67,25 @@ function AddConnectionBody({
   const [chosenId, setChosenId] = useState<string | null>(
     initialConnectorId ?? null,
   );
+  const panel = useRef<HTMLDivElement>(null);
+  // The dialog places focus once, when it opens. Each step change unmounts
+  // the focused control, so move focus ourselves: into the flow's first field
+  // when a bank is chosen, back to the list when it is left.
+  const inFlow = useRef(false);
+  useEffect(() => {
+    const node = panel.current;
+    if (!node) return;
+    if (chosenId) {
+      node
+        .querySelector<HTMLElement>(
+          'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])',
+        )
+        ?.focus();
+    } else if (inFlow.current) {
+      node.querySelector<HTMLElement>('.sd-choice')?.focus();
+    }
+    inFlow.current = chosenId !== null;
+  }, [chosenId, connectors.data]);
 
   if (connectors.isPending) {
     return (
@@ -87,45 +106,47 @@ function AddConnectionBody({
   }
 
   const chosen = connectors.data.find((connector) => connector.id === chosenId);
-  if (!chosen) {
-    return (
-      <BankChoice
-        connectors={connectors.data}
-        onChoose={setChosenId}
-        onClose={props.onClose}
-      />
-    );
-  }
-
-  const Flow = connectionFlow(chosen.setup_flow);
+  const Flow = chosen ? connectionFlow(chosen.setup_flow) : undefined;
   return (
-    <div className="sd-dialog__body sd-form">
-      <div className="sd-row">
-        <span className="label">{chosen.display_name}</span>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => setChosenId(null)}
-        >
-          {t('connections.add.back')}
-        </Button>
-      </div>
-      {chosen.stability === 'experimental' && (
-        <p className="caption sd-muted">{t('connections.add.experimental')}</p>
-      )}
-      {Flow ? (
-        // The flow comes from a static registry, not from the server.
-        createElement(Flow, { key: chosen.id, connector: chosen, ...props })
-      ) : (
-        <>
-          <Notice tone="negative">{t('connections.add.noFlow')}</Notice>
-          <DialogFooter>
-            <Button variant="ghost" onClick={props.onClose}>
-              {t('common.cancel')}
+    <div ref={panel}>
+      {chosen ? (
+        <div className="sd-dialog__body sd-form">
+          <div className="sd-row">
+            <span className="label">{chosen.display_name}</span>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => setChosenId(null)}
+            >
+              {t('connections.add.back')}
             </Button>
-          </DialogFooter>
-        </>
+          </div>
+          {chosen.stability === 'experimental' && (
+            <p className="caption sd-muted">
+              {t('connections.add.experimental')}
+            </p>
+          )}
+          {Flow ? (
+            // The flow comes from a static registry, not from the server.
+            createElement(Flow, { key: chosen.id, connector: chosen, ...props })
+          ) : (
+            <>
+              <Notice tone="negative">{t('connections.add.noFlow')}</Notice>
+              <DialogFooter>
+                <Button variant="ghost" onClick={props.onClose}>
+                  {t('common.cancel')}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </div>
+      ) : (
+        <BankChoice
+          connectors={connectors.data}
+          onChoose={setChosenId}
+          onClose={props.onClose}
+        />
       )}
     </div>
   );
