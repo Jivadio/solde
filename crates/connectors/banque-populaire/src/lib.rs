@@ -40,7 +40,7 @@ use solde_connector_sdk::crypto;
 use solde_connector_sdk::http::HttpClient;
 use solde_connector_sdk::{
     BankConnector, Capabilities, Clock, ConnectorEnv, ConnectorError, ConnectorManifest,
-    CredentialField, CredentialKind, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
+    CredentialField, GENERIC_FLOW, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
     RemoteAccountId, RemoteTransaction, SessionBlob, Stability, async_trait,
 };
 
@@ -75,22 +75,13 @@ pub fn manifest() -> ConnectorManifest {
             capabilities
         },
         credential_fields: vec![
-            CredentialField {
-                name: "identifier",
-                label: "Identifier",
-                kind: CredentialKind::Text,
-            },
-            CredentialField {
-                name: "password",
-                label: "Password",
-                kind: CredentialKind::Secret,
-            },
-            CredentialField {
-                name: "region",
-                label: "Regional bank code (5 digits)",
-                kind: CredentialKind::Text,
-            },
+            CredentialField::text("identifier", "Identifier"),
+            CredentialField::secret("password", "Password"),
+            CredentialField::text("region", "Regional bank code (5 digits)"),
         ],
+        // Its declared fields are the whole sign-in: the generic web flow
+        // renders them until a step of its own is needed.
+        setup_flow: GENERIC_FLOW,
         stability: Stability::Experimental,
     }
 }
