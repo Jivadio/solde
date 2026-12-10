@@ -99,8 +99,9 @@ required*. The criterion is therefore:
 - **Unsupported strong authentication.** Only the virtual keypad plus the
   mobile approval are driven. An SMS code, Certicode Plus or a new keypad
   screen fails as `Broken` with a generic reason, never a guessed flow.
-- **Keypad layout.** The UI lays the keys out in five columns; the API carries
-  the column count for banks that differ.
+- **Keypad layout.** The dialog lays the keys out in the columns the challenge
+  carries (five for La Banque Postale), so a bank with another grid needs no
+  change.
 - **Pending rows.** No pending marker was ever observed on a statement page, so
   the connector treats every row as booked and does not read
   `data-status="pending"` (protocol § 10). The `pending-day1`/`pending-day2`

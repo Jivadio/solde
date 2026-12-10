@@ -5,7 +5,7 @@
 // Banks screen offers to open it again until the bank gives up (five
 // minutes), after which the connection asks for action.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, call, type Challenge, type Connection } from '../api/client';
 import { errorMessage } from '../api/errors';
@@ -58,6 +58,9 @@ function ChallengeDialog({
   const { hideChallenge } = useSyncEvents();
   const bank = bankName(connection.connector_id);
   const keypad = challenge.kind === 'keypad' ? challenge.keypad : null;
+  // The bank decides the layout of its own keypad; five columns is what the
+  // connectors seen so far send.
+  const keypadColumns = Math.max(1, keypad?.columns ?? 5);
   // The keypad sends clicked positions, never digits: six of them, one per
   // code digit. Positions are indexes into the key list the bank sent.
   const [positions, setPositions] = useState<number[]>([]);
@@ -169,7 +172,10 @@ function ChallengeDialog({
             <p className="caption sd-muted">
               {t('challenge.keypadHint', { bank })}
             </p>
-            <div className="sd-keypad">
+            <div
+              className="sd-keypad"
+              style={{ '--sd-keypad-columns': keypadColumns } as CSSProperties}
+            >
               {keypad.keys.map((key, index) => (
                 <button
                   key={`${index}-${key}`}

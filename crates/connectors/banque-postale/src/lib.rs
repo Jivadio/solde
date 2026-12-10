@@ -30,7 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use solde_connector_sdk::browser::{Action, BrowserError, BrowserSession, SessionOptions};
+use solde_connector_sdk::browser::{
+    Action, BrowserError, BrowserSession, NetworkPolicy, SessionOptions,
+};
 use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
 use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::timers::pause;
@@ -89,6 +91,17 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const LOGIN_POLL_ATTEMPTS: usize = 15;
 /// The mobile approval window, a little under three minutes (§ 4).
 const APPROVAL_POLL_ATTEMPTS: usize = 75;
+
+/// Hosts that may become the session's page: the bank's own, never another.
+const DOCUMENT_HOSTS: &[&str] = &["labanquepostale.fr"];
+/// What the login page may load: the bank itself and the analytics frame its
+/// anti-fraud ships, which is where the mobile approval was observed (§ 4).
+const RESOURCE_HOSTS: &[&str] = &["labanquepostale.fr", "advanced-web-analytics.com"];
+/// The distributions the bank rotates its scripts through. A pinned hostname
+/// goes stale within days, so a first-sight host under one of these suffixes
+/// is admitted per session, up to [`CDN_HOST_LIMIT`].
+const CDN_HOSTS: &[&str] = &["cloudfront.net"];
+const CDN_HOST_LIMIT: u8 = 3;
 
 /// What one statement endpoint answered.
 enum Read {
@@ -440,6 +453,18 @@ impl BanquePostale {
         })?;
         let options = SessionOptions {
             locale: "fr-FR".to_owned(),
+            network: Some(NetworkPolicy {
+                documents: DOCUMENT_HOSTS
+                    .iter()
+                    .map(|host| (*host).to_owned())
+                    .collect(),
+                resources: RESOURCE_HOSTS
+                    .iter()
+                    .map(|host| (*host).to_owned())
+                    .collect(),
+                auto_admit: CDN_HOSTS.iter().map(|host| (*host).to_owned()).collect(),
+                auto_admit_max: CDN_HOST_LIMIT,
+            }),
             ..SessionOptions::default()
         };
         // `with_session` cannot carry the borrowed context into its closure

@@ -109,6 +109,16 @@ fn browser(runs: Vec<ScriptedRun>, url: &str) -> BrowserClient {
     ScriptedBrowser::new(runs, url, &[("LBPSESSION", "CANARY-7f3a9c", HOST)]).client()
 }
 
+/// The scripted browser itself, for a test that reads what the connector asked
+/// of it (the session options, here).
+fn browser_script(
+    runs: Vec<ScriptedRun>,
+    url: &str,
+) -> (BrowserClient, std::sync::Arc<ScriptedBrowser>) {
+    let script = ScriptedBrowser::new(runs, url, &[("LBPSESSION", "CANARY-7f3a9c", HOST)]);
+    (script.client(), script)
+}
+
 /// The positions that type "123456" on [`KEYPAD`].
 fn positions() -> Vec<u8> {
     // 1 -> index 5, 2 -> 0, 3 -> 8, 4 -> 3, 5 -> 7, 6 -> 9.
@@ -241,6 +251,37 @@ fn the_mobile_approval_is_requested_and_closes_by_itself() {
             label: "Confirm the login in the La Banque Postale app".to_owned()
         }
     );
+}
+
+#[test]
+fn the_login_session_declares_its_hosts() {
+    let runs = vec![
+        done(),                         // goto
+        done(),                         // wait for the identifier
+        done(),                         // fill
+        timeout(),                      // the keypad is not there yet
+        done(),                         // click Continuer
+        done(),                         // the keypad appears
+        keypad_output(),                // its labels
+        ScriptedRun::Ok(vec![None; 6]), // clicks
+        done(),                         // Se connecter
+    ];
+    let (client, script) = browser_script(runs, SYNTHESIS_URL);
+    let (bank, _) = connector_with(&["login-ok"], client);
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+    let options = script.options();
+    let network = options[0]
+        .network
+        .clone()
+        .expect("the login must declare its hosts");
+    assert_eq!(network.documents, ["labanquepostale.fr"]);
+    assert_eq!(
+        network.resources,
+        ["labanquepostale.fr", "advanced-web-analytics.com"]
+    );
+    assert_eq!(network.auto_admit, ["cloudfront.net"]);
+    assert_eq!(network.auto_admit_max, 3);
 }
 
 #[test]

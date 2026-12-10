@@ -73,9 +73,20 @@ const DASHBOARD_PAGE = `<!doctype html>
 </body>
 </html>`;
 
+const MIXED_PAGE = `<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Page mixte</title></head>
+<body>
+  <h1 id="mixed">Page mixte</h1>
+  <img id="remote" src="__ALIAS__/logo.png" alt="">
+</body>
+</html>`;
+
 export interface FixtureServer {
   /** Origin of the fake bank, e.g. `http://127.0.0.1:51234`. */
   readonly url: string;
+  /** The same fixture under another hostname, for the per-session host policy. */
+  readonly aliasUrl: string;
   /**
    * The same fixture on the machine's non-loopback address, which the helper's
    * transport rule refuses: a redirect there must not be followed. `null` when
@@ -120,6 +131,28 @@ export async function startFixtureServer(): Promise<FixtureServer> {
       return;
     }
     if (url === "/accueil") return html(DASHBOARD_PAGE);
+    if (url === "/mixed") {
+      const alias = `http://localhost:${primaryPort}`;
+      return html(MIXED_PAGE.replace("__ALIAS__", alias));
+    }
+    if (url === "/hop") {
+      // A hop to the same fixture under another hostname: the host policy, not
+      // the transport rule, is what may stop it.
+      res.writeHead(302, { location: `http://localhost:${primaryPort}/login` });
+      res.end();
+      return;
+    }
+    if (url === "/logo.png") {
+      // One transparent 1x1 PNG.
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+          "base64",
+        ),
+      );
+      return;
+    }
     if (url === "/" || url === "/login") return html(LOGIN_PAGE);
     res.writeHead(404, { "content-type": "text/plain" });
     res.end("not found");
@@ -151,6 +184,7 @@ export async function startFixtureServer(): Promise<FixtureServer> {
 
   return {
     url: `http://127.0.0.1:${primaryPort}`,
+    aliasUrl: `http://localhost:${primaryPort}`,
     bounceUrl,
     requests,
     close: async () => {

@@ -18,7 +18,7 @@ use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use serde_json::{Value, json};
 use solde_connector_sdk::browser::{
-    Action, ActionFailure, BrowserClient, BrowserError, SessionOptions,
+    Action, ActionFailure, BrowserClient, BrowserError, NetworkPolicy, SessionOptions,
 };
 use solde_connector_sdk::testkit::{
     CANARY, ScriptedBrowser, ScriptedRun, SeenAction, assert_no_canary, block_on, capture_logs,
@@ -32,6 +32,7 @@ const TOKEN: &str = "helper-token";
 #[derive(Clone, Default)]
 struct Mock {
     received: Arc<Mutex<Vec<Value>>>,
+    created: Arc<Mutex<Vec<Value>>>,
     closed: Arc<Mutex<usize>>,
 }
 
@@ -47,12 +48,13 @@ fn helper(mock: Mock) -> Router {
         )
         .route(
             "/v1/sessions",
-            post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            post(|State(mock): State<Mock>, headers: HeaderMap, Json(body): Json<Value>| async move {
                 if !authorized(&headers) {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }
                 assert_eq!(body["locale"], "fr-FR");
                 assert_eq!(body["viewport"]["width"], 1280);
+                mock.created.lock().expect("mock state").push(body.clone());
                 (StatusCode::CREATED, Json(json!({"session_id": "s-1"}))).into_response()
             }),
         )
@@ -125,11 +127,34 @@ fn full_session_flow() {
             let client = BrowserClient::new(base, SecretString::new(TOKEN)).unwrap();
 
             client.health().await.unwrap();
-            let session = client
-                .create_session(&SessionOptions::default())
-                .await
-                .unwrap();
+            let options = SessionOptions {
+                network: Some(NetworkPolicy {
+                    documents: vec!["bank.invalid".to_owned()],
+                    resources: vec!["bank.invalid".to_owned(), "assets.bank.invalid".to_owned()],
+                    auto_admit: vec!["cdn.invalid".to_owned()],
+                    auto_admit_max: 2,
+                }),
+                ..SessionOptions::default()
+            };
+            let session = client.create_session(&options).await.unwrap();
             assert_eq!(session.id(), "s-1");
+
+            // The policy travels as the helper reads it, and a session without
+            // one says so rather than omitting the member.
+            let created = mock.created.lock().unwrap()[0].clone();
+            assert_eq!(
+                created["network"],
+                json!({
+                    "documents": ["bank.invalid"],
+                    "resources": ["bank.invalid", "assets.bank.invalid"],
+                    "auto_admit": ["cdn.invalid"],
+                    "auto_admit_max": 2,
+                })
+            );
+            assert_eq!(
+                serde_json::to_value(SessionOptions::default()).unwrap()["network"],
+                Value::Null
+            );
 
             let actions = [
                 Action::goto("https://bank.invalid/login"),
@@ -283,6 +308,52 @@ fn scripted_browser_offline() {
             secret: true
         }
     );
+}
+
+#[test]
+fn a_malformed_host_policy_fails_before_any_request() {
+    let token = || SecretString::new(TOKEN);
+    let client = BrowserClient::new("http://127.0.0.1:8765/".parse().unwrap(), token()).unwrap();
+    for policy in [
+        NetworkPolicy {
+            documents: vec!["Bank.invalid".to_owned()],
+            resources: vec![],
+            auto_admit: vec![],
+            auto_admit_max: 0,
+        },
+        NetworkPolicy {
+            documents: vec!["invalid".to_owned()],
+            resources: vec![],
+            auto_admit: vec![],
+            auto_admit_max: 0,
+        },
+        NetworkPolicy {
+            documents: vec!["bank.invalid".to_owned()],
+            resources: vec!["https://assets.bank.invalid".to_owned()],
+            auto_admit: vec![],
+            auto_admit_max: 0,
+        },
+        NetworkPolicy {
+            documents: vec!["bank.invalid".to_owned()],
+            resources: vec![],
+            auto_admit: vec![],
+            auto_admit_max: 17,
+        },
+    ] {
+        let options = SessionOptions {
+            network: Some(policy.clone()),
+            ..SessionOptions::default()
+        };
+        let err = match block_on(client.create_session(&options)) {
+            Ok(_) => panic!("{policy:?} was accepted"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(err, BrowserError::Protocol(_)),
+            "{policy:?} => {err:?}"
+        );
+        assert!(!err.to_string().contains("Bank.invalid"), "{err}");
+    }
 }
 
 #[tokio::test]

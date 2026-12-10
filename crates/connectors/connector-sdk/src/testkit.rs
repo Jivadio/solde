@@ -804,6 +804,7 @@ pub struct ScriptedBrowser {
     seen: Mutex<Vec<SeenAction>>,
     opened: Mutex<usize>,
     closed: Mutex<usize>,
+    options: Mutex<Vec<SessionOptions>>,
 }
 
 impl ScriptedBrowser {
@@ -835,6 +836,11 @@ impl ScriptedBrowser {
         let closed = self.closed.lock().map(|n| *n).unwrap_or_default();
         (opened, closed)
     }
+
+    /// The options each session was opened with, in order.
+    pub fn options(&self) -> Vec<SessionOptions> {
+        self.options.lock().map(|o| o.clone()).unwrap_or_default()
+    }
 }
 
 #[async_trait]
@@ -843,12 +849,15 @@ impl BrowserBackend for ScriptedBrowser {
         Ok(())
     }
 
-    async fn create_session(&self, _options: &SessionOptions) -> Result<String, BrowserError> {
+    async fn create_session(&self, options: &SessionOptions) -> Result<String, BrowserError> {
         let mut opened = self
             .opened
             .lock()
             .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
         *opened += 1;
+        if let Ok(mut recorded) = self.options.lock() {
+            recorded.push(options.clone());
+        }
         Ok(format!("scripted-{opened}"))
     }
 

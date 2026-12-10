@@ -53,11 +53,25 @@ included; a missing or wrong token is `401`, an unknown session is `404`.
 ```text
 POST   /v1/sessions                      -> 201 {"session_id": "..."}
        body: {"user_agent": null | "...", "locale": "fr-FR",
-              "viewport": {"width": 1280, "height": 800}}
+              "viewport": {"width": 1280, "height": 800},
+              "network": null | {"documents": ["bank.example"],
+                                 "resources": ["bank.example", "assets.bank.example"],
+                                 "auto_admit": ["cdn.example"],
+                                 "auto_admit_max": 3}}
 
 POST   /v1/sessions/{id}/actions         -> 200 {"results": [ ... ]}
        body: {"actions": [ ... ]}
 ```
+
+`network` is the session's host policy, and the helper knows no bank: the
+connector declares the hosts it expects. `documents` bounds the pages that may
+become the session's main document — a redirect must not carry a filled
+identifier elsewhere; `resources` bounds everything a page loads (subresources,
+XHR, subframe documents); `auto_admit` names a rotating CDN, whose first-sight
+`https` subdomains join `resources` up to `auto_admit_max` per session. Every
+hop of a redirect is checked, the bare suffix is never admitted, and a session
+with a policy opens no WebSocket. `null` (or absent) keeps the transport rule
+alone, which is what a session without a policy always had.
 
 Actions, run in order:
 
@@ -145,6 +159,14 @@ add up to 100 s at most.
   what actually keeps credentials off a cleartext connection. A page that lands
   anywhere else fails the action with `navigation_failed` and the rest of the
   batch does not run.
+- **A declared host policy holds every hop.** When the session carries a
+  `network` policy, a page may only become the session's document on a declared
+  host, and everything it loads only from declared or auto-admitted ones. The
+  context route applies it to what Playwright reports, and a page-scoped CDP
+  `Fetch` guard applies it to every hop of a redirect, which the route handler
+  never sees; a blocked hop fails the `goto` instead of landing elsewhere. A
+  declared host it had to admit is scoped to that session and logged with its
+  host and redacted URL; a session with a policy opens no WebSocket.
 - **Chromium's own sandbox is on**, which is why the image runs unprivileged.
 - **Bounded.** Bodies are refused above 16 MiB before they are read, a batch
   holds at most 32 actions, `wait_for` timeouts add up to 100 s at most, a whole
@@ -263,15 +285,18 @@ needed. They cover the login flow end to end (fill a secret field, click, wait,
 read cookies and local storage), the failure shapes, session isolation, idle
 expiry that leaves running work alone, the session cap under concurrent
 creates, the body cap, a redirect that tries to leave loopback (refused by the
-cleartext proxy), and — by scanning everything the child printed — that no
-filled value, cookie, storage value or the token ever reached a log line, and
-that the socket answers on loopback only.
+cleartext proxy), the host policy (a declared document loads, another host's
+document and subresource do not, and a redirect hop is stopped before it is
+sent), and — by scanning everything the child printed — that no filled value,
+cookie, storage value or the token ever reached a log line, and that the socket
+answers on loopback only.
 
 Two suites need no browser at all: the cleartext proxy (it refuses a cleartext
 request and logs no query string, it carries a tunnel, and it closes while
-another client holds one open) and the session lifecycle driven by a fake
-browser (a disconnect frees the cap before cleanup, a failed create does not
-leave a browser running).
+another client holds one open), the host policy's own rules (suffixes, parsing,
+admissions and their cap, what a block may say), and the session lifecycle
+driven by a fake browser (a disconnect frees the cap before cleanup, a failed
+create does not leave a browser running).
 
 Browsers are not installed by `npm install`: run `npx playwright install
 chromium` once.
@@ -290,6 +315,12 @@ job that installs a browser belongs in its own change.
   engine behind it — which is one reason the browser sits behind this service.
 - No proxy support, no cookie import: a session cannot be resumed across a
   helper restart.
+- The host policy trusts the suffixes it is given. A page that referenced an
+  attacker-controlled host under an `auto_admit` suffix would load its script —
+  that requires the bank to serve attacker content, in which case pinned hosts
+  would not save the login either, and the top-level document and the WebSocket
+  stay refused regardless. Pins alone go stale (a bank rotates its distributions
+  within days), which is what the cap and the per-session scope are for.
 - The response of `goto` does not tell a `404` from a `200`: the connector waits
   for a marker instead, which is what it has to do anyway.
 

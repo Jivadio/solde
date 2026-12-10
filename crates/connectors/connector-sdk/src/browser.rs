@@ -288,12 +288,90 @@ enum WireAction<'a> {
     },
 }
 
+/// The most hosts a session may auto-admit (`auto_admit_max`'s ceiling).
+pub const MAX_AUTO_ADMIT: u8 = 16;
+
+/// Which hosts a browser session may reach.
+///
+/// A helper that knows no bank cannot know where a bank's login lives, so the
+/// connector that opens the session declares it: `documents` for the pages that
+/// may become the session's main document (a redirect must not carry the filled
+/// identifier elsewhere), `resources` for everything a page loads (subresources,
+/// XHR, subframe documents), and `auto_admit` for a CDN whose hostnames rotate,
+/// up to `auto_admit_max` first-sight hosts per session.
+///
+/// A session that declares no policy keeps the transport rule alone (`https`
+/// anywhere, plain `http` on loopback). A declared policy opens no WebSocket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NetworkPolicy {
+    /// Host suffixes a top-level document may load from, e.g. `bank.example`.
+    pub documents: Vec<String>,
+    /// Host suffixes any other request may reach.
+    pub resources: Vec<String>,
+    /// Host suffixes whose `https` subdomains join `resources` on first sight.
+    #[serde(rename = "auto_admit")]
+    pub auto_admit: Vec<String>,
+    /// Cap on auto-admitted hosts; `0` disables it.
+    #[serde(rename = "auto_admit_max")]
+    pub auto_admit_max: u8,
+}
+
+impl NetworkPolicy {
+    /// Checks the declaration against the helper's rules, so a typo fails at
+    /// the call site instead of mid-login.
+    ///
+    /// The message never echoes the offending host: it is a configuration
+    /// mistake, and no value from a declaration belongs in an error.
+    pub fn validate(&self) -> Result<(), String> {
+        for (field, hosts) in [
+            ("documents", &self.documents),
+            ("resources", &self.resources),
+            ("auto_admit", &self.auto_admit),
+        ] {
+            for host in hosts {
+                if !is_host_suffix(host) {
+                    return Err(format!(
+                        "{field} carries a host that is not a lowercase suffix of two or more labels"
+                    ));
+                }
+            }
+        }
+        if self.auto_admit_max > MAX_AUTO_ADMIT {
+            return Err(format!("auto_admit_max must be at most {MAX_AUTO_ADMIT}"));
+        }
+        Ok(())
+    }
+}
+
+/// One DNS label: letters, digits and inner hyphens, 1 to 63 characters.
+fn is_label(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 63
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+        && bytes.first() != Some(&b'-')
+        && bytes.last() != Some(&b'-')
+}
+
+/// Whether `value` is a host suffix a policy may carry: lowercase labels, at
+/// least two of them, no wildcard, no scheme, no port.
+fn is_host_suffix(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 253
+        && value.split('.').count() >= 2
+        && value.split('.').all(is_label)
+}
+
 /// Options of a new browser session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionOptions {
     pub user_agent: Option<String>,
     pub locale: String,
     pub viewport: Viewport,
+    /// Which hosts the session may reach; `None` keeps the transport rule alone.
+    pub network: Option<NetworkPolicy>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -311,6 +389,7 @@ impl Default for SessionOptions {
                 width: 1280,
                 height: 800,
             },
+            network: None,
         }
     }
 }
@@ -502,6 +581,9 @@ impl BrowserClient {
         &self,
         options: &SessionOptions,
     ) -> Result<BrowserSession, BrowserError> {
+        if let Some(network) = &options.network {
+            network.validate().map_err(BrowserError::Protocol)?;
+        }
         let id = self.backend.create_session(options).await?;
         Ok(BrowserSession {
             backend: self.backend.clone(),

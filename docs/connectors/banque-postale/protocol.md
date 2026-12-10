@@ -365,6 +365,12 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   engine hands to the connector through `ConnectorEnv`. Without a helper the
   login fails with a clear error; it never falls back to a plain-HTTP login.
   Data pages keep using the SDK `HttpClient` with the browser's cookie jar.
+- **Host policy.** The session declares `labanquepostale.fr` as its only
+  document host, the bank plus `advanced-web-analytics.com` (the analytics
+  frame its anti-fraud ships, where the mobile approval was observed) as
+  resource hosts, and `*.cloudfront.net` as a rotating CDN capped at three
+  first-sight admissions per session. Any other page, resource or redirect hop
+  is stopped before it leaves the helper (§ 5).
 - **Identifier and keypad.** The browser opens `identif.ea`, fills the customer
   identifier, and reveals the keypad (`#btnContinuer button`) when the page
   needs that click. The connector reads the ten on-screen labels in order and
