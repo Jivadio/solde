@@ -1200,6 +1200,7 @@ export interface components {
             connection_id: string;
             /** Format: uuid */
             id: string;
+            keypad?: components["schemas"]["KeypadDto"] | null;
             kind: components["schemas"]["ChallengeKindDto"];
             /**
              * @description For `redirect` only: the consent page. Show it as a link for the
@@ -1211,7 +1212,7 @@ export interface components {
          * @description What a 2FA challenge asks for.
          * @enum {string}
          */
-        ChallengeKindDto: "one_time_code" | "app_approval" | "redirect";
+        ChallengeKindDto: "one_time_code" | "app_approval" | "redirect" | "keypad";
         /** @description The source the owner chooses for the bank. */
         ChooseSourceRequest: {
             source: components["schemas"]["SourceDto"];
@@ -1494,6 +1495,16 @@ export interface components {
             /** Format: uuid */
             id: string;
             role: components["schemas"]["RoleDto"];
+        };
+        /** @description The keys of a bank's shuffled login keypad. */
+        KeypadDto: {
+            /**
+             * Format: int32
+             * @description How many columns the keys are laid out in.
+             */
+            columns: number;
+            /** @description The ten key labels, in on-screen order (each one digit). */
+            keys: string[];
         };
         /**
          * @description The banks a stored application can request consent from (OpenAPI

@@ -264,6 +264,13 @@ pub fn interactive_redirect<'a>(
     LoginContext::interactive(io, credentials).with_redirect_target(target)
 }
 
+/// A live [`BrowserClient`] from `SOLDE_BROWSER_HELPER_TOKEN` and
+/// `SOLDE_BROWSER_HELPER_PORT`, for a local `#[ignore]` test against a real
+/// bank. `None` when no token is configured.
+pub fn live_browser() -> Option<crate::browser::BrowserClient> {
+    crate::browser::BrowserClient::from_env().ok()
+}
+
 /// A live [`ConnectorEnv`] (real network, system clock in `zone`) for a
 /// local `#[ignore]` test against your own account. (Bank crates may not
 /// build HTTP clients themselves.)
@@ -366,6 +373,8 @@ pub enum Scripted {
     Chosen(usize),
     /// The callback URL the bank "redirected" to.
     Redirected(String),
+    /// The clicked positions of a bank keypad challenge.
+    Positions(Vec<u8>),
     /// The user never answers (the connector must finish on its own).
     Wait,
     Fail(InteractionError),
@@ -411,6 +420,9 @@ impl Interaction for ScriptedInteraction {
             Some(Scripted::Redirected(url)) => Ok(ChallengeResponse::Redirected {
                 callback_url: SecretString::new(url),
             }),
+            Some(Scripted::Positions(positions)) => Ok(ChallengeResponse::Positions(
+                zeroize::Zeroizing::new(positions),
+            )),
             Some(Scripted::Wait) => std::future::pending().await,
             Some(Scripted::Fail(e)) => Err(e),
             None => Err(InteractionError::Cancelled),

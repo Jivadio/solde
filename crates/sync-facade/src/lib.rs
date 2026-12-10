@@ -193,6 +193,18 @@ pub struct ChallengeView {
     /// owner only, and only while the challenge waits; never logged, and a
     /// client must show it rather than navigate to it on its own.
     pub url: Option<String>,
+    /// For [`ChallengeKind::Keypad`]: the keys to show. The answer is the
+    /// clicked positions, never the digits.
+    pub keypad: Option<KeypadView>,
+}
+
+/// A shuffled login keypad, as its bank shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeypadView {
+    /// The ten key labels, in on-screen order (each one digit).
+    pub keys: Vec<String>,
+    /// How many columns the keys are laid out in.
+    pub columns: u32,
 }
 
 /// The kinds of 2FA challenges the intake can surface.
@@ -207,6 +219,9 @@ pub enum ChallengeKind {
     /// A consent page the owner opens in their browser; the bank then
     /// redirects back to the app's callback. The answer is that callback URL.
     Redirect,
+    /// The bank's shuffled keypad: the owner taps their digits, and the
+    /// answer is the clicked positions (a string of digits).
+    Keypad,
 }
 
 /// Why a facade call failed. Never carries secrets or personal data.
@@ -782,13 +797,19 @@ impl Serialize for ChallengeView {
     {
         use serde::ser::SerializeStruct;
         let url = self.url.as_ref();
-        let mut out =
-            serializer.serialize_struct("ChallengeView", 3 + usize::from(url.is_some()))?;
+        let keypad = self.keypad.as_ref();
+        let mut out = serializer.serialize_struct(
+            "ChallengeView",
+            3 + usize::from(url.is_some()) + usize::from(keypad.is_some()),
+        )?;
         out.serialize_field("challenge_id", &self.challenge_id)?;
         out.serialize_field("connection", &self.connection.to_string())?;
         out.serialize_field("kind", &self.kind)?;
         if let Some(url) = url {
             out.serialize_field("url", url)?;
+        }
+        if let Some(keypad) = keypad {
+            out.serialize_field("keypad", keypad)?;
         }
         out.end()
     }
@@ -806,6 +827,8 @@ impl<'de> Deserialize<'de> for ChallengeView {
             kind: ChallengeKind,
             #[serde(default)]
             url: Option<String>,
+            #[serde(default)]
+            keypad: Option<KeypadView>,
         }
 
         let wire = Wire::deserialize(deserializer)?;
@@ -818,6 +841,7 @@ impl<'de> Deserialize<'de> for ChallengeView {
             connection,
             kind: wire.kind,
             url: wire.url,
+            keypad: wire.keypad,
         })
     }
 }
@@ -948,6 +972,7 @@ mod tests {
             connection: connection(),
             kind: ChallengeKind::OneTimeCode,
             url: None,
+            keypad: None,
         };
         let json = serde_json::to_value(&challenge).expect("serializes");
         assert_eq!(json["kind"], json!("one_time_code"));
@@ -962,6 +987,7 @@ mod tests {
             connection: connection(),
             kind: ChallengeKind::Redirect,
             url: Some("https://bank.invalid/consent".to_owned()),
+            keypad: None,
         };
         let json = serde_json::to_value(&consent).expect("serializes");
         assert_eq!(json["kind"], json!("redirect"));
@@ -969,6 +995,27 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ChallengeView>(json).expect("round-trips"),
             consent
+        );
+
+        let keypad = ChallengeView {
+            challenge_id: "ch-3".to_owned(),
+            connection: connection(),
+            kind: ChallengeKind::Keypad,
+            url: None,
+            keypad: Some(KeypadView {
+                keys: "4092718536"
+                    .chars()
+                    .map(|digit| digit.to_string())
+                    .collect(),
+                columns: 5,
+            }),
+        };
+        let json = serde_json::to_value(&keypad).expect("serializes");
+        assert_eq!(json["kind"], json!("keypad"));
+        assert_eq!(json["keypad"]["columns"], json!(5));
+        assert_eq!(
+            serde_json::from_value::<ChallengeView>(json).expect("round-trips"),
+            keypad
         );
     }
 

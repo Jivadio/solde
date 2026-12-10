@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! La Banque Postale against the replayed T2 fixtures, using the SDK testkit.
-//! Nothing here reaches the network, and no value is a real account: every
-//! number, balance, date and label is the fixtures' invention.
+//! La Banque Postale against replayed HTTP fixtures and a scripted browser,
+//! using the SDK testkit. Nothing here reaches the network, and no value is a
+//! real account: every number, balance, date and label is the fixtures'
+//! invention.
 
 use std::path::PathBuf;
 
 use solde_connector_banque_postale::{BanquePostale, manifest};
+use solde_connector_sdk::browser::{ActionFailure, BrowserClient};
 use solde_connector_sdk::http::{HttpClient, Method, RequestSummary};
 use solde_connector_sdk::testkit::{
-    Scripted, ScriptedInteraction, assert_ids_stable, assert_no_canary, assert_sends_nothing,
-    assert_session_has_no_credentials, assert_twins_preserved, assert_unique_ids, block_on,
-    canary_credentials, capture_logs, full_sync, interactive, live_credentials, live_env,
-    login_unattended, replay_env,
+    Scripted, ScriptedBrowser, ScriptedInteraction, ScriptedRun, assert_ids_stable,
+    assert_no_canary, assert_sends_nothing, assert_session_has_no_credentials,
+    assert_twins_preserved, assert_unique_ids, block_on, canary_credentials, capture_logs,
+    full_sync, interactive, live_browser, live_credentials, live_env, login_unattended, replay_env,
 };
 use solde_connector_sdk::{
-    AccountKind, BankConnector, Challenge, ConnectorError, CredentialSet, NaiveDate,
-    RemoteAccountId, SessionBlob, Tz,
+    AccountKind, BankConnector, Challenge, ConnectorError, CredentialSet, InteractionError,
+    NaiveDate, RemoteAccountId, SessionBlob, Tz,
 };
 
 fn fixtures() -> PathBuf {
@@ -31,18 +33,30 @@ fn since() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 9, 1).expect("valid date")
 }
 
-/// A connector replaying `dirs` (overlaid in order) with a clock fixed at
-/// `day()`, and the HTTP client to inspect its requests.
-fn connector(dirs: &[&str]) -> (BanquePostale, HttpClient) {
-    let paths: Vec<PathBuf> = dirs.iter().map(|dir| fixtures().join(dir)).collect();
+const HOST: &str = "voscomptesenligne.labanquepostale.fr";
+const SYNTHESIS_URL: &str = "https://voscomptesenligne.labanquepostale.fr/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea";
+const LOGIN_URL: &str =
+    "https://voscomptesenligne.labanquepostale.fr/auth/digital-authentification/connexion";
+
+const CHECKING_STATEMENT: &str = "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea";
+const SAVINGS_STATEMENT: &str = "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea";
+const SYNTHESIS_CHECKING: &str =
+    "/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea";
+
+/// One `.json` fixture directory.
+fn fixture(dir: &str) -> PathBuf {
+    fixtures().join(dir)
+}
+
+/// A connector replaying `dirs` over HTTP, with the given scripted browser.
+fn connector_with(dirs: &[&str], browser: BrowserClient) -> (BanquePostale, HttpClient) {
+    let paths: Vec<PathBuf> = dirs.iter().map(|dir| fixture(dir)).collect();
     let (env, http) = replay_env(&paths, day());
-    (BanquePostale::new(env), http)
+    (BanquePostale::new(env.with_browser(browser)), http)
 }
 
 fn credentials() -> CredentialSet {
-    CredentialSet::new()
-        .with("username", "jane.doe")
-        .with("code", "123456")
+    CredentialSet::new().with("username", "jane.doe")
 }
 
 /// A saved session, as the connector writes it: cookies and nothing else.
@@ -61,17 +75,56 @@ fn req(method: Method, path: &str) -> RequestSummary {
     }
 }
 
-const SYNTHESIS_CHECKING: &str =
-    "/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea";
-const SYNTHESIS_SAVINGS: &str =
-    "/voscomptes/canalXHTML/comptesCommun/synthese_ep/afficheSyntheseEP-synthese_ep.ea";
-const CHECKING_STATEMENT: &str = "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea";
-const SAVINGS_STATEMENT: &str = "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea";
+fn done() -> ScriptedRun {
+    ScriptedRun::Ok(vec![None])
+}
+
+fn timeout() -> ScriptedRun {
+    ScriptedRun::Fail {
+        op_index: 0,
+        failure: ActionFailure::Timeout,
+    }
+}
+
+/// The login-ok keypad, in on-screen order: the labels are shuffled per load.
+const KEYPAD: [&str; 10] = ["2", "7", "0", "4", "9", "1", "8", "5", "3", "6"];
+
+fn keypad_output() -> ScriptedRun {
+    ScriptedRun::Ok(KEYPAD.iter().map(|key| Some((*key).to_owned())).collect())
+}
+
+/// The runs every browser login starts with: entry, identifier, keypad.
+fn opening_runs() -> Vec<ScriptedRun> {
+    vec![
+        done(), // goto the entry point
+        done(), // wait for the identifier field
+        done(), // fill the identifier
+        done(), // the keypad is already there
+        keypad_output(),
+    ]
+}
+
+/// A scripted browser whose page is `url`.
+fn browser(runs: Vec<ScriptedRun>, url: &str) -> BrowserClient {
+    ScriptedBrowser::new(runs, url, &[("LBPSESSION", "CANARY-7f3a9c", HOST)]).client()
+}
+
+/// The positions that type "123456" on [`KEYPAD`].
+fn positions() -> Vec<u8> {
+    // 1 -> index 5, 2 -> 0, 3 -> 8, 4 -> 3, 5 -> 7, 6 -> 9.
+    vec![5, 0, 8, 3, 7, 9]
+}
 
 #[test]
 fn full_replay() {
-    let (bank, http) = connector(&["login-ok"]);
-    let io = ScriptedInteraction::new(vec![]);
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6])); // the six keypad clicks
+        runs.push(done()); // Se connecter
+        runs
+    };
+    let (bank, http) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     let run = block_on(full_sync(
         &bank,
         &interactive(&io, credentials()),
@@ -79,7 +132,14 @@ fn full_replay() {
         since(),
     ))
     .expect("sync succeeds");
-    assert_eq!(io.count(), 0, "a trusted device asks for no approval");
+    assert_eq!(
+        io.challenges(),
+        [Challenge::Keypad {
+            label: "Tap your six-digit code on the La Banque Postale keypad".to_owned(),
+            keys: KEYPAD.iter().map(|key| (*key).to_owned()).collect(),
+            columns: 5,
+        }]
+    );
 
     assert_eq!(run.accounts.len(), 3);
     let checking = &run.accounts[0];
@@ -116,72 +176,130 @@ fn full_replay() {
     let savings_rows = &run.transactions[&account("00000000002")];
     assert_eq!(savings_rows.len(), 2);
     assert_eq!(savings_rows[0].amount_minor, 1_240);
-    let lep_rows = &run.transactions[&account("00000000003")];
-    assert_eq!(lep_rows.len(), 1);
+    assert_eq!(run.transactions[&account("00000000003")].len(), 1);
 
     assert_eq!(
         http.requests(),
         vec![
-            req(Method::Get, "/voscomptes/canalXHTML/identif.ea"),
-            req(Method::Get, "/wsost/OstBrokerWeb/loginform"),
-            req(Method::Post, "/wsost/OstBrokerWeb/auth"),
-            req(Method::Get, "/voscomptes/canalXHTML/identif.ea"),
             req(Method::Get, SYNTHESIS_CHECKING),
-            req(Method::Get, SYNTHESIS_CHECKING),
-            req(Method::Get, SYNTHESIS_SAVINGS),
+            req(
+                Method::Get,
+                "/voscomptes/canalXHTML/comptesCommun/synthese_ep/afficheSyntheseEP-synthese_ep.ea"
+            ),
             req(Method::Get, CHECKING_STATEMENT),
             req(Method::Get, CHECKING_STATEMENT),
             req(Method::Get, SAVINGS_STATEMENT),
             req(Method::Get, SAVINGS_STATEMENT),
         ],
-        "one login, two synthesis reads, then each statement page once"
+        "the browser does the login; only data pages go over HTTP"
     );
+}
+
+#[test]
+fn a_continu_button_reveals_the_keypad() {
+    let runs = vec![
+        done(),                         // goto
+        done(),                         // wait for the identifier
+        done(),                         // fill
+        timeout(),                      // the keypad is not there yet
+        done(),                         // click Continuer
+        done(),                         // the keypad appears
+        keypad_output(),                // its labels
+        ScriptedRun::Ok(vec![None; 6]), // clicks
+        done(),                         // Se connecter
+    ];
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
 }
 
 #[test]
 fn the_mobile_approval_is_requested_and_closes_by_itself() {
-    let (bank, http) = connector(&["login-ok", "challenge"]);
-    // The user never clicks: the bank's approval must end the login.
-    let io = ScriptedInteraction::new(vec![Scripted::Wait]);
-    let outcome = block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6])); // clicks
+        runs.push(done()); // Se connecter
+        runs.push(timeout()); // not logged in yet
+        runs.push(timeout()); // no approval screen yet
+        runs.push(done()); // the security notice
+        runs.push(done()); // its Continuer click sends the push
+        runs.push(timeout()); // still waiting
+        runs.push(done()); // logged in
+        runs
+    };
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, LOGIN_URL));
+    // The user taps the keypad, then never clicks in the app: the bank's
+    // approval must end the login on its own.
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions()), Scripted::Wait]);
+    block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+    let challenges = io.challenges();
+    assert_eq!(challenges.len(), 2);
+    assert!(matches!(challenges[0], Challenge::Keypad { .. }));
     assert_eq!(
-        io.challenges(),
-        [Challenge::AppValidation {
+        challenges[1],
+        Challenge::AppValidation {
             label: "Confirm the login in the La Banque Postale app".to_owned()
-        }]
-    );
-    assert_session_has_no_credentials(&outcome.session, &manifest());
-    assert_eq!(
-        http.requests()
-            .into_iter()
-            .filter(|request| request.method == Method::Post)
-            .count(),
-        1,
-        "the authentication POST is never replayed"
-    );
-    assert_eq!(
-        http.request_count(),
-        8,
-        "entry, form, one POST, notice, waiting page, two polls and the landing page"
+        }
     );
 }
 
 #[test]
-fn a_refused_approval_times_out() {
-    let (bank, _) = connector(&["login-ok", "refused"]);
-    let io = ScriptedInteraction::new(vec![Scripted::Wait]);
+fn a_refused_login_is_an_authentication_failure() {
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6]));
+        runs.push(done());
+        runs.push(timeout()); // the probe for a logged-in page
+        runs
+    };
+    let (bank, _) = connector_with(
+        &["login-ok"],
+        browser(runs, &format!("{LOGIN_URL}/message/0x132120c8")),
+    );
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     let error = block_on(bank.login(&interactive(&io, credentials()), None))
         .map(|_| ())
-        .expect_err("the bank never approved");
-    assert_eq!(error, ConnectorError::ChallengeTimeout);
+        .expect_err("the bank refused the password");
+    assert_eq!(error, ConnectorError::AuthFailed);
 }
 
 #[test]
-fn a_user_cancelling_the_dialog_cancels_the_login() {
-    let (bank, _) = connector(&["login-ok", "challenge"]);
-    let io = ScriptedInteraction::new(vec![Scripted::Fail(
-        solde_connector_sdk::InteractionError::Cancelled,
-    )]);
+fn a_keypad_that_changed_is_broken() {
+    let runs = vec![
+        done(),
+        done(),
+        done(),
+        done(),
+        ScriptedRun::Ok(
+            ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+                .iter()
+                .map(|key| Some((*key).to_owned()))
+                .collect(),
+        ),
+    ];
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    let error = block_on(bank.login(&interactive(&io, credentials()), None))
+        .map(|_| ())
+        .expect_err("a repeated digit is a format change");
+    assert!(matches!(error, ConnectorError::Broken { .. }));
+}
+
+#[test]
+fn a_keypad_answer_of_the_wrong_shape_is_broken() {
+    let runs = opening_runs();
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(vec![1, 2, 3])]);
+    let error = block_on(bank.login(&interactive(&io, credentials()), None))
+        .map(|_| ())
+        .expect_err("three positions are not a code");
+    assert!(matches!(error, ConnectorError::Broken { .. }));
+}
+
+#[test]
+fn a_cancelled_keypad_challenge_cancels_the_login() {
+    let (bank, _) = connector_with(&["login-ok"], browser(opening_runs(), SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Fail(InteractionError::Cancelled)]);
     let error = block_on(bank.login(&interactive(&io, credentials()), None))
         .map(|_| ())
         .expect_err("the user cancelled");
@@ -189,84 +307,21 @@ fn a_user_cancelling_the_dialog_cancels_the_login() {
 }
 
 #[test]
-fn wrong_credentials_are_never_reposted() {
-    let (bank, http) = connector(&["login-ok", "auth-failed"]);
-    let io = ScriptedInteraction::new(vec![]);
+fn a_missing_browser_helper_fails_the_login_cleanly() {
+    let (env, _) = replay_env(&[fixture("login-ok")], day());
+    let bank = BanquePostale::new(env);
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     let error = block_on(bank.login(&interactive(&io, credentials()), None))
         .map(|_| ())
-        .expect_err("the form was re-rendered");
-    assert_eq!(error, ConnectorError::AuthFailed);
-    assert_eq!(
-        http.requests()
-            .into_iter()
-            .filter(|request| request.method == Method::Post)
-            .count(),
-        1
-    );
-}
-
-#[test]
-fn a_refused_login_parameter_is_an_authentication_failure() {
-    let (bank, _) = connector(&["login-ok", "auth-param-refused"]);
-    let io = ScriptedInteraction::new(vec![]);
-    let error = block_on(bank.login(&interactive(&io, credentials()), None))
-        .map(|_| ())
-        .expect_err("the bank refused the login");
-    assert_eq!(error, ConnectorError::AuthFailed);
-}
-
-#[test]
-fn an_unknown_login_parameter_is_an_upstream_error() {
-    let (bank, _) = connector(&["login-ok", "auth-param-other"]);
-    let io = ScriptedInteraction::new(vec![]);
-    let error = block_on(bank.login(&interactive(&io, credentials()), None))
-        .map(|_| ())
-        .expect_err("the bank refused without judging the credentials");
-    assert!(
-        matches!(error, ConnectorError::Network(_)),
-        "a WAF/SSO refusal is never AuthFailed: {error:?}"
-    );
-}
-
-#[test]
-fn a_blocked_entry_point_never_sends_credentials() {
-    let (bank, http) = connector(&["login-ok", "entry-blocked"]);
-    let io = ScriptedInteraction::new(vec![]);
-    let error = block_on(bank.login(&interactive(&io, credentials()), None))
-        .map(|_| ())
-        .expect_err("the entry point refused access");
-    assert!(matches!(error, ConnectorError::Network(_)));
-    assert_eq!(
-        http.requests(),
-        vec![req(Method::Get, "/voscomptes/canalXHTML/identif.ea")],
-        "no form was read, no POST was sent"
-    );
-}
-
-#[test]
-fn a_malformed_code_fails_before_the_post() {
-    let (bank, http) = connector(&["login-ok"]);
-    let io = ScriptedInteraction::new(vec![]);
-    let credentials = CredentialSet::new()
-        .with("username", "jane.doe")
-        .with("code", "12ab56");
-    let error = block_on(bank.login(&interactive(&io, credentials), None))
-        .map(|_| ())
-        .expect_err("a non-numeric code never authenticates");
-    assert_eq!(error, ConnectorError::AuthFailed);
-    assert_eq!(
-        http.requests(),
-        vec![
-            req(Method::Get, "/voscomptes/canalXHTML/identif.ea"),
-            req(Method::Get, "/wsost/OstBrokerWeb/loginform"),
-        ],
-        "the login POST must never be replayed with a code that cannot work"
-    );
+        .expect_err("no browser");
+    assert!(matches!(error, ConnectorError::Broken { .. }));
+    assert_eq!(io.count(), 0, "nothing was asked");
 }
 
 #[test]
 fn a_dead_session_is_reported() {
-    let (bank, http) = connector(&["login-ok", "expired"]);
+    let (env, http) = replay_env(&[fixture("login-ok"), fixture("expired")], day());
+    let bank = BanquePostale::new(env);
     let error = block_on(bank.accounts(&saved_session())).expect_err("the session is dead");
     assert_eq!(error, ConnectorError::SessionExpired);
     assert_eq!(http.requests(), vec![req(Method::Get, SYNTHESIS_CHECKING)]);
@@ -274,14 +329,16 @@ fn a_dead_session_is_reported() {
 
 #[test]
 fn a_dead_session_that_renders_the_login_form_is_reported() {
-    let (bank, _) = connector(&["login-ok", "expired-form"]);
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("expired-form")], day());
+    let bank = BanquePostale::new(env);
     let error = block_on(bank.accounts(&saved_session())).expect_err("the session is dead");
     assert_eq!(error, ConnectorError::SessionExpired);
 }
 
 #[test]
 fn a_server_error_is_retried_once_then_reported() {
-    let (bank, http) = connector(&["login-ok", "server-error"]);
+    let (env, http) = replay_env(&[fixture("login-ok"), fixture("server-error")], day());
+    let bank = BanquePostale::new(env);
     let error = block_on(bank.accounts(&saved_session())).expect_err("the bank stays down");
     assert!(matches!(error, ConnectorError::Network(_)));
     assert_eq!(
@@ -296,38 +353,31 @@ fn a_server_error_is_retried_once_then_reported() {
 
 #[test]
 fn the_savings_statement_falls_back_to_its_frame() {
-    let (bank, _) = connector(&["login-ok", "savings-fallback"]);
-    let io = ScriptedInteraction::new(vec![]);
-    let run = block_on(full_sync(
-        &bank,
-        &interactive(&io, credentials()),
-        None,
-        since(),
-    ))
-    .expect("sync succeeds");
-    let savings = &run.transactions[&account("00000000002")];
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("savings-fallback")], day());
+    let bank = BanquePostale::new(env);
+    let session = saved_session();
+    block_on(bank.accounts(&session)).expect("accounts");
+    let savings = block_on(bank.transactions(&session, &account("00000000002"), since()))
+        .expect("statements");
     assert_eq!(savings.len(), 2);
     assert_eq!(savings[0].label, "INTEREST PAYMENT");
 }
 
 #[test]
 fn an_explicit_empty_message_reads_as_no_transactions() {
-    let (bank, _) = connector(&["login-ok", "empty-history"]);
-    let io = ScriptedInteraction::new(vec![]);
-    let run = block_on(full_sync(
-        &bank,
-        &interactive(&io, credentials()),
-        None,
-        since(),
-    ))
-    .expect("sync succeeds");
-    assert!(run.transactions[&account("00000000001")].is_empty());
-    assert_eq!(run.transactions[&account("00000000002")].len(), 2);
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("empty-history")], day());
+    let bank = BanquePostale::new(env);
+    let session = saved_session();
+    block_on(bank.accounts(&session)).expect("accounts");
+    let checking = block_on(bank.transactions(&session, &account("00000000001"), since()))
+        .expect("statements");
+    assert!(checking.is_empty());
 }
 
 #[test]
 fn a_cardless_synthesis_is_never_an_empty_account_list() {
-    let (bank, _) = connector(&["login-ok", "cardless-synthesis"]);
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("cardless-synthesis")], day());
+    let bank = BanquePostale::new(env);
     let error = block_on(bank.accounts(&saved_session())).expect_err("a maintenance page");
     assert!(
         matches!(error, ConnectorError::Broken { .. }),
@@ -337,14 +387,16 @@ fn a_cardless_synthesis_is_never_an_empty_account_list() {
 
 #[test]
 fn an_unknown_product_is_never_a_skipped_account() {
-    let (bank, _) = connector(&["login-ok", "unknown-product"]);
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("unknown-product")], day());
+    let bank = BanquePostale::new(env);
     let error = block_on(bank.accounts(&saved_session())).expect_err("Compte Titres");
     assert!(matches!(error, ConnectorError::Broken { .. }));
 }
 
 #[test]
 fn an_unattended_login_without_a_session_sends_nothing() {
-    let (bank, http) = connector(&["login-ok"]);
+    let (env, http) = replay_env(&[fixture("login-ok")], day());
+    let bank = BanquePostale::new(env);
     let report = block_on(login_unattended(&bank, &http, None));
     assert_eq!(
         report.result.as_ref().err().cloned(),
@@ -355,7 +407,8 @@ fn an_unattended_login_without_a_session_sends_nothing() {
 
 #[test]
 fn an_unattended_login_stops_when_the_session_is_dead() {
-    let (bank, http) = connector(&["login-ok", "expired"]);
+    let (env, http) = replay_env(&[fixture("login-ok"), fixture("expired")], day());
+    let bank = BanquePostale::new(env);
     let report = block_on(login_unattended(&bank, &http, Some(saved_session())));
     assert_eq!(
         report.result.as_ref().err().cloned(),
@@ -371,7 +424,8 @@ fn an_unattended_login_stops_when_the_session_is_dead() {
 
 #[test]
 fn an_unreadable_session_blob_asks_for_a_login() {
-    let (bank, http) = connector(&["login-ok"]);
+    let (env, http) = replay_env(&[fixture("login-ok")], day());
+    let bank = BanquePostale::new(env);
     let garbage = SessionBlob::new(b"not json".to_vec());
     let report = block_on(login_unattended(&bank, &http, Some(garbage)));
     assert_eq!(
@@ -384,8 +438,14 @@ fn an_unreadable_session_blob_asks_for_a_login() {
 #[test]
 fn the_same_fixtures_give_the_same_ids() {
     let run = || {
-        let (bank, _) = connector(&["login-ok"]);
-        let io = ScriptedInteraction::new(vec![]);
+        let runs = {
+            let mut runs = opening_runs();
+            runs.push(ScriptedRun::Ok(vec![None; 6]));
+            runs.push(done());
+            runs
+        };
+        let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+        let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
         block_on(full_sync(
             &bank,
             &interactive(&io, credentials()),
@@ -400,40 +460,60 @@ fn the_same_fixtures_give_the_same_ids() {
 #[test]
 fn login_secrets_never_reach_the_logs_or_the_session() {
     // A real login keeps no credential in the session it returns.
-    let (bank, _) = connector(&["login-ok"]);
-    let io = ScriptedInteraction::new(vec![]);
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6]));
+        runs.push(done());
+        runs
+    };
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     let outcome = block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
     assert_session_has_no_credentials(&outcome.session, &manifest());
 
-    // A login attempted with canary credentials fails (the code is not six
-    // digits), and neither the error nor the logs carry them. This is the
-    // equivalent of `check_session_holds_no_credentials` for a login that
-    // must judge the stored code before sending it.
-    let (bank, _) = connector(&["login-ok"]);
+    // A login attempted with canary credentials: the identifier travels to the
+    // browser, never into the session or the logs.
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6]));
+        runs.push(done());
+        runs
+    };
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
     let credentials = canary_credentials(&manifest());
     let (result, logs) = capture_logs(|| {
-        let io = ScriptedInteraction::new(vec![]);
-        block_on(bank.login(&interactive(&io, credentials), None))
+        let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+        let outcome = block_on(bank.login(&interactive(&io, credentials), None));
+        // One data read, so the capture always holds the SDK's request lines.
+        if let Ok(outcome) = &outcome {
+            let _ = block_on(bank.accounts(&outcome.session));
+        }
+        outcome
     });
-    let error = result
-        .map(|_| ())
-        .expect_err("canary credentials never authenticate");
-    assert_eq!(error, ConnectorError::AuthFailed);
-    assert_no_canary(&format!("{error} {error:?}"), "the error");
+    let outcome = result.expect("the scripted login succeeds");
+    assert_session_has_no_credentials(&outcome.session, &manifest());
     assert_no_canary(&logs, "logs");
 }
 
 /// Run against a real account, on your machine only:
-/// `SOLDE_LIVE_USERNAME=... SOLDE_LIVE_CODE=... cargo test -p solde-connector-banque-postale -- --ignored live`.
-/// The code is the six-digit keypad code. Never commit credentials or raw
+/// `SOLDE_LIVE_USERNAME=... cargo test -p solde-connector-banque-postale -- --ignored live`.
+/// The six-digit code is never stored: the test only starts the login and
+/// leaves the keypad challenge to a human. Never commit credentials or raw
 /// recordings; `testkit::record_env` writes outside the repository.
 #[test]
-#[ignore = "needs a real account and network"]
+#[ignore = "needs a real account, the browser helper and network"]
 fn live_against_your_own_account() {
     let Some(credentials) = live_credentials(&manifest(), "SOLDE_LIVE") else {
         return;
     };
-    let bank = BanquePostale::new(live_env(Tz::Europe__Paris));
+    let browser = match live_browser() {
+        Some(browser) => browser,
+        None => {
+            println!("browser helper: SOLDE_BROWSER_HELPER_TOKEN is not set");
+            return;
+        }
+    };
+    let bank = BanquePostale::new(live_env(Tz::Europe__Paris).with_browser(browser));
     let io = ScriptedInteraction::new(vec![Scripted::Wait]);
     let result = block_on(bank.login(&interactive(&io, credentials), None));
     // Report only the outcome, never data.

@@ -668,7 +668,8 @@
       "chooseFromList": "Choose from the list",
       "submit": "Connect",
       "failed": "The bank wasn’t connected",
-      "done": "{bank} connected. Solde is syncing it now."
+      "done": "{bank} connected. Solde is syncing it now.",
+      "lbpKeypad": "We will ask for your six-digit code on the La Banque Postale keypad when the first sync starts, then you approve the sign-in in the bank app."
     },
     "settings": {
       "open": "Settings",
@@ -726,7 +727,8 @@
     "intro": {
       "one_time_code": "Enter the code {bank} just sent you.",
       "app_approval": "Open the {bank} app and approve the sign-in, then come back here.",
-      "redirect": "Open {bank}’s page, consent, then paste the address it sends you back to."
+      "redirect": "Open {bank}’s page, consent, then paste the address it sends you back to.",
+      "keypad": "Tap your six digits on the {bank} keypad below."
     },
     "code": "Code",
     "address": "Address you were sent back to",
@@ -741,7 +743,12 @@
     "errors": {
       "codeRequired": "Enter the code.",
       "addressRequired": "Paste the address.",
-      "not_found": "This check isn’t waiting anymore. Sync again to get a new one."
-    }
+      "not_found": "This check isn’t waiting anymore. Sync again to get a new one.",
+      "keypadLength": "Tap your six digits first."
+    },
+    "keypadLabel": "Keypad",
+    "keypadHint": "Tap the digits of your code in order. Solde sends the tapped positions to {bank}, never the digits.",
+    "keypadClear": "Clear",
+    "keypadProgress": "{count} of 6 tapped"
   }
 }

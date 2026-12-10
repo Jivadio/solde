@@ -140,11 +140,21 @@ Each line is the connector `id`, its name, its stability and its capabilities, t
 
 Then, in the web app:
 
-1. Open **Banks**, choose **La Banque Postale**, and enter the customer identifier and the six-digit code. The code is stored sealed with the master key, like a password: it never appears in a response or a log.
-2. Start **Sync now**. On an untrusted device the bank pushes an approval to its mobile app; Solde shows the dialog and closes it once the bank reports the approval.
+1. Open **Banks**, choose **La Banque Postale**, and enter the customer identifier. The six-digit code is **not** stored: the connector asks for it on the bank's own shuffled keypad during the first sync.
+2. Start **Sync now**. Solde shows the keypad the bank sent; tap your six digits there. The positions are sent to the bank page the browser helper is driving — never the digits — and the page submits itself. On an untrusted device the bank then pushes an approval to its mobile app; Solde closes the dialog once the bank reports it.
 3. The accounts and their statements arrive. The bank's session is short-lived and idle-based, so a later sync usually needs **Sync now** again: a scheduled sync stops as *action required* instead of logging in by itself, and never sends a push.
 
-For now the connector reads the bank's pages over plain HTTP and does not drive a browser (see [`docs/connectors/banque-postale/acceptance.md`](connectors/banque-postale/acceptance.md)). If the bank refuses that login, the sync ends with a `network` or `broken` error that names no account data; that outcome is exactly what the acceptance checklist asks you to record.
+The login needs the **browser helper**: the bank's anti-fraud scripts set a device fingerprint no plain HTTP client can reproduce. Start it with the `browser` profile and a token (32 characters or more):
+
+```sh
+SOLDE_BROWSER_HELPER_TOKEN="$(openssl rand -hex 24)" \
+  docker compose --profile browser up -d
+# SQLite variant:
+SOLDE_BROWSER_HELPER_TOKEN="$(openssl rand -hex 24)" \
+  docker compose -f compose.sqlite.yaml --profile browser up -d
+```
+
+Put that token in `.env` so the server and the helper share it on every start. The helper shares the server's network namespace and is not published anywhere. Without it, the La Banque Postale login fails with a clear error (every other bank keeps working); see [`docs/connectors/banque-postale/acceptance.md`](connectors/banque-postale/acceptance.md) for the supported and unsupported authentication screens.
 
 To follow the requests Solde makes to the bank while testing, add this to `.env` and restart:
 
@@ -152,7 +162,7 @@ To follow the requests Solde makes to the bank while testing, add this to `.env`
 RUST_LOG=solde_connector_sdk=debug,solde_sync=debug
 ```
 
-Only paths, hosts and statuses are logged: query strings (account numbers) and credentials are not.
+Only paths, hosts and statuses are logged: query strings (account numbers), credentials and keypad positions are not.
 
 ### PostgreSQL on another machine
 

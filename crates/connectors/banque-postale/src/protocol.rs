@@ -12,12 +12,17 @@ use solde_connector_sdk::http::Url;
 /// The documents origin.
 pub const ORIGIN: &str = "https://voscomptesenligne.labanquepostale.fr";
 
+/// The host the browser session's cookies are read for.
+pub const HOST: &str = "voscomptesenligne.labanquepostale.fr";
+
 /// The only supported entry point: it sets the WAF/SSO cookies and redirects
 /// to the login form (§ 1).
 pub const ENTRY: &str = "/voscomptes/canalXHTML/identif.ea?origin=particuliers";
 
-/// The authentication POST target, when the form does not name one (§ 3).
-pub const AUTH: &str = "/wsost/OstBrokerWeb/auth";
+/// The absolute entry URL the browser opens.
+pub fn entry_url() -> String {
+    format!("{ORIGIN}{ENTRY}")
+}
 
 /// The checking accounts synthesis (§ 8).
 pub const SYNTHESIS_CHECKING: &str =

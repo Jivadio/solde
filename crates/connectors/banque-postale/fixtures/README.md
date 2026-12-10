@@ -31,8 +31,10 @@ Two ways to combine the directories:
   not inherit the base (a re-login starts from a dead session).
 
 The session cookie in the entry and auth responses holds the test canary
-`CANARY-7f3a9c`, so the connector tests assert it never reaches the logs (the
-check lives in `connector-sdk/testkit`; the La Banque Postale test uses it).
+`CANARY-7f3a9c`. The connector now logs in through the browser helper, so the
+login fixtures (`01`–`03`, and the notice/waiting pages) are no longer played:
+they document the flow, and the tests replay the scripted browser instead. The
+cookie canary is still asserted against the session and the logs.
 
 `cargo xtask fixtures-scrub-check` must stay green on this directory. The raw
 captures these fixtures were modelled on are kept off-repo.

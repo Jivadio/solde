@@ -1,15 +1,15 @@
 # La Banque Postale — bank protocol
 
-*Status: implemented by T5 over plain HTTP; live validation pending. Provenance:
-derived from the author's reference implementation (`lbp-auth` sidecar) live
-runs and its captured markup, rewritten here in our own words — no code copied.
-The browser-driven login path is live-validated by the author; the maintainer's
-live run is still pending, and the pure-HTTP approval polling variant (§ 4,
-variant B) is not live-validated. T5 implemented the flow over plain HTTP —
-the path the T2 fixtures replay — and did **not** implement the browser-driven
-login of § 5; a real account may refuse it through the anti-fraud fingerprint
-(see `acceptance.md`). No real credentials, identifiers, or account data appear
-in this document; all values are placeholders or structural descriptions.*
+*Status: implemented; live validation pending. Provenance: derived from the
+author's reference implementation (`lbp-auth` sidecar) live runs and its
+captured markup, rewritten here in our own words — no code copied. The
+browser-driven login path is live-validated by the author; the maintainer's
+live run is still pending, and the HTTP-polling approval variant (§ 4, variant B)
+is not live-validated. The connector drives the login in the browser helper,
+shows the keypad the bank currently sends, submits the clicked positions through
+the page itself, and then reads the data pages over HTTP. No real credentials,
+identifiers, or account data appear in this document; all values are
+placeholders or structural descriptions.*
 
 This document is the T1 deliverable: it must be sufficient for someone else to
 implement the `solde-connector-banque-postale` crate without any other source.
@@ -69,14 +69,13 @@ The form carries:
 - **Anti-fraud fingerprint**: page scripts set a device fingerprint field
   (`iscdName`). A plain HTTP client cannot reproduce it (see § 5).
 
-The keypad model: the six-digit code is a **credential**, entered once by the
-user and stored encrypted by Solde (a secret field in the connector
-manifest). At login time the connector reads the ten shuffled text labels,
-maps each digit of the stored code to its on-screen position itself, and
-submits the positions. No keypad challenge is posed to the user: the only
-`Interaction` challenge in this flow is the mobile approval (`AppValidation`).
-Labels and positions together reveal the code, so both are sensitive — never
-logged, echoed or persisted. Only the encrypted cookie session is kept.
+The keypad model: the six-digit code is **not stored**. The connector shows the
+owner the keypad the page currently sends (a typed `Keypad` challenge: the ten
+labels and the column count) and receives the **clicked positions** back. The
+connector then clicks those positions in the browser page, whose own script
+writes them into `password` and submits the form. Neither the digits nor the
+positions are logged, echoed or persisted; only the cookie session is kept.
+Labels and positions together reveal the code, so both are sensitive.
 
 ## 3. Authentication POST
 
@@ -160,14 +159,13 @@ Rule for the connector (see also `writing-a-connector.md`): open a browser
 session for the login, capture the cookies/tokens, close the browser, then
 continue **in pure HTTP**. The browser is never used for data reads.
 
-**What T5 implements today.** The connector follows the form over plain HTTP
-instead: it reads the keypad labels from the served HTML, maps the stored code
-to the positions itself, and posts them. That is the flow the T2 fixtures
-replay, and the only one the offline tests can exercise. The browser-helper
-cannot import a cookie jar, so a browser login would be untrusted on every sync
-and push every time; the fingerprint is the open question. If live validation
-shows the bank refuses the HTTP login, the browser path above becomes the next
-task, and the two paths must not both exist silently.
+**What the connector implements.** The login runs in the browser helper: it
+opens the entry point, fills the identifier, asks the owner to tap the code on
+the keypad the page currently shows (only the clicked positions travel back),
+lets the page's own script build the submit, clicks the security notice when the
+bank shows one, and waits for the mobile approval. Only the resulting cookie jar
+leaves the browser; every data read then uses plain HTTP (§ 8). There is no
+plain-HTTP login path in the connector.
 
 ## 6. OTP / push triggers
 
@@ -331,10 +329,10 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
   (untrusted); `status` = `Booked` (§ 10).
 - `positions()`: unsupported — the bank exposes no investment positions on
   these pages (return `Unsupported`).
-- Login challenges: the mobile approval maps to `Challenge::AppValidation` —
-  the only challenge in this flow. No keypad challenge is needed (the code is
-  a stored credential, § 2). In `Unattended` mode every challenge resolves to
-  « not allowed ».
+- Login challenges: the shuffled keypad maps to `Challenge::Keypad` (the keys
+  and column count; the answer is the six clicked positions), and the mobile
+  approval to `Challenge::AppValidation`. In `Unattended` mode every challenge
+  resolves to « not allowed ».
 
 ## 13. Known limits
 
@@ -363,31 +361,35 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 
 What `crates/connectors/banque-postale` actually does, where it had to choose:
 
-- **Login transport.** The entry, the form, the keypad and the one
-  authentication POST run over the SDK `HttpClient`, not a browser (see § 5).
-  The form's `action` and every `Location`/`href` are resolved on the bank
-  origin only; a redirect chain is capped at six hops.
-- **Keypad.** The ten digit labels are read from the form's `type="button"`
-  controls; the stored six-digit code is mapped to one decimal digit per DOM
-  position and posted as `password`. A code that is not six digits, or a
-  keypad that is not a permutation of `0`–`9`, fails as `AuthFailed` /
-  `Broken` before the POST.
-- **Authentication POST.** Sent once, never retried. `401`/`403` or a `200`
-  that re-renders the login form is `AuthFailed`;
-  `message.html?param=0x132120c8` is `AuthFailed`, `param=AuthentInfoAF` starts
-  § 4 and any other `param` is `Network`; `5xx` is `Network`. The redirect
-  target decides, never the body text alone.
-- **Approval.** The `Continuer` GET carries `triggers_sca()` and is the only
-  push trigger. The wait polls `PPH + URL_AF_POLLING` every three seconds, for
-  fifty attempts; `200`/`5xx` keep waiting, `401`/`403` or a redirect to
-  `message.html` is `ChallengeTimeout`, `404` is `Broken`. A `302` to a session
-  page is followed once and must land on a synthesis page. When the user
-  answers the dialog first, the bank's polling remains the authority.
+- **Login transport.** The login runs in the browser helper, which the sync
+  engine hands to the connector through `ConnectorEnv`. Without a helper the
+  login fails with a clear error; it never falls back to a plain-HTTP login.
+  Data pages keep using the SDK `HttpClient` with the browser's cookie jar.
+- **Identifier and keypad.** The browser opens `identif.ea`, fills the customer
+  identifier, and reveals the keypad (`#btnContinuer button`) when the page
+  needs that click. The connector reads the ten on-screen labels in order and
+  raises a typed keypad challenge: the owner taps the digits, and the answer is
+  the six clicked positions. The page's own script writes those positions into
+  its `password` field; the connector never sends digits and never stores them.
+- **Keypad integrity.** Ten distinct single-digit labels or `Broken`; six
+  positions in `0..=9` or `Broken`. A changed order between two reads is caught
+  by the page's own submit, not guessed.
+- **Submit and classification.** `#btnConfirmer` submits once, never retried.
+  The connector then polls the page: a synthesis URL or the signed-in marker is
+  success, a re-rendered `formAccesCompte` is `AuthFailed`, the bank's
+  `message` pages are classified on their `param` (`0x132120c8` is
+  `AuthFailed`, any other refusal is `Network`), and an unsupported strong-auth
+  screen (SMS, Certicode Plus, a new keypad) is `Broken`.
+- **Approval.** The security notice's `Continuer` is the only push trigger:
+  the connector clicks it once (the SPA's notice button, or the old page's
+  `#back-link`) and then waits for the signed-in page while raising
+  `AppValidation`. The bank stays the authority; a message page during the wait
+  is `ChallengeTimeout`.
 - **Session.** The blob is the cookie jar and nothing else
   (`{"cookies":{...}}`); `valid_until` is announced as ten minutes. A saved jar
   is probed with the checking synthesis page before use; a redirect to the
   login form, or a page that renders it, is `SessionExpired`. Unattended mode
-  stops there with `ScaRequired`.
+  stops there with `ScaRequired` and never opens the bank's page.
 - **Reads.** One idempotent retry on a `502`-class status or a transport error,
   never on a login step. `404` is reported apart so the savings `init` endpoint
   can fall back to its `frame` page; any other `4xx` is `Broken`.
@@ -400,3 +402,6 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   marker is mandatory. Rows carry no id: the SDK synthesizes them over complete
   booking days. Pagination follows a `page=` link on the same endpoint, strictly
   increasing, at most ten pages.
+- **Scope.** Checking accounts and the regulated savings products of § 9. Cards
+  and loans, which the bank also shows, are not imported yet: an unknown
+  product on a synthesis page is `Broken`, never a skipped account.

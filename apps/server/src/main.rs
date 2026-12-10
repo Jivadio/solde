@@ -178,7 +178,7 @@ async fn run(
         store.clone(),
         master_key,
         1,
-        std::sync::Arc::new(solde_sync::RegistryConnectors::new()),
+        std::sync::Arc::new(solde_sync::RegistryConnectors::new().with_browser_from_env()),
         solde_sync::SyncConfig {
             public_url: config.public_url.clone(),
             ..solde_sync::SyncConfig::default()

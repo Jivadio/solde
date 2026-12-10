@@ -58,6 +58,23 @@ impl Session {
         Ok(SessionBlob::new(bytes))
     }
 
+    /// A session read from a browser's `cookie` header value (`a=b; c=d`).
+    /// Values may contain `=`: only the first one separates the pair.
+    pub fn from_header(header: &str) -> Self {
+        let cookies = header
+            .split(';')
+            .filter_map(|pair| {
+                let (name, value) = pair.trim().split_once('=')?;
+                let name = name.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                Some((name.to_owned(), SecretString::new(value.to_owned())))
+            })
+            .collect();
+        Self { cookies }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.cookies.is_empty()
     }

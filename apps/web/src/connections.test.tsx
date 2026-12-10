@@ -1055,6 +1055,37 @@ describe('2FA dialog', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows the bank keypad and sends the clicked positions', async () => {
+    const user = userEvent.setup();
+    const keypad: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e2',
+      connection_id: CONNECTION.id,
+      kind: 'keypad',
+      url: null,
+      keypad: {
+        keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'],
+        columns: 5,
+      },
+    };
+    const { state } = installFakeApi(
+      signedIn({ connections: [fakeConnection({ challenge: keypad })] }),
+    );
+    renderApp('/connections');
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Fake Bank asks for a security check',
+    });
+    const send = within(dialog).getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    // Type 1-2-3-4-5-6 on that shuffled keypad: the positions are
+    // 5, 0, 8, 3, 7, 9, and only those travel to the server.
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    expect(send).toBeEnabled();
+    await user.click(send);
+    await waitFor(() => expect(state.answers).toEqual(['508379']));
+  });
+
   it('closes on expiry and asks for action', async () => {
     const stream = installFakeEventSource();
     const { state } = installFakeApi(

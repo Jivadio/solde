@@ -477,8 +477,10 @@ impl BrowserClient {
             })?,
             Err(_) => DEFAULT_PORT,
         };
-        let token =
-            std::env::var("SOLDE_BROWSER_HELPER_TOKEN").map_err(|_| BrowserError::Unauthorized)?;
+        let token = std::env::var("SOLDE_BROWSER_HELPER_TOKEN")
+            .ok()
+            .filter(|token| !token.trim().is_empty())
+            .ok_or(BrowserError::Unauthorized)?;
         let base = Url::parse(&format!("http://127.0.0.1:{port}/"))
             .map_err(|_| BrowserError::Protocol("invalid helper URL".to_owned()))?;
         Self::new(base, SecretString::new(token))

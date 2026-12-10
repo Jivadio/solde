@@ -8,6 +8,7 @@
 // of guessing a form that would not match what its connector expects. A new
 // connector that needs no step of its own declares `generic`.
 import type { ComponentType } from 'react';
+import { BanquePostaleFlow } from './banque-postale/BanquePostaleFlow';
 import { EnableBankingFlow } from './enable-banking/EnableBankingFlow';
 import { FakeBankFlow } from './fake-bank/FakeBankFlow';
 import { GenericFlow } from './GenericFlow';
@@ -22,6 +23,9 @@ const FLOWS: Readonly<Record<string, ComponentType<ConnectionFlowProps>>> = {
   'enable-banking': EnableBankingFlow,
   // Normalises the mobile number and keeps the security check in the dialog.
   'trade-republic': TradeRepublicFlow,
+  // Identifier only; the six-digit code is asked on the bank's keypad during
+  // the first sync, then the mobile approval follows.
+  'banque-postale': BanquePostaleFlow,
   // No step of its own yet: the declared fields alone.
   generic: GenericFlow,
 };

@@ -4,10 +4,11 @@ Issue #57 is done when the offline checks pass **and** the owner has run the
 connector against their own account. Until then the connector stays
 `Experimental` and must not be described as validated.
 
-The connector currently speaks the bank's pages over plain HTTP, which is what
-the T2 fixtures model. The browser-driven login of protocol § 5 is not
-implemented yet (see "Known gaps"); a real account may therefore refuse the
-login through its anti-fraud fingerprint.
+The login runs in the browser helper (the bank's anti-fraud scripts set a
+device fingerprint no plain HTTP client can reproduce): the owner taps the six
+digits on the keypad the bank currently shows, only the clicked positions travel
+back, and the page itself builds the submit. Data pages are then read over HTTP
+with the resulting session.
 
 ## AC1 — offline contract
 
@@ -15,20 +16,24 @@ Covered by `crates/connectors/banque-postale/tests/connector.rs` and the unit
 tests of `src/html.rs`, `src/data.rs`, `src/protocol.rs` and `src/session.rs`,
 against the replayed T2 fixtures (no network, fake data only):
 
-- a full sync: login, both synthesis pages, three accounts with their
-  balances, and every statement page including the paginated one;
+- a full sync through a scripted browser: entry page, identifier, the bank's
+  shuffled keypad, the clicked positions, then both synthesis pages, three
+  accounts with their balances, and every statement page including the
+  paginated one;
 - the same fixtures give the same transaction ids across runs, and legitimate
   twins (two identical card payments the same day) keep distinct ids;
 - an Unattended login with no saved session sends nothing and returns
-  `ScaRequired`; with a dead saved session it stops after the session probe;
-- a trusted-device login needs no challenge; an untrusted one raises exactly
-  one `AppValidation` and closes when the bank reports the approval;
-- a refused or cancelled approval ends as `ChallengeTimeout` or
-  `ChallengeCancelled`;
-- a refused code is never re-posted, and a malformed stored code fails before
-  the POST;
-- the wrong-code, refusal and upstream-error `message.html` parameters map to
-  `AuthFailed` and `Network` as documented;
+  `ScaRequired`; with a dead saved session it stops after the session probe and
+  never opens the bank's page;
+- a trusted-device login raises only the keypad challenge; an untrusted one
+  raises exactly one `AppValidation` after the notice click and closes when the
+  bank reports the approval;
+- a cancelled keypad challenge ends as `ChallengeCancelled`; a missing browser
+  helper fails as `Broken`, asking nothing;
+- the refusal and upstream-error `message` parameters map to `AuthFailed` and
+  `Network` as documented;
+- a keypad that is not ten distinct digits, or an answer that is not six
+  positions, is `Broken`;
 - a dead session answered with a redirect or with a re-rendered login form is
   `SessionExpired`, never `Broken`;
 - one transient `502` is retried exactly once, then reported as `Network`;
@@ -49,8 +54,11 @@ outcomes, never the data. The container recipe (rebuild, check the image lists
 `banque-postale`, connect from the Banks page, follow the connector's requests)
 is in [Trying an experimental direct connector](../self-hosting.md#trying-an-experimental-direct-connector).
 
-- [ ] Login: customer identifier and six-digit code; the code is read from the
-      shuffled keypad, never typed into Solde as positions.
+- [ ] Login: the customer identifier, then the six digits tapped on the keypad
+      the bank shows; the digits are never typed into a password field, and the
+      positions never reach the logs or the session.
+- [ ] The browser helper is running and configured (`SOLDE_BROWSER_HELPER_TOKEN`);
+      its page loads the bank's anti-fraud scripts without a login refusal.
 - [ ] An untrusted device shows exactly one `AppValidation` and the bank's push
       arrives once the challenge is raised (not before).
 - [ ] A saved session is reused until it expires (measured: a few idle
@@ -63,8 +71,8 @@ is in [Trying an experimental direct connector](../self-hosting.md#trying-an-exp
 - [ ] Identical operations on the same day are both kept, and a later sync does
       not duplicate them.
 - [ ] No restart of the login on a scheduled sync.
-- [ ] If the login is refused by the bank's anti-fraud check, record that fact:
-      it is the trigger for the browser-driven path of protocol § 5.
+- [ ] An unsupported strong-auth screen (SMS, Certicode Plus or a new keypad)
+      would fail cleanly; record it if the bank shows one.
 
 ## AC3 — seven days of scheduled syncs
 
@@ -85,12 +93,14 @@ required*. The criterion is therefore:
 
 ## Known gaps
 
-- **No browser-driven login.** Protocol § 5 requires a real browser for the
-  keypad and the anti-fraud fingerprint, and the browser-helper cannot replay a
-  cookie jar, so every browser login would be untrusted. The connector therefore
-  submits the login form over HTTP, as the fixtures model. Live validation must
-  confirm the bank accepts it; if it does not, the browser path is the next
-  task, and its request budget must stay explicit.
+- **Browser-helper required.** The login cannot run without the helper; the
+  connector fails with a clear error when none is configured. The helper is a
+  separate service (Compose profile `browser`), not part of the server image.
+- **Unsupported strong authentication.** Only the virtual keypad plus the
+  mobile approval are driven. An SMS code, Certicode Plus or a new keypad
+  screen fails as `Broken` with a generic reason, never a guessed flow.
+- **Keypad layout.** The UI lays the keys out in five columns; the API carries
+  the column count for banks that differ.
 - **Pending rows.** No pending marker was ever observed on a statement page, so
   the connector treats every row as booked and does not read
   `data-status="pending"` (protocol § 10). The `pending-day1`/`pending-day2`
@@ -102,12 +112,14 @@ required*. The criterion is therefore:
 - **Pagination is illustrative.** The `page=` link shape was never observed;
   the connector requires the same endpoint, a strictly increasing `page`
   parameter, and caps the chain.
+- **Cards and loans are out of scope.** The bank also shows them; an unknown
+  product on a synthesis page is `Broken` today. Add their mapping with the
+  domain model before listing them.
 
 ## Sign-off
 
 - [ ] AC1 green, and the connector registered and buildable.
-- [ ] AC2 green on the owner's account, or the browser gap confirmed and
-      scheduled.
+- [ ] AC2 green on the owner's account.
 - [ ] AC3's seven days observed after the pull request.
 - [ ] `docs/connectors/banque-postale/protocol.md` updated with anything the
       real account contradicts (endpoints, markers, amounts, session lifetime).

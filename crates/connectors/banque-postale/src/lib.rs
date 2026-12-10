@@ -2,29 +2,24 @@
 //! La Banque Postale direct connector (`Experimental`).
 //!
 //! La Banque Postale publishes no API. This connector speaks the web client's
-//! server-rendered pages, measured in `docs/connectors/banque-postale/protocol.md`
-//! and captured (anonymized) in `fixtures/`. The bank may change any page at
-//! any time: every failure must be clean, never a hang, and never a leak of a
-//! code, a cookie or account data.
+//! pages, measured in `docs/connectors/banque-postale/protocol.md`. The bank may
+//! change any page at any time: every failure must be clean, never a hang, and
+//! never a leak of a code, a cookie or account data.
 //!
-//! Login is the customer identifier plus a six-digit code typed on a shuffled
-//! virtual keypad. The code is a stored credential: the connector reads the
-//! keypad labels, maps the code to the clicked positions itself and submits
-//! the positions; the only challenge it raises is the mobile-app approval on
-//! an untrusted device. Because a wrong code can lock the bank account, the
-//! authentication POST is never retried, and no login step runs in
-//! [`InteractionMode::Unattended`](solde_connector_sdk::InteractionMode), where
-//! only a saved session is reused.
+//! Login runs in the browser helper, because the bank's login page runs
+//! anti-fraud scripts that set a device fingerprint no plain HTTP client can
+//! reproduce. The connector opens the entry page, reads the shuffled keypad the
+//! bank shows, and asks the connection owner to tap their digits. Only the
+//! **clicked positions** travel back; the page's own script builds the submit.
+//! A new device then approves in the bank's mobile app. No login step is ever
+//! retried, and no fresh login runs in
+//! [`InteractionMode::Unattended`](solde_connector_sdk::InteractionMode): a
+//! scheduled sync only reuses the saved session.
 //!
 //! The bank's session is a cookie jar that dies after a few idle minutes
 //! (§ 7). A scheduled sync therefore finds it expired in practice; the engine
 //! reports [`ConnectorError::SessionExpired`] and the owner starts a sync
 //! again.
-//!
-//! **Live validation is pending.** The flow below is the HTTP one the T2
-//! fixtures model; the browser-driven variant of § 5 is not implemented yet,
-//! and the bank's anti-fraud fingerprint may refuse a plain HTTP login. See
-//! `docs/connectors/banque-postale/acceptance.md`.
 
 mod data;
 mod html;
@@ -35,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use solde_connector_sdk::browser::{Action, BrowserError, BrowserSession, SessionOptions};
 use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
 use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::timers::pause;
@@ -54,17 +50,45 @@ pub const ID: &str = "banque-postale";
 /// no expiry and refuses an idle jar after a few minutes (§ 7).
 const SESSION_SECONDS: i64 = 600;
 
-/// Redirect hops a login step may take before the chain is treated as a loop
-/// or a hijack (§ 13).
+/// Redirect hops a data read may take before the chain is treated as a loop or
+/// a hijack (§ 13).
 const MAX_REDIRECTS: usize = 6;
 
 /// Statement pages one account may read per sync (§ 13: cap the chain).
 const MAX_PAGES: usize = 10;
 
-/// Approval polls, three seconds apart: a little under three minutes, as long
-/// as the bank's own approval window (§ 4).
-const POLL_ATTEMPTS: usize = 50;
-const POLL_INTERVAL: Duration = Duration::from_secs(3);
+/// The bank lays its keypad out in five columns of two.
+const KEYPAD_COLUMNS: u32 = 5;
+/// The code has six digits; the page accepts six clicked positions.
+const KEYPAD_LENGTH: usize = 6;
+
+/// The login page's controls, as measured (§ 2, § 4).
+const USERNAME_SELECTOR: &str = "#identifiant";
+const CONTINUE_SELECTOR: &str = "#btnContinuer button";
+const KEYPAD_SELECTOR: &str = "div[data-tb-cvd-id='password'] button";
+const SUBMIT_SELECTOR: &str = "#btnConfirmer";
+/// The "reinforced authentication" notice. Its button sends the push (§ 4).
+const NOTICE_SELECTOR: &str = "hj9-authentification-forte-information";
+/// The approval screen shown after the notice.
+const APPROVAL_SCREEN_SELECTOR: &str = "hj9-authentification-terminal-confiance";
+/// Strong-auth screens this connector does not drive. Seeing one is a clean
+/// failure with a generic reason, never a guessed flow.
+const UNSUPPORTED_SCREEN_SELECTORS: &[&str] = &[
+    "hj9-authentification-numero-securise",
+    "hj9-authentification-certicode-plus",
+    "hj9-authentification-cvd",
+];
+/// A logged-in page offers to sign out; the SPA keeps its URL after login.
+const LOGGED_IN_SELECTOR: &str = "text=Se déconnecter";
+/// The old login form marker, when the page re-renders after a refused login.
+const LOGIN_FORM_SELECTOR: &str = "form[name=formAccesCompte]";
+
+/// Two seconds between two browser polls: the bank's own page polls at three.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+/// How long the first post-submit screen may take to appear.
+const LOGIN_POLL_ATTEMPTS: usize = 15;
+/// The mobile approval window, a little under three minutes (§ 4).
+const APPROVAL_POLL_ATTEMPTS: usize = 75;
 
 /// What one statement endpoint answered.
 enum Read {
@@ -88,13 +112,8 @@ pub fn manifest() -> ConnectorManifest {
         id: ID,
         display_name: "La Banque Postale",
         capabilities: Capabilities::none().with_accounts().with_transactions(),
-        credential_fields: vec![
-            CredentialField::text("username", "Customer identifier"),
-            // The stored code is six digits, entered on the bank's shuffled
-            // keypad at login; the app only collects it.
-            CredentialField::digits("code", "Six-digit secret code", 6),
-        ],
-        setup_flow: solde_connector_sdk::GENERIC_FLOW,
+        credential_fields: vec![CredentialField::text("username", "Customer identifier")],
+        setup_flow: "banque-postale",
         // An undocumented, server-rendered web flow: the bank may change it at
         // any time. Every new direct connector starts here.
         stability: Stability::Experimental,
@@ -103,6 +122,7 @@ pub fn manifest() -> ConnectorManifest {
 
 pub struct BanquePostale {
     http: HttpClient,
+    browser: Option<solde_connector_sdk::browser::BrowserClient>,
     clock: Clock,
     /// The account-number to statement-link map of the last `accounts` read,
     /// so `transactions` does not re-read the synthesis pages. One connector
@@ -111,11 +131,12 @@ pub struct BanquePostale {
 }
 
 impl BanquePostale {
-    /// A connector for one connection, using the HTTP client of `env`
-    /// (replayed or scripted in tests).
+    /// A connector for one connection, using the HTTP client and (when the
+    /// app provides one) the browser helper of `env`.
     pub fn new(env: ConnectorEnv) -> Self {
         Self {
             http: env.http,
+            browser: env.browser,
             clock: env.clock,
             links: Mutex::new(BTreeMap::new()),
         }
@@ -191,282 +212,280 @@ impl BanquePostale {
         Err(ConnectorError::broken("the bank redirects in a loop"))
     }
 
-    /// Reads a page that is part of the login flow, following whatever
-    /// redirects it answers. Login pages are not data reads: a login form here
-    /// is a classification problem for the caller, not an expired session.
-    async fn get_text(&self, jar: &mut Session, url: &Url) -> Result<String, ConnectorError> {
-        let mut current = url.clone();
-        for _ in 0..MAX_REDIRECTS {
-            let response = self.send_retrying(jar, &current).await?;
-            let status = response.status();
-            if is_redirect(status) {
-                current = redirect_target(&response)?;
-                continue;
-            }
-            return match status {
-                200..=299 => Ok(response.text()?.to_owned()),
-                _ => Err(status_error("a login page", status)),
-            };
-        }
-        Err(ConnectorError::broken("the bank redirects in a loop"))
-    }
-
-    /// The entry point: the only supported start, which sets the WAF/SSO
-    /// cookies and redirects to the login form (§ 1). Returns the form page
-    /// and its final URL (the `Referer` of the authentication POST).
-    async fn entry(&self, jar: &mut Session) -> Result<(String, Url), ConnectorError> {
-        let mut current = protocol::url(protocol::ENTRY)?;
-        for _ in 0..MAX_REDIRECTS {
-            let response = self.send(jar, HttpRequest::get(current.clone())).await?;
-            let status = response.status();
-            if is_redirect(status) {
-                current = redirect_target(&response)?;
-                continue;
-            }
-            return match status {
-                200..=299 => Ok((response.text()?.to_owned(), current)),
-                // A WAF/SSO block before any credential was sent is upstream,
-                // never an authentication failure (§ 11).
-                401 | 403 => Err(ConnectorError::Network(
-                    "the entry point refused access".to_owned(),
-                )),
-                _ => Err(status_error("the entry point", status)),
-            };
-        }
-        Err(ConnectorError::broken(
-            "the entry point redirects in a loop",
-        ))
-    }
-
-    /// The trusted-device landing after the authentication POST: it must be a
-    /// synthesis page, never the login form or a maintenance page.
-    async fn landing(&self, jar: &mut Session, start: &Url) -> Result<(), ConnectorError> {
-        let page = self.get_text(jar, start).await?;
-        if data::is_login_form(&page) {
-            return Err(ConnectorError::AuthFailed);
-        }
-        if !data::has_account_card(&page) {
-            return Err(ConnectorError::broken(
-                "the session landing page lists no account",
-            ));
-        }
-        Ok(())
-    }
-
-    /// Identifier and code, then whichever second factor this device needs.
-    /// Every step that could make the bank send a push goes through `ctx`,
-    /// which refuses it in Unattended mode.
-    async fn full_login(
-        &self,
-        ctx: &LoginContext<'_>,
-        jar: &mut Session,
-    ) -> Result<(), ConnectorError> {
-        let credentials = ctx.credentials_required()?;
-        let username = credentials.expose_required("username")?;
-        let code = credentials.expose_required("code")?;
-
-        // 1. Entry point and login form (§ 1, § 2).
-        let (form_page, form_url) = self.entry(jar).await?;
-        let form = data::login_form(&form_page)?;
-        // A malformed stored code can never authenticate: fail before the one
-        // POST that must not be retried (§ 3).
-        let password = form.positions(code).ok_or(ConnectorError::AuthFailed)?;
-
-        // 2. One authentication POST (§ 3). Never retried: a wrong code can
-        //    lock the bank account.
-        let fields = form.fields(username, &password);
-        let pairs: Vec<(&str, &str)> = fields
-            .iter()
-            .map(|(name, value)| (name.as_str(), value.as_str()))
-            .collect();
-        let request = self
-            .decorate(jar, HttpRequest::post(form.action.clone()))
-            .header("origin", protocol::ORIGIN)
-            .header("referer", form_url.as_str())
-            .form(&pairs);
-        let response = ctx.send(&self.http, request).await?;
-        jar.absorb(response.header_all("set-cookie"));
-        self.classify_auth(ctx, jar, &response).await
-    }
-
-    /// Classifies the authentication answer on its status and `Location`
-    /// before following anything (§ 3, § 11).
-    async fn classify_auth(
-        &self,
-        ctx: &LoginContext<'_>,
-        jar: &mut Session,
-        response: &HttpResponse,
-    ) -> Result<(), ConnectorError> {
-        let status = response.status();
-        match status {
-            // The credentials were judged and refused.
-            401 | 403 => return Err(ConnectorError::AuthFailed),
-            200..=299 => {
-                return if data::is_login_form(response.text()?) {
-                    Err(ConnectorError::AuthFailed)
-                } else {
-                    Err(ConnectorError::broken(
-                        "the login answer is neither a session nor a challenge",
-                    ))
-                };
-            }
-            300..=399 => {}
-            _ => return Err(status_error("the login", status)),
-        }
-        let target = redirect_target(response)?;
-        if target.path().ends_with("message.html") {
-            let param = protocol::query_param(&target, "param").unwrap_or_default();
-            // Read the page so the outcome is classified on what the bank
-            // actually served, not on the parameter alone.
-            let page = self.get_text(jar, &target).await?;
-            return match param.as_str() {
-                // The push-approval notice (§ 4).
-                "AuthentInfoAF" => self.challenge(ctx, jar, &page).await,
-                // The documented refusal parameter (§ 3).
-                "0x132120c8" => Err(ConnectorError::AuthFailed),
-                // Any other parameter: the bank refused the login without
-                // judging the credentials (§ 11).
-                _ => Err(ConnectorError::Network(
-                    "the bank refused the login".to_owned(),
-                )),
-            };
-        }
-        if target.path().contains("identif.ea") {
-            // Trusted device: the session is ready, no second factor (§ 3).
-            return self.landing(jar, &target).await;
-        }
-        if target.path().contains("loginform") {
-            // Untrusted device: the waiting page (or, on a variant, the
-            // notice) starts the approval (§ 4).
-            let page = self.get_text(jar, &target).await?;
-            return self.challenge(ctx, jar, &page).await;
-        }
-        Err(ConnectorError::broken(
-            "the login redirected to an unknown page",
-        ))
-    }
-
-    /// The security notice (§ 4): click its `Continuer` target, which is what
-    /// sends the one push notification, then wait for the approval.
-    async fn challenge(
-        &self,
-        ctx: &LoginContext<'_>,
-        jar: &mut Session,
-        page: &str,
-    ) -> Result<(), ConnectorError> {
-        if let Some(continue_url) = data::continue_url(page) {
-            let waiting = self.follow_sca(ctx, jar, &continue_url).await?;
-            return self.approve(ctx, jar, &waiting).await;
-        }
-        if data::waiting_poll_url(page).is_some() {
-            return self.approve(ctx, jar, page).await;
-        }
-        Err(ConnectorError::broken(
-            "the security page has no approval target",
-        ))
-    }
-
-    /// Sends the one request that triggers the push (marked `triggers_sca`, so
-    /// an Unattended context refuses it before it leaves the machine), then
-    /// follows its redirect to the waiting page.
-    async fn follow_sca(
-        &self,
-        ctx: &LoginContext<'_>,
-        jar: &mut Session,
-        url: &Url,
-    ) -> Result<String, ConnectorError> {
-        let request = self
-            .decorate(jar, HttpRequest::get(url.clone()))
-            .triggers_sca();
-        let mut response = ctx.send(&self.http, request).await?;
-        jar.absorb(response.header_all("set-cookie"));
-        for _ in 0..MAX_REDIRECTS {
-            if !is_redirect(response.status()) {
-                break;
-            }
-            let target = redirect_target(&response)?;
-            response = ctx
-                .send(&self.http, self.decorate(jar, HttpRequest::get(target)))
-                .await?;
-            jar.absorb(response.header_all("set-cookie"));
-        }
-        match response.status() {
-            200..=299 => Ok(response.text()?.to_owned()),
-            status => Err(status_error("the security page", status)),
-        }
-    }
-
-    /// Waits for the mobile approval, up to the bank's window (§ 4).
-    async fn approve(
-        &self,
-        ctx: &LoginContext<'_>,
-        jar: &mut Session,
-        waiting_page: &str,
-    ) -> Result<(), ConnectorError> {
-        let poll = data::waiting_poll_url(waiting_page)
-            .ok_or_else(|| ConnectorError::broken("the approval page has no polling URL"))?;
-        let challenge = Challenge::AppValidation {
-            label: "Confirm the login in the La Banque Postale app".to_owned(),
-        };
-        match ctx
-            .challenge_or_confirm(challenge, self.await_approval(jar, &poll))
-            .await?
-        {
-            // The bank reported the approval first: the dialog closes by itself.
-            None => Ok(()),
-            // The user says they approved: the bank is the authority, so poll
-            // until it agrees.
-            Some(ChallengeResponse::Validated) => self.await_approval(jar, &poll).await,
-            Some(_) => Err(ConnectorError::broken(
-                "unexpected answer to the in-app confirmation",
-            )),
-        }
-    }
-
-    async fn await_approval(&self, jar: &mut Session, poll: &Url) -> Result<(), ConnectorError> {
-        for _ in 0..POLL_ATTEMPTS {
-            pause(POLL_INTERVAL).await;
-            let response = self.send_retrying(jar, poll).await?;
-            let status = response.status();
-            if is_redirect(status) {
-                let target = redirect_target(&response)?;
-                // The bank gives no explicit refusal signal: any message page
-                // during the wait means "not approved" (§ 4).
-                if target.path().ends_with("message.html") {
-                    let _ = self.get_text(jar, &target).await;
-                    return Err(ConnectorError::ChallengeTimeout);
-                }
-                self.landing(jar, &target).await?;
-                return Ok(());
-            }
-            match status {
-                // Keep waiting: this is the bank saying "no answer yet".
-                200..=299 => {}
-                // The wait expired or the user declined.
-                401 | 403 => return Err(ConnectorError::ChallengeTimeout),
-                404 => {
-                    return Err(ConnectorError::broken(
-                        "the approval polling URL is missing",
-                    ));
-                }
-                // A transient outage is worth another poll.
-                500..=599 => {}
-                other => {
-                    return Err(ConnectorError::broken(format!(
-                        "the approval poll answered {other}"
-                    )));
-                }
-            }
-        }
-        Err(ConnectorError::ChallengeTimeout)
-    }
-
     /// A saved session, with the expiry the connector announces (§ 7).
     fn outcome(&self, jar: Session) -> Result<LoginOutcome, ConnectorError> {
         let valid_until =
             DateTime::from_timestamp(self.clock.now().timestamp() + SESSION_SECONDS, 0)
                 .ok_or_else(|| ConnectorError::broken("cannot compute the session expiry"))?;
         Ok(LoginOutcome::new(jar.write()?).with_valid_until(valid_until))
+    }
+
+    /// Runs one browser batch, mapping the helper's errors.
+    async fn act(
+        session: &BrowserSession,
+        actions: &[Action],
+    ) -> Result<Vec<Option<String>>, ConnectorError> {
+        session.run(actions).await.map_err(browser_error)
+    }
+
+    /// Whether `selector` is attached within `timeout`. A missing element is a
+    /// "no", never an error; anything else fails the login.
+    async fn present(
+        session: &BrowserSession,
+        selector: &str,
+        timeout: Duration,
+    ) -> Result<bool, ConnectorError> {
+        match session.run(&[Action::wait_for(selector, timeout)]).await {
+            Ok(_) => Ok(true),
+            Err(BrowserError::Action {
+                failure: solde_connector_sdk::browser::ActionFailure::Timeout,
+                ..
+            }) => Ok(false),
+            Err(error) => Err(browser_error(error)),
+        }
+    }
+
+    /// The login page's keypad, in on-screen order (§ 2). Exactly ten distinct
+    /// ASCII digits, or a clean format failure.
+    async fn read_keypad(session: &BrowserSession) -> Result<Vec<String>, ConnectorError> {
+        let selectors: Vec<String> = (1..=10)
+            .map(|index| format!("{KEYPAD_SELECTOR}:nth-child({index})"))
+            .collect();
+        let actions: Vec<Action> = selectors
+            .iter()
+            .map(|selector| Action::text(selector))
+            .collect();
+        let outputs = Self::act(session, &actions).await?;
+        let mut keys = Vec::with_capacity(10);
+        for output in outputs {
+            let key = output.unwrap_or_default().trim().to_owned();
+            if key.len() != 1 || !key.as_bytes()[0].is_ascii_digit() {
+                return Err(ConnectorError::broken(
+                    "the login keypad is not ten digit keys",
+                ));
+            }
+            keys.push(key);
+        }
+        let mut unique = keys.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.len() != 10 {
+            return Err(ConnectorError::broken("the login keypad repeats a digit"));
+        }
+        Ok(keys)
+    }
+
+    /// Opens the entry point, fills the identifier and reveals the keypad (§ 1,
+    /// § 2). The page's own scripts set the anti-fraud fingerprint.
+    async fn open_login_form(
+        session: &BrowserSession,
+        username: &str,
+    ) -> Result<(), ConnectorError> {
+        Self::act(session, &[Action::goto(&protocol::entry_url())]).await?;
+        Self::act(
+            session,
+            &[Action::wait_for(USERNAME_SELECTOR, Duration::from_secs(45))],
+        )
+        .await?;
+        Self::act(session, &[Action::fill_secret(USERNAME_SELECTOR, username)]).await?;
+        // Some versions reveal the keypad only after the Continuer click; the
+        // others show it directly. A refused click is fine when the keypad is
+        // already there.
+        if !Self::present(session, KEYPAD_SELECTOR, Duration::from_secs(3)).await? {
+            let _ = Self::act(session, &[Action::click(CONTINUE_SELECTOR)]).await;
+            Self::present(session, KEYPAD_SELECTOR, Duration::from_secs(15)).await?;
+        }
+        Ok(())
+    }
+
+    /// Clicks the positions the owner answered, then submits with the bank's
+    /// own button. The page's script turns the clicks into the submitted
+    /// password; the connector never writes it.
+    async fn submit_keypad(
+        session: &BrowserSession,
+        positions: &[u8],
+    ) -> Result<(), ConnectorError> {
+        if positions.len() != KEYPAD_LENGTH || positions.iter().any(|position| *position >= 10) {
+            return Err(ConnectorError::broken(
+                "the keypad answer is not six positions",
+            ));
+        }
+        let clicks: Vec<Action> = positions
+            .iter()
+            .map(|position| {
+                Action::click(&format!(
+                    "{KEYPAD_SELECTOR}:nth-child({})",
+                    u32::from(*position) + 1
+                ))
+            })
+            .collect();
+        Self::act(session, &clicks).await?;
+        Self::act(session, &[Action::click(SUBMIT_SELECTOR)])
+            .await
+            .map(|_| ())
+    }
+
+    /// Classifies the page after the submit, clicks the security notice when
+    /// the bank shows one, and waits for the mobile approval (§ 4).
+    async fn await_login(
+        &self,
+        session: &BrowserSession,
+        ctx: &LoginContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        for _ in 0..LOGIN_POLL_ATTEMPTS {
+            pause(POLL_INTERVAL).await;
+            let state = session.state().await.map_err(browser_error)?;
+            if is_synthesis(&state.url)
+                || Self::present(session, LOGGED_IN_SELECTOR, Duration::from_secs(1)).await?
+            {
+                return Ok(());
+            }
+            if let Some(message) = bank_message(&state.url) {
+                match message {
+                    BankMessage::InvalidCredentials => return Err(ConnectorError::AuthFailed),
+                    BankMessage::Refused => {
+                        return Err(ConnectorError::Network(
+                            "the bank refused the login".to_owned(),
+                        ));
+                    }
+                    BankMessage::Notice => {
+                        // The old notice page: its Continuer link sends the
+                        // push, exactly like the SPA button below.
+                        Self::act(session, &[Action::click("#back-link")]).await?;
+                        return self.approve(session, ctx).await;
+                    }
+                }
+            }
+            if Self::present(session, APPROVAL_SCREEN_SELECTOR, Duration::from_secs(1)).await? {
+                return self.approve(session, ctx).await;
+            }
+            if Self::present(session, NOTICE_SELECTOR, Duration::from_secs(1)).await? {
+                // This click is what sends the push notification (§ 4).
+                Self::act(
+                    session,
+                    &[Action::click(&format!("{NOTICE_SELECTOR} button"))],
+                )
+                .await?;
+                return self.approve(session, ctx).await;
+            }
+            if Self::present(session, LOGIN_FORM_SELECTOR, Duration::from_secs(1)).await? {
+                return Err(ConnectorError::AuthFailed);
+            }
+            for screen in UNSUPPORTED_SCREEN_SELECTORS {
+                if Self::present(session, screen, Duration::from_secs(1)).await? {
+                    return Err(ConnectorError::broken(
+                        "the bank asks for a strong authentication this connector does not drive",
+                    ));
+                }
+            }
+        }
+        Err(ConnectorError::Network(
+            "the bank login did not reach a session".to_owned(),
+        ))
+    }
+
+    /// Waits for the mobile approval, up to the bank's window (§ 4).
+    async fn approve(
+        &self,
+        session: &BrowserSession,
+        ctx: &LoginContext<'_>,
+    ) -> Result<(), ConnectorError> {
+        let challenge = Challenge::AppValidation {
+            label: "Confirm the login in the La Banque Postale app".to_owned(),
+        };
+        match ctx
+            .challenge_or_confirm(challenge, self.await_approval(session))
+            .await?
+        {
+            // The bank reported the approval first: the dialog closes by itself.
+            None => Ok(()),
+            // The user says they approved: the bank is the authority, so poll
+            // until it agrees.
+            Some(ChallengeResponse::Validated) => self.await_approval(session).await,
+            Some(_) => Err(ConnectorError::broken(
+                "unexpected answer to the in-app confirmation",
+            )),
+        }
+    }
+
+    async fn await_approval(&self, session: &BrowserSession) -> Result<(), ConnectorError> {
+        for _ in 0..APPROVAL_POLL_ATTEMPTS {
+            pause(POLL_INTERVAL).await;
+            let state = session.state().await.map_err(browser_error)?;
+            if is_synthesis(&state.url)
+                || Self::present(session, LOGGED_IN_SELECTOR, Duration::from_secs(1)).await?
+            {
+                return Ok(());
+            }
+            // The bank gives no explicit refusal signal: any message page while
+            // the approval waits means "not approved" (§ 4).
+            if bank_message(&state.url).is_some() {
+                return Err(ConnectorError::ChallengeTimeout);
+            }
+        }
+        Err(ConnectorError::ChallengeTimeout)
+    }
+
+    /// The whole interactive login: browser page, keypad challenge, mobile
+    /// approval, then the cookie jar the data reads need.
+    async fn browser_login(
+        &self,
+        ctx: &LoginContext<'_>,
+        username: &str,
+    ) -> Result<Session, ConnectorError> {
+        let browser = self.browser.as_ref().ok_or_else(|| {
+            ConnectorError::broken(
+                "no browser helper available: the La Banque Postale login needs one",
+            )
+        })?;
+        let options = SessionOptions {
+            locale: "fr-FR".to_owned(),
+            ..SessionOptions::default()
+        };
+        // `with_session` cannot carry the borrowed context into its closure
+        // (its future outlives the borrows), so the session is closed by hand.
+        let session = browser
+            .create_session(&options)
+            .await
+            .map_err(browser_error)?;
+        let result = self.browser_login_in(&session, ctx, username).await;
+        let closed = session.close().await;
+        match (result, closed) {
+            (Ok(session), Ok(())) => Ok(session),
+            (Ok(_), Err(error)) => Err(browser_error(error)),
+            (Err(error), _) => Err(error),
+        }
+    }
+
+    async fn browser_login_in(
+        &self,
+        session: &BrowserSession,
+        ctx: &LoginContext<'_>,
+        username: &str,
+    ) -> Result<Session, ConnectorError> {
+        Self::open_login_form(session, username).await?;
+        let keys = Self::read_keypad(session).await?;
+        let answer = ctx
+            .challenge(Challenge::Keypad {
+                label: "Tap your six-digit code on the La Banque Postale keypad".to_owned(),
+                keys,
+                columns: KEYPAD_COLUMNS,
+            })
+            .await?;
+        let positions = match answer {
+            ChallengeResponse::Positions(positions) => positions,
+            _ => {
+                return Err(ConnectorError::broken(
+                    "unexpected answer to the keypad challenge",
+                ));
+            }
+        };
+        Self::submit_keypad(session, &positions).await?;
+        self.await_login(session, ctx).await?;
+        let state = session.state().await.map_err(browser_error)?;
+        Ok(Session::from_header(
+            state.cookie_header(protocol::HOST).expose(),
+        ))
     }
 
     /// Reads every account card of both synthesis pages (§ 9).
@@ -601,7 +620,7 @@ impl BankConnector for BanquePostale {
                     ));
                 }
                 // 2. Expired: a fresh login needs the user. Stop before
-                //    sending anything that could ask for a code.
+                //    opening the bank's page at all.
                 Err(ConnectorError::SessionExpired) => {}
                 Err(error) => return Err(error),
             }
@@ -609,8 +628,15 @@ impl BankConnector for BanquePostale {
         if ctx.is_unattended() {
             return Err(ConnectorError::ScaRequired);
         }
-        self.full_login(ctx, &mut jar).await?;
-        self.outcome(jar)
+        let credentials = ctx.credentials_required()?;
+        let username = credentials.expose_required("username")?;
+        let fresh = self.browser_login(ctx, username).await?;
+        if fresh.is_empty() {
+            return Err(ConnectorError::broken(
+                "the browser login returned no session cookie",
+            ));
+        }
+        self.outcome(fresh)
     }
 
     async fn accounts(&self, s: &SessionBlob) -> Result<Vec<RemoteAccount>, ConnectorError> {
@@ -646,6 +672,50 @@ impl BankConnector for BanquePostale {
         // The bank gives no row id: the SDK synthesizes stable ids over
         // complete booking days (§ 10), keeping legitimate twins apart.
         Ok(synthesize_remote_ids(rows, self.clock.last_complete_day()))
+    }
+}
+
+/// A page reached after the login that the bank uses to report an outcome.
+enum BankMessage {
+    /// The identifier or the code was refused.
+    InvalidCredentials,
+    /// The "reinforced authentication" notice: its Continuer sends the push.
+    Notice,
+    /// Anything else: the bank refused the login without judging credentials.
+    Refused,
+}
+
+/// The message page a URL points at, on the old `message.html?param=` page or
+/// the SPA's `/message/<code>` route.
+fn bank_message(url: &str) -> Option<BankMessage> {
+    let parsed = Url::parse(url).ok()?;
+    let path = parsed.path();
+    let code = protocol::query_param(&parsed, "param").or_else(|| {
+        if path.contains("/message/") {
+            path.rsplit('/').next().map(str::to_owned)
+        } else {
+            None
+        }
+    })?;
+    Some(match code.as_str() {
+        "AuthentInfoAF" => BankMessage::Notice,
+        "0x132120c8" => BankMessage::InvalidCredentials,
+        _ => BankMessage::Refused,
+    })
+}
+
+/// Whether a URL is one of the account syntheses.
+fn is_synthesis(url: &str) -> bool {
+    url.contains("afficheSynthese") || url.contains("synthese_ccp") || url.contains("synthese_ep")
+}
+
+/// A helper failure: an unreachable helper is transient, the rest is not.
+fn browser_error(error: BrowserError) -> ConnectorError {
+    match error {
+        BrowserError::Unavailable(message) => {
+            ConnectorError::Network(format!("browser helper: {message}"))
+        }
+        other => ConnectorError::broken(other.to_string()),
     }
 }
 
@@ -685,4 +755,40 @@ fn redirect_target(response: &HttpResponse) -> Result<Url, ConnectorError> {
         .header("location")
         .ok_or_else(|| ConnectorError::broken("a redirect has no location"))?;
     protocol::resolve(location)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_synthesis_url_is_recognized() {
+        assert!(is_synthesis(
+            "https://voscomptesenligne.labanquepostale.fr/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea"
+        ));
+        assert!(!is_synthesis(
+            "https://voscomptesenligne.labanquepostale.fr/connexion"
+        ));
+    }
+
+    #[test]
+    fn the_message_pages_are_classified() {
+        assert!(matches!(
+            bank_message("https://b.invalid/wsost/OstBrokerWeb/message.html?param=0x132120c8"),
+            Some(BankMessage::InvalidCredentials)
+        ));
+        assert!(matches!(
+            bank_message("https://b.invalid/wsost/OstBrokerWeb/message.html?param=AuthentInfoAF"),
+            Some(BankMessage::Notice)
+        ));
+        assert!(matches!(
+            bank_message("https://b.invalid/auth/digital-authentification/message/0x132120c8"),
+            Some(BankMessage::InvalidCredentials)
+        ));
+        assert!(matches!(
+            bank_message("https://b.invalid/wsost/OstBrokerWeb/message.html?param=0x00000001"),
+            Some(BankMessage::Refused)
+        ));
+        assert!(bank_message("https://b.invalid/connexion").is_none());
+    }
 }

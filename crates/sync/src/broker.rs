@@ -24,7 +24,7 @@ use solde_connector_sdk::{
     Challenge, ChallengeResponse, Interaction, InteractionError, LoginContext, SecretString,
 };
 use solde_core_domain::ConnectionId;
-use solde_sync_facade::{ChallengeKind, ChallengeView, Requester, SyncEvent};
+use solde_sync_facade::{ChallengeKind, ChallengeView, KeypadView, Requester, SyncEvent};
 use tokio::sync::oneshot;
 
 use crate::events::EventBus;
@@ -37,6 +37,8 @@ struct Pending {
     kind: ChallengeKind,
     /// For a redirect challenge: the page the owner must open.
     url: Option<String>,
+    /// For a keypad challenge: the keys to show.
+    keypad: Option<KeypadView>,
     answer: oneshot::Sender<ChallengeResponse>,
 }
 
@@ -56,6 +58,7 @@ pub struct WaitingChallenge {
     pub id: String,
     pub kind: ChallengeKind,
     pub url: Option<String>,
+    pub keypad: Option<KeypadView>,
 }
 
 /// Every 2FA challenge currently waiting, across all connections.
@@ -228,6 +231,7 @@ impl ChallengeRegistry {
                 id: id.clone(),
                 kind: entry.kind,
                 url: entry.url.clone(),
+                keypad: entry.keypad.clone(),
             })
     }
 
@@ -268,6 +272,7 @@ impl ChallengeRegistry {
         owner: Requester,
         kind: ChallengeKind,
         url: Option<String>,
+        keypad: Option<KeypadView>,
         timeout: Duration,
     ) -> Registered<'_> {
         let id = uuid::Uuid::now_v7().to_string();
@@ -277,6 +282,7 @@ impl ChallengeRegistry {
             connection,
             kind,
             url: url.clone(),
+            keypad: keypad.clone(),
         };
         if let Ok(mut pending) = self.pending.lock() {
             pending.insert(
@@ -286,6 +292,7 @@ impl ChallengeRegistry {
                     owner,
                     kind,
                     url,
+                    keypad,
                     answer,
                 },
             );
@@ -386,13 +393,22 @@ impl ConnectionChallenges {
 #[async_trait::async_trait]
 impl Interaction for ConnectionChallenges {
     async fn challenge(&self, challenge: Challenge) -> Result<ChallengeResponse, InteractionError> {
-        // The facade carries codes, approvals and consent pages: anything
-        // else cannot be answered, so it is refused rather than left hanging.
-        let (kind, url) = match &challenge {
-            Challenge::Otp { .. } => (ChallengeKind::OneTimeCode, None),
-            Challenge::AppValidation { .. } => (ChallengeKind::AppApproval, None),
+        // The facade carries codes, approvals, keypads and consent pages:
+        // anything else cannot be answered, so it is refused rather than left
+        // hanging.
+        let (kind, url, keypad) = match &challenge {
+            Challenge::Otp { .. } => (ChallengeKind::OneTimeCode, None, None),
+            Challenge::AppValidation { .. } => (ChallengeKind::AppApproval, None, None),
+            Challenge::Keypad { keys, columns, .. } => (
+                ChallengeKind::Keypad,
+                None,
+                Some(KeypadView {
+                    keys: keys.clone(),
+                    columns: *columns,
+                }),
+            ),
             // The consent page is public; it is shown to the owner as is.
-            Challenge::Redirect { url, .. } => (ChallengeKind::Redirect, Some(url.clone())),
+            Challenge::Redirect { url, .. } => (ChallengeKind::Redirect, Some(url.clone()), None),
             _ => return Err(InteractionError::Cancelled),
         };
         // A consent page stays open much longer than an SMS code.
@@ -400,9 +416,9 @@ impl Interaction for ConnectionChallenges {
             ChallengeKind::Redirect => self.redirect_timeout,
             _ => self.registry.timeout,
         };
-        let registered = self
-            .registry
-            .register(self.connection, self.owner, kind, url, timeout);
+        let registered =
+            self.registry
+                .register(self.connection, self.owner, kind, url, keypad, timeout);
         if kind == ChallengeKind::Redirect
             && !self
                 .registry
@@ -427,7 +443,20 @@ impl Interaction for ConnectionChallenges {
 pub(crate) fn response(kind: ChallengeKind, text: String) -> Option<ChallengeResponse> {
     Some(match kind {
         ChallengeKind::OneTimeCode => ChallengeResponse::Code(SecretString::new(text)),
-        ChallengeKind::AppApproval => ChallengeResponse::Validated,
+        ChallengeKind::AppApproval => {
+            drop(zeroize::Zeroizing::new(text));
+            ChallengeResponse::Validated
+        }
+        ChallengeKind::Keypad => {
+            // Six clicked positions, as a string of digits: the bank page
+            // receives them, the digits of the code never travel.
+            let text = zeroize::Zeroizing::new(text);
+            if text.len() != 6 || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let positions = text.bytes().map(|byte| byte - b'0').collect::<Vec<u8>>();
+            ChallengeResponse::Positions(zeroize::Zeroizing::new(positions))
+        }
         ChallengeKind::Redirect => ChallengeResponse::Redirected {
             callback_url: SecretString::new(text),
         },
@@ -453,6 +482,20 @@ mod tests {
             user: solde_core_domain::UserId::from_u128(1),
             household: solde_core_domain::HouseholdId::from_u128(2),
         }
+    }
+
+    #[test]
+    fn a_keypad_answer_is_six_positions() {
+        let parsed = response(ChallengeKind::Keypad, "409271".to_owned()).expect("parsed");
+        match parsed {
+            ChallengeResponse::Positions(positions) => {
+                assert_eq!(&positions[..], &[4, 0, 9, 2, 7, 1]);
+            }
+            _ => panic!("expected keypad positions"),
+        }
+        assert!(response(ChallengeKind::Keypad, "40927".to_owned()).is_none());
+        assert!(response(ChallengeKind::Keypad, "40927a".to_owned()).is_none());
+        assert!(response(ChallengeKind::Keypad, String::new()).is_none());
     }
 
     #[tokio::test]

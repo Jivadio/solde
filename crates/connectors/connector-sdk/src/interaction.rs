@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use zeroize::Zeroizing;
 
 use std::collections::BTreeMap;
 
@@ -61,6 +62,17 @@ pub enum Challenge {
     AppValidation { label: String },
     /// Pick one of `options`. Answer: [`ChallengeResponse::Chosen`].
     Choice { label: String, options: Vec<String> },
+    /// The bank's shuffled keypad, as the login page shows it. The user taps
+    /// their digits in Solde; the answer carries the **clicked positions**,
+    /// never the digits, because the bank maps positions back with the
+    /// per-load keypad. Answer: [`ChallengeResponse::Positions`].
+    Keypad {
+        label: String,
+        /// The ten key labels (each one digit), in on-screen order.
+        keys: Vec<String>,
+        /// How many columns the page lays the keys out in.
+        columns: u32,
+    },
     /// Open `url` (a bank or aggregator consent page) in the user's browser;
     /// resolves when the bank redirects back to the app's callback. Answer:
     /// [`ChallengeResponse::Redirected`]. Build `url` with the callback URL
@@ -79,6 +91,10 @@ pub enum ChallengeResponse {
     Validated,
     /// Answer to [`Challenge::Choice`]: index into `options`.
     Chosen(usize),
+    /// Answer to [`Challenge::Keypad`]: the clicked positions, in order. Each
+    /// one is an index into the keypad (0-9); together with the labels they
+    /// reveal the code, so they are zeroized when dropped and never logged.
+    Positions(Zeroizing<Vec<u8>>),
     /// Answer to [`Challenge::Redirect`]: the full callback URL the bank
     /// redirected to (query included).
     Redirected { callback_url: SecretString },

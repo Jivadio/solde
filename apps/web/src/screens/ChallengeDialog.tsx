@@ -5,6 +5,7 @@
 // Banks screen offers to open it again until the bank gives up (five
 // minutes), after which the connection asks for action.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, call, type Challenge, type Connection } from '../api/client';
 import { errorMessage } from '../api/errors';
@@ -56,7 +57,13 @@ function ChallengeDialog({
   const bankName = useConnectorName();
   const { hideChallenge } = useSyncEvents();
   const bank = bankName(connection.connector_id);
-  const needsText = challenge.kind !== 'app_approval';
+  const keypad = challenge.kind === 'keypad' ? challenge.keypad : null;
+  // The keypad sends clicked positions, never digits: six of them, one per
+  // code digit. Positions are indexes into the key list the bank sent.
+  const [positions, setPositions] = useState<number[]>([]);
+  const keypadReady = positions.length === 6;
+  const needsText =
+    challenge.kind !== 'app_approval' && challenge.kind !== 'keypad';
 
   const answer = useMutation({
     mutationFn: (text: string) =>
@@ -104,9 +111,17 @@ function ChallengeDialog({
       <form
         className="sd-dialog__body sd-form"
         noValidate
-        onSubmit={form.handleSubmit((v) =>
-          answer.mutate(needsText ? v.answer.trim() : ''),
-        )}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (keypad) {
+            if (!keypadReady || answer.isPending) return;
+            answer.mutate(positions.join(''));
+            return;
+          }
+          form.handleSubmit((v) =>
+            answer.mutate(needsText ? v.answer.trim() : ''),
+          )(event);
+        }}
       >
         {answer.isError && (
           <Notice tone="negative" title={t('challenge.failed')}>
@@ -148,6 +163,45 @@ function ChallengeDialog({
             {...form.bind('answer')}
           />
         )}
+        {keypad && (
+          <fieldset className="sd-keypad-field">
+            <legend className="heading">{t('challenge.keypadLabel')}</legend>
+            <p className="caption sd-muted">
+              {t('challenge.keypadHint', { bank })}
+            </p>
+            <div className="sd-keypad">
+              {keypad.keys.map((key, index) => (
+                <button
+                  key={`${index}-${key}`}
+                  type="button"
+                  className="sd-keypad__key heading"
+                  disabled={positions.length >= 6}
+                  onClick={() =>
+                    setPositions((current) =>
+                      current.length < 6 ? [...current, index] : current,
+                    )
+                  }
+                >
+                  {key}
+                </button>
+              ))}
+            </div>
+            <div className="sd-keypad__progress" aria-live="polite">
+              <span className="caption sd-muted">
+                {t('challenge.keypadProgress', { count: positions.length })}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                disabled={positions.length === 0}
+                onClick={() => setPositions([])}
+              >
+                {t('challenge.keypadClear')}
+              </Button>
+            </div>
+          </fieldset>
+        )}
         <p className="caption sd-muted">{t('challenge.timeout')}</p>
         <DialogFooter>
           <Button
@@ -160,6 +214,7 @@ function ChallengeDialog({
           <Button
             type="submit"
             loading={answer.isPending}
+            disabled={keypad !== null && !keypadReady}
             data-autofocus={needsText ? undefined : true}
           >
             {challenge.kind === 'app_approval'

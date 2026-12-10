@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
+use solde_connector_sdk::browser::{BrowserClient, BrowserError};
 use solde_connector_sdk::http::{HttpClient, HttpConfig, Url};
 use solde_connector_sdk::{
     BankConnector, ChallengeResponse, Clock, ConnectorEnv, ConnectorError, ConnectorManifest,
@@ -172,17 +173,46 @@ pub trait ConnectorSource: Send + Sync {
 /// The live connectors of [`solde_connector_registry`].
 pub struct RegistryConnectors {
     zone: Tz,
+    /// The browser helper, when the app runs one: connectors whose bank login
+    /// needs a real page cannot work without it.
+    browser: Option<BrowserClient>,
 }
 
 impl RegistryConnectors {
     /// Live connectors, reading the bank's date in UTC.
     pub fn new() -> Self {
-        Self { zone: Tz::UTC }
+        Self {
+            zone: Tz::UTC,
+            browser: None,
+        }
     }
 
     /// Live connectors, reading the bank's date in `zone`.
     pub fn with_timezone(zone: Tz) -> Self {
-        Self { zone }
+        Self {
+            zone,
+            browser: None,
+        }
+    }
+
+    /// Hands every connector built here this browser helper.
+    pub fn with_browser(mut self, browser: BrowserClient) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    /// Configures the helper from `SOLDE_BROWSER_HELPER_TOKEN` and
+    /// `SOLDE_BROWSER_HELPER_PORT`, when a token is set. Without one, the app
+    /// still starts: connectors that need a browser fail their login cleanly.
+    pub fn with_browser_from_env(mut self) -> Self {
+        match BrowserClient::from_env() {
+            Ok(browser) => self.browser = Some(browser),
+            Err(BrowserError::Unauthorized) => {}
+            Err(error) => {
+                tracing::warn!(%error, "cannot configure the browser helper");
+            }
+        }
+        self
     }
 }
 
@@ -207,6 +237,9 @@ impl ConnectorSource for RegistryConnectors {
         let mut env = ConnectorEnv::new(http, clock).with_ws(
             solde_connector_sdk::ws::WsClient::new(solde_connector_sdk::ws::WsConfig::live())?,
         );
+        if let Some(browser) = &self.browser {
+            env = env.with_browser(browser.clone());
+        }
         if let Some(signer) = signer {
             env = env.with_signer(signer);
         }
@@ -1838,6 +1871,7 @@ impl ChallengeIntake for SyncEngine {
             connection: connection.id,
             kind: waiting.kind,
             url: waiting.url,
+            keypad: waiting.keypad,
         }))
     }
 

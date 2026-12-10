@@ -17,55 +17,6 @@ use solde_connector_sdk::{
 use crate::html;
 use crate::protocol;
 
-/// The login form, as served (§ 2).
-pub struct LoginForm {
-    /// The form's `action`, resolved on the bank origin.
-    pub action: Url,
-    hidden: Vec<(String, String)>,
-    /// The ten keypad labels, in on-screen (DOM) order.
-    keypad: Vec<char>,
-}
-
-impl LoginForm {
-    /// The value the bank's own script would have written in `password`: one
-    /// decimal digit per clicked DOM position (§ 2). `None` for anything that
-    /// is not a six-digit code, so a malformed stored credential fails before
-    /// the one authentication POST that must never be retried (§ 3).
-    ///
-    /// Labels and positions together reveal the code: callers must not log
-    /// either.
-    pub fn positions(&self, code: &str) -> Option<String> {
-        if code.chars().count() != 6 {
-            return None;
-        }
-        let mut positions = String::with_capacity(code.len());
-        for digit in code.chars() {
-            if !digit.is_ascii_digit() {
-                return None;
-            }
-            let index = self.keypad.iter().position(|label| *label == digit)?;
-            positions.push(char::from(b'0' + u8::try_from(index).ok()?));
-        }
-        Some(positions)
-    }
-
-    /// The form fields of the authentication POST: every hidden field as
-    /// served, then the identifier, the keypad positions and the anti-fraud
-    /// flag the bank's script sets (§ 3).
-    pub fn fields(&self, username: &str, password: &str) -> Vec<(String, String)> {
-        let mut fields: Vec<(String, String)> = self
-            .hidden
-            .iter()
-            .filter(|(name, _)| !matches!(name.as_str(), "username" | "password" | "cltName"))
-            .cloned()
-            .collect();
-        fields.push(("username".to_owned(), username.to_owned()));
-        fields.push(("password".to_owned(), password.to_owned()));
-        fields.push(("cltName".to_owned(), "1".to_owned()));
-        fields
-    }
-}
-
 /// An account card read from a synthesis page, with the statement link the
 /// session must use for it. The link carries a per-session UUID: it is kept
 /// in memory for this sync only, never as an identity (§ 9).
@@ -83,65 +34,6 @@ pub fn is_login_form(page: &str) -> bool {
 /// Whether a page carries at least one account card.
 pub fn has_account_card(page: &str) -> bool {
     !html::by_class(page, "div", "account-resume2020").is_empty()
-}
-
-/// Reads the login form of the entry page (§ 2).
-pub fn login_form(page: &str) -> Result<LoginForm, ConnectorError> {
-    let form = html::find_tags(page, "form")
-        .into_iter()
-        .find(|tag| html::attr(tag.attrs, "name") == Some("formAccesCompte"))
-        .ok_or_else(|| ConnectorError::broken("the entry page has no login form"))?;
-    let inner = html::contents(page, &form)
-        .map(|(inner, _)| inner)
-        .ok_or_else(|| ConnectorError::broken("the login form is never closed"))?;
-    let action = match html::attr(form.attrs, "action") {
-        Some(action) => protocol::resolve(&html::unescape(action))?,
-        // The form always names its target; the documented one stands in for
-        // a page that lost the attribute rather than failing a valid login.
-        None => protocol::url(protocol::AUTH)?,
-    };
-    let hidden = html::find_tags(inner, "input")
-        .into_iter()
-        .filter(|tag| {
-            html::attr(tag.attrs, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"))
-        })
-        .filter_map(|tag| {
-            let name = html::attr(tag.attrs, "name")?;
-            let value = html::attr(tag.attrs, "value").unwrap_or_default();
-            Some((html::unescape(name), html::unescape(value)))
-        })
-        .collect();
-    let keypad: Vec<char> = html::find_tags(inner, "button")
-        .into_iter()
-        .filter(|tag| {
-            html::attr(tag.attrs, "type").is_some_and(|kind| kind.eq_ignore_ascii_case("button"))
-        })
-        .filter_map(|tag| {
-            let label = html::contents(inner, &tag).map(|(inner, _)| html::text(inner))?;
-            let mut chars = label.chars();
-            let digit = chars.next()?;
-            if chars.next().is_some() || !digit.is_ascii_digit() {
-                return None;
-            }
-            Some(digit)
-        })
-        .collect();
-    let mut seen = [false; 10];
-    for digit in &keypad {
-        if let Some(index) = digit.to_digit(10) {
-            seen[index as usize] = true;
-        }
-    }
-    if keypad.len() != 10 || seen.iter().any(|found| !found) {
-        return Err(ConnectorError::broken(
-            "the login keypad is not the ten shuffled digits",
-        ));
-    }
-    Ok(LoginForm {
-        action,
-        hidden,
-        keypad,
-    })
 }
 
 /// Reads every account card of a synthesis page (§ 9). A page without a
@@ -413,85 +305,13 @@ pub fn next_statement_page(page: &str, current: &Url) -> Option<Url> {
     })
 }
 
-/// The `Continuer` target of the security notice (§ 4). The button is
-/// script-rendered; the page also carries its target as `url_retour`.
-pub fn continue_url(page: &str) -> Option<Url> {
-    protocol::resolve(script_var(page, "url_retour")?).ok()
-}
-
-/// The mobile-approval polling URL of the waiting page: `PPH` (a base) plus
-/// `URL_AF_POLLING` (§ 4).
-pub fn waiting_poll_url(page: &str) -> Option<Url> {
-    let base = script_var(page, "PPH")?;
-    let path = script_var(page, "URL_AF_POLLING")?;
-    protocol::resolve(&format!("{}{path}", base.trim_end_matches('/'))).ok()
-}
-
-/// The value of `var name = "..."` in an inline script, unescaped.
-fn script_var<'a>(page: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("var {name}");
-    let mut at = 0;
-    while let Some(found) = page[at..].find(&needle) {
-        let start = at + found + needle.len();
-        let rest = page[start..].trim_start();
-        if let Some(rest) = rest.strip_prefix('=') {
-            let rest = rest.trim_start();
-            for quote in ['"', '\''] {
-                if let Some(after) = rest.strip_prefix(quote)
-                    && let Some(end) = after.find(quote)
-                {
-                    return Some(&after[..end]);
-                }
-            }
-        }
-        at = start;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const KEYPAD: &str = r#"<form name="formAccesCompte" method="post" action="/wsost/OstBrokerWeb/auth"><input type="hidden" name="urlbackend" value="%2Fa" /><input type="hidden" name="cv" value="true" /><input type="hidden" id="iscd" name="iscdName" value="0" /><input type="hidden" id="clt" name="cltName" value="0" /><input type="text" name="username" /><div data-tb-cvd-id="password"><div><button type="button">2</button><button type="button">7</button><button type="button">0</button><button type="button">4</button><button type="button">9</button><button type="button">1</button><button type="button">8</button><button type="button">5</button><button type="button">3</button><button type="button">6</button></div></div><button id="btnContinuer" type="button">Continuer</button><button type="submit">Se connecter</button></form>"#;
-
     const CARD: &str = r#"<div class="account-resume2020 account-resume--ccp"><h3 class="title"><a href="https://voscomptesenligne.labanquepostale.fr/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=11111111-1111-1111-1111-111111111111&amp;typeRecherche=5"><span class="pseudo-h3">Compte Bancaire </span><span>N&deg;&nbsp;000&#8239;00000001</span></a></h3><p class="amount-euro"><span class="lib sr-only">Solde </span>- 1&#8239;234,56&#8239;&euro;</p></div>"#;
 
     const STATEMENT: &str = r#"<table id="mouvementsTable"><tr class="row head"><th>Date</th></tr><tr class="row btn-full-lightbox"><td class="col label col-date"><span class="sorted-value">14/10/2026</span></td><td class="col label col-libelle">CARD PAYMENT BAKERY</td><td class="col montant col-montant"><span>- 3,50&#8239;&euro;</span></td><td class="col label col-montant-brut sr-only">-3.5</td></tr></table><a href="/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=1&amp;typeRecherche=5&amp;page=2">Older operations</a>"#;
-
-    #[test]
-    fn the_keypad_maps_a_code_to_its_positions() {
-        let form = login_form(KEYPAD).expect("form");
-        assert_eq!(form.positions("123456").as_deref(), Some("508379"));
-        assert_eq!(form.positions("000000").as_deref(), Some("222222"));
-        assert_eq!(form.positions("12345"), None, "six digits only");
-        assert_eq!(form.positions("12345a"), None);
-    }
-
-    #[test]
-    fn the_post_carries_hidden_fields_and_overrides_the_flags() {
-        let form = login_form(KEYPAD).expect("form");
-        let fields = form.fields("jane.doe", "508379");
-        let find = |name: &str| {
-            fields
-                .iter()
-                .find(|(field, _)| field == name)
-                .map(|(_, value)| value.as_str())
-        };
-        assert_eq!(find("urlbackend"), Some("%2Fa"));
-        assert_eq!(find("cv"), Some("true"));
-        assert_eq!(find("iscdName"), Some("0"));
-        assert_eq!(find("cltName"), Some("1"));
-        assert_eq!(fields.iter().filter(|(n, _)| n == "cltName").count(), 1);
-        assert_eq!(find("username"), Some("jane.doe"));
-        assert_eq!(find("password"), Some("508379"));
-    }
-
-    #[test]
-    fn a_page_without_the_keypad_is_broken() {
-        assert!(login_form("<form name=\"formAccesCompte\"></form>").is_err());
-        assert!(login_form("<p>maintenance</p>").is_err());
-    }
 
     #[test]
     fn a_card_becomes_an_account_with_its_stable_number() {
@@ -632,25 +452,10 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_and_waiting_scripts_are_read() {
-        let notice = r#"<script>var url_retour = "/wsost/OstBrokerWeb/loginform?TAM_OP=login&phase=3b&cu=attenteAF";</script>"#;
-        assert_eq!(
-            continue_url(notice).map(|url| url.to_string()),
-            Some(format!(
-                "{}/wsost/OstBrokerWeb/loginform?TAM_OP=login&phase=3b&cu=attenteAF",
-                protocol::ORIGIN
-            ))
-        );
-        let waiting = r#"<script>var PPH = "https://voscomptesenligne.labanquepostale.fr/wsost";
-var URL_AF_POLLING = "/OstBrokerWeb/loginform?TAM_OP=login&phase=3b&cu=attenteAF";</script>"#;
-        assert!(waiting_poll_url(waiting).is_some());
-        assert_eq!(waiting_poll_url("<p>no script</p>"), None);
-        assert_eq!(continue_url("<script>var other = \"x\";</script>"), None);
-    }
-
-    #[test]
     fn the_session_markers_are_recognized() {
-        assert!(is_login_form(KEYPAD));
+        assert!(is_login_form(
+            r#"<form name="formAccesCompte" action="/wsost/OstBrokerWeb/auth"></form>"#
+        ));
         assert!(!is_login_form(STATEMENT));
         assert!(has_account_card(CARD));
         assert!(!has_account_card(STATEMENT));
