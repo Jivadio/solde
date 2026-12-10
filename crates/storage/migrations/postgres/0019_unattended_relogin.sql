@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-or-later
--- Solde schema, version 13 (SQLite): unattended re-login on a trusted device
--- (ADR-0005).
+-- Solde schema, version 19 (PostgreSQL): unattended re-login on a trusted
+-- device (ADR-0005).
 --
--- Mirrored by ../postgres/0013_unattended_relogin.sql: keep both files in
--- step (`cargo xtask schema-parity` checks it).
+-- Mirrored by ../sqlite/0019_unattended_relogin.sql: keep both files in step
+-- (`cargo xtask schema-parity` checks it).
 
 -- The re-login secret of a connection whose owner opted in: the identifier
 -- and the password only, sealed by the sync engine's vault under its own

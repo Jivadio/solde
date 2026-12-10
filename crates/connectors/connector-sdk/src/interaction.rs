@@ -28,6 +28,7 @@
 //! write-ahead marker ([`ReloginLedger`]).
 
 use std::fmt;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -345,6 +346,36 @@ impl<'a> LoginContext<'a> {
         }
     }
 
+    /// Like [`LoginContext::challenge`], but the connector may detect the
+    /// action itself: `confirmed` is polled while the challenge waits, and
+    /// when it resolves `Ok(())` the challenge is withdrawn (the app is told
+    /// it expired) and `Ok(None)` is returned. An `Err` means the connector
+    /// gave up (the login process expired, say): the challenge is withdrawn
+    /// and the error is returned.
+    ///
+    /// A bank that confirms a login out of band (an in-app approval, say)
+    /// does not need the user to press anything in Solde: the connector polls
+    /// the bank and the dialog closes by itself. `confirmed` must resolve only
+    /// once the bank really confirmed (or on a fatal error), and should bound
+    /// its own attempts; the challenge's own timeout bounds the wait anyway.
+    pub async fn challenge_or_confirm<F>(
+        &self,
+        c: Challenge,
+        confirmed: F,
+    ) -> Result<Option<ChallengeResponse>, ConnectorError>
+    where
+        F: Future<Output = Result<(), ConnectorError>>,
+    {
+        let mut wait = std::pin::pin!(self.challenge(c));
+        let mut confirmed = std::pin::pin!(confirmed);
+        tokio::select! {
+            // The user's answer wins when both are ready in the same round.
+            biased;
+            answer = &mut wait => answer.map(Some),
+            result = &mut confirmed => result.map(|()| None),
+        }
+    }
+
     /// Sends `req` with `http`. A request marked
     /// [`HttpRequest::triggers_sca`] is refused in Unattended mode with
     /// [`ConnectorError::ScaRequired`], and nothing is sent.
@@ -521,6 +552,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_challenge_can_be_withdrawn_when_the_bank_confirms_it() {
+        // The bank confirms first: no answer is needed, and the challenge is
+        // dropped (the app is told it expired).
+        let ctx = LoginContext::interactive(&Never, CredentialSet::new());
+        let outcome = ctx
+            .challenge_or_confirm(otp(), std::future::ready(Ok(())))
+            .await
+            .expect("no error");
+        assert!(outcome.is_none());
+        assert_eq!(ctx.challenge_attempts(), 1);
+
+        // A fatal detection error ends the challenge with that error.
+        let ctx = LoginContext::interactive(&Never, CredentialSet::new());
+        assert!(matches!(
+            ctx.challenge_or_confirm(
+                otp(),
+                std::future::ready(Err(ConnectorError::SessionExpired))
+            )
+            .await,
+            Err(ConnectorError::SessionExpired)
+        ));
+
+        // The user answers first: it wins, even when confirmation is ready.
+        let io = Answers(Ok(()));
+        let ctx = LoginContext::interactive(&io, CredentialSet::new());
+        let outcome = ctx
+            .challenge_or_confirm(otp(), std::future::ready(Ok(())))
+            .await
+            .expect("no error");
+        assert!(matches!(outcome, Some(ChallengeResponse::Validated)));
+    }
+
+    #[tokio::test]
     async fn unattended_always_refuses() {
         let ctx = LoginContext::unattended();
         assert!(matches!(
@@ -679,7 +743,8 @@ mod tests {
         HttpClient::replay(FixtureSet::from_static(&fixtures).unwrap()).unwrap()
     }
 
-    fn password_submit() -> HttpRequest {
+    /// The one marked request of a re-login (it carries no body here).
+    fn marked_submit() -> HttpRequest {
         HttpRequest::post(Url::parse("https://b.invalid/login").unwrap()).triggers_sca()
     }
 
@@ -718,7 +783,7 @@ mod tests {
         assert!(!plain.is_relogin());
         let http = submits(1);
         assert!(matches!(
-            plain.send(&http, password_submit()).await,
+            plain.send(&http, marked_submit()).await,
             Err(ConnectorError::ScaRequired)
         ));
         assert_eq!(http.request_count(), 0);
@@ -730,7 +795,7 @@ mod tests {
         let ctx = LoginContext::unattended_relogin(relogin_creds(), &ledger);
         let http = submits(1);
         assert!(matches!(
-            ctx.send(&http, password_submit()).await,
+            ctx.send(&http, marked_submit()).await,
             Err(ConnectorError::ScaRequired)
         ));
         assert_eq!(ctx.refused_requests(), 1);
@@ -749,7 +814,7 @@ mod tests {
         assert!(ctx.record_password_accepted().await.is_err());
         ctx.record_password_only_step();
         assert_eq!(
-            ctx.send(&http, password_submit()).await.unwrap().status(),
+            ctx.send(&http, marked_submit()).await.unwrap().status(),
             200
         );
         assert_eq!(ledger.sent.load(Ordering::SeqCst), 1);
@@ -757,7 +822,7 @@ mod tests {
         assert!(ctx.relogin_password_sent());
         // Any other marked request, after it, is refused.
         assert!(matches!(
-            ctx.send(&http, password_submit()).await,
+            ctx.send(&http, marked_submit()).await,
             Err(ConnectorError::ScaRequired)
         ));
         assert_eq!(ctx.refused_requests(), 1);
@@ -780,7 +845,7 @@ mod tests {
         ctx.record_password_only_step();
         let http = submits(1);
         assert!(matches!(
-            ctx.send(&http, password_submit()).await,
+            ctx.send(&http, marked_submit()).await,
             Err(ConnectorError::Network(_))
         ));
         assert_eq!(http.request_count(), 0, "the submit never left");
@@ -788,7 +853,7 @@ mod tests {
         assert!(!ctx.relogin_password_sent());
         // The budget is spent all the same: no second try in this run.
         assert!(matches!(
-            ctx.send(&http, password_submit()).await,
+            ctx.send(&http, marked_submit()).await,
             Err(ConnectorError::ScaRequired)
         ));
         assert_eq!(http.request_count(), 0);
@@ -803,7 +868,7 @@ mod tests {
         let ctx = LoginContext::unattended_relogin(relogin_creds(), &ledger);
         ctx.record_password_only_step();
         let http = submits(1);
-        ctx.send(&http, password_submit()).await.unwrap();
+        ctx.send(&http, marked_submit()).await.unwrap();
         assert!(ctx.record_password_accepted().await.is_err());
         assert!(!ctx.relogin_accepted(), "not accepted without the marker");
     }

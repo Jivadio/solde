@@ -9,7 +9,7 @@ directory on top of it (`FixtureSet::from_dirs`).
 
 | Directory | Scenario |
 |---|---|
-| `day1/` | First sync, on 2026-01-15 (tests fix the clock to that date): session check, login with SMS code, three accounts, two pages of checking transactions (identical twins on 2026-01-13, one pending, one transaction on the still-open day), savings, and an investment account with two positions. |
+| `day1/` | First sync, on 2026-01-15 (tests fix the clock to that date): session check, login with SMS code, three accounts, two pages of checking transactions (identical twins on 2026-01-13, one pending, one transaction on the still-open day), savings, and an investment account with two positions and their quotes. |
 | `day2/` | Next day (2026-01-16): the pending supermarket payment is now booked (new date and label), the bakery day is complete, a new open-day transaction appears. |
 | `expired/` | The saved session is no longer valid (`401` on `/api/session`). |
 | `auth-failed/` | Wrong username or password (`401` on `/api/login`). |

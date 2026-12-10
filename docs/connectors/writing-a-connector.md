@@ -43,10 +43,14 @@ first `cargo check`. See `templates/connector/README.md`.
 
 A connector crate may declare as direct dependencies only
 `solde-connector-sdk` and the crates listed in
-`crates/connectors/allowed-deps.toml` (today `serde` and `serde_json`). The
-SDK re-exports what you need: `async_trait`, `NaiveDate`, `http::Url`. In
-tests, use `testkit::block_on` instead of an async runtime. Need another
-crate? Open an issue first.
+`crates/connectors/allowed-deps.toml` (today `serde`, `serde_json`, `base64`
+and `tracing`). The SDK re-exports what you need: `async_trait`,
+`NaiveDate`, `http::Url`. In tests, use `testkit::block_on` instead of an async
+runtime. Need another crate? Open an issue first.
+
+`tracing` is allowed for structural diagnostics only: log field names and JSON
+types, never a value. Bank payloads can be keyed by an account id or a label, so
+a log line must never print a key set of an object you did not recognise.
 
 `cargo xtask check-deps` and clippy (`crates/connectors/clippy.toml`) also
 reject, in bank connector crates:
@@ -94,8 +98,9 @@ The app builds one instance per bank connection, with that connection's own
   `Clock::now()` is midnight UTC of the fixture day, so an expiry earlier that
   day looks already past: when the bank only announces a date, use the end of
   that day (as `fake-bank` does).
-- `accounts`, `transactions(since)`, and `positions` if the bank has them
-  (the default returns `Unsupported`).
+- `accounts`, `transactions(since)`, and `positions` and `quotes` if the bank
+  has them (the default returns `Unsupported`). A quote is a snapshot per
+  instrument: the engine keeps the latest one.
 
 Build DTOs with their constructors, since more optional fields may be added
 later: `RemoteAccount::new(id, kind, name, currency).with_iban(..)`,

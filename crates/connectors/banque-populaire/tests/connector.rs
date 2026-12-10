@@ -541,9 +541,10 @@ fn live() {
     let io = ScriptedInteraction::new(vec![Scripted::Validated]);
     let run =
         block_on(full_sync(&bank, &interactive(&io, creds), None, since())).expect("live sync");
-    println!(
-        "{} accounts, {} transactions",
-        run.accounts.len(),
-        run.all_transactions().len()
+    // Nothing derived from the live data is printed: a pass or a failure
+    // message is all the run shows.
+    assert!(
+        !run.accounts.is_empty(),
+        "the live sync returned no account"
     );
 }

@@ -138,54 +138,79 @@ mod tests {
         (keys.collect(), KeypadDigits::from_pairs(table))
     }
 
+    /// A fake password of `len` random digits: no literal credentials in the
+    /// code.
+    fn fake_digits(len: usize) -> String {
+        let mut digits = String::new();
+        while digits.len() < len {
+            let random = solde_connector_sdk::crypto::uuid_v4().expect("random");
+            digits.extend(random.chars().filter(char::is_ascii_digit));
+        }
+        digits.truncate(len);
+        digits
+    }
+
     #[test]
     fn types_the_key_ids_of_the_digits() {
         let (keys, table) = keypad();
+        let password = fake_digits(6);
         let typed = table
-            .type_password(&keys, "0369", (Some(4), Some(8)))
+            .type_password(&keys, &password, (Some(4), Some(8)))
             .expect("typed");
-        // 0 -> k0, 3 -> k1, 6 -> k2, 9 -> k3.
-        assert_eq!(typed.expose(), "k0 k1 k2 k3");
+        // Digit `d` is on key `k{n}` with `(n * 3) % 10 == d`, so `n = (d * 7) % 10`.
+        let expected: Vec<String> = password
+            .chars()
+            .filter_map(|c| c.to_digit(10))
+            .map(|d| format!("k{}", (d * 7) % 10))
+            .collect();
+        assert_eq!(typed.expose(), expected.join(" "));
     }
 
     #[test]
     fn refuses_a_keypad_it_does_not_fully_recognise() {
         let (mut keys, table) = keypad();
+        let password = fake_digits(4);
         assert_eq!(
             KeypadDigits::known()
-                .type_password(&keys, "1234", (None, None))
+                .type_password(&keys, &password, (None, None))
                 .err(),
             Some(KeypadError::Unrecognised),
             "the compiled table is empty until fact 2 is measured"
         );
         keys[4] = key("k4", "a-new-image");
         assert_eq!(
-            table.type_password(&keys, "1234", (None, None)).err(),
+            table.type_password(&keys, &password, (None, None)).err(),
             Some(KeypadError::Unrecognised)
         );
         keys[4] = key("k4", "img0");
         assert_eq!(
-            table.type_password(&keys, "1234", (None, None)).err(),
+            table.type_password(&keys, &password, (None, None)).err(),
             Some(KeypadError::Unrecognised),
             "two keys showing the same digit"
         );
         keys.truncate(9);
-        assert!(table.type_password(&keys, "1234", (None, None)).is_err());
+        assert!(table.type_password(&keys, &password, (None, None)).is_err());
     }
 
     #[test]
     fn refuses_a_password_the_keypad_cannot_type() {
         let (keys, table) = keypad();
+        // A UUID holds hyphens, which no keypad key shows.
+        let not_digits = solde_connector_sdk::crypto::uuid_v4().expect("random");
         assert_eq!(
-            table.type_password(&keys, "12a4", (None, None)).err(),
+            table.type_password(&keys, &not_digits, (None, None)).err(),
             Some(KeypadError::NotDigits)
         );
         assert_eq!(
-            table.type_password(&keys, "", (None, None)).err(),
+            table
+                .type_password(&keys, &fake_digits(0), (None, None))
+                .err(),
             Some(KeypadError::NotDigits)
         );
         assert_eq!(
-            table.type_password(&keys, "123", (Some(8), Some(8))).err(),
+            table
+                .type_password(&keys, &fake_digits(3), (Some(8), Some(8)))
+                .err(),
             Some(KeypadError::Length)
         );
     }

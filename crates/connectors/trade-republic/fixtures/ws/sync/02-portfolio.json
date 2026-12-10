@@ -1,0 +1,9 @@
+{
+  "request": { "path": "/" },
+  "frames": [
+    { "text": "connected" },
+    {
+      "text": "1 A {\"categories\":[{\"positions\":[{\"isin\":\"XX0000000001\",\"name\":\"EXAMPLE WORLD INDEX FUND\",\"quantity\":\"12.5\",\"averageBuyIn\":\"90.00\",\"price\":\"98.40\",\"value\":\"1230.00\",\"currency\":\"EUR\"},{\"isin\":\"XX0000000002\",\"name\":\"EXAMPLE BOND FUND\",\"quantity\":\"10\",\"price\":\"123.81\",\"value\":\"1238.10\",\"currency\":\"EUR\"}]}]}"
+    }
+  ]
+}

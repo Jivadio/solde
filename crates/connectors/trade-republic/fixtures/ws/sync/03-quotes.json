@@ -1,0 +1,10 @@
+{
+  "request": { "path": "/" },
+  "frames": [
+    { "text": "connected" },
+    { "text": "1 A {\"isin\":\"XX0000000001\",\"exchangeIds\":[\"TDG\",\"LSX\"]}" },
+    { "text": "2 A {\"isin\":\"XX0000000002\",\"exchangeIds\":[\"TDG\"]}" },
+    { "text": "3 A {\"isin\":\"XX0000000001\",\"last\":{\"price\":\"99.10\",\"timestamp\":\"2026-01-15T09:30:00Z\"},\"currency\":\"EUR\"}" },
+    { "text": "4 A {\"isin\":\"XX0000000002\",\"last\":{\"price\":\"124.05\",\"timestamp\":\"2026-01-15T09:30:00Z\"},\"currency\":\"EUR\"}" }
+  ]
+}
