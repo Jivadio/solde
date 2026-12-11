@@ -692,8 +692,10 @@ impl BanquePostale {
         username: &str,
     ) -> Result<Session, ConnectorError> {
         let browser = self.browser.as_ref().ok_or_else(|| {
-            ConnectorError::broken(
-                "no browser helper available: the La Banque Postale login needs one",
+            // A local setup gap, not a broken connector: retried (and capped)
+            // rather than offering to switch banks.
+            ConnectorError::Network(
+                "no browser helper available: the La Banque Postale login needs one".to_owned(),
             )
         })?;
         let options = SessionOptions {
@@ -1248,8 +1250,12 @@ fn browser_error(error: BrowserError) -> ConnectorError {
             ..
         } => ConnectorError::Network("the browser helper timed out".to_owned()),
         // A token mismatch or a missing helper is a local configuration
-        // problem: `Broken` surfaces it, and the owner dismisses the switch
-        // proposal that comes with it.
+        // problem. It is retried (the engine caps its attempts) rather than
+        // marking the connector broken, which would offer to switch banks over
+        // a local setup mistake.
+        BrowserError::Unauthorized => ConnectorError::Network(
+            "the browser helper refused the token; check SOLDE_BROWSER_HELPER_TOKEN".to_owned(),
+        ),
         other => ConnectorError::broken(other.to_string()),
     }
 }
@@ -1325,8 +1331,14 @@ mod tests {
             browser_error(BrowserError::SessionNotFound),
             ConnectorError::SessionExpired
         );
+        // A local configuration problem is retried and capped, never broken.
         assert!(matches!(
             browser_error(BrowserError::Unauthorized),
+            ConnectorError::Network(_)
+        ));
+        // A real protocol mismatch still marks the connector broken.
+        assert!(matches!(
+            browser_error(BrowserError::Protocol("unexpected".to_owned())),
             ConnectorError::Broken { .. }
         ));
     }

@@ -70,7 +70,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
   "active_job": { "id": "…", "connection_id": "…", "status": "needs_user_action",
                   "trigger": "scheduled", "attempts": 1, "created_at": "…", "finished_at": null },
   "latest_job": { "…": "the most recent job, whatever its status" },
-  "challenge": { "challenge_id": "…", "connection": "…", "kind": "one_time_code", "url": null, "keypad": null },
+  "challenge": { "id": "…", "connection_id": "…", "kind": "one_time_code", "url": null, "keypad": null },
   "needs_user_action": true,
   "proposal": { "offer": "switch", "broken_since": "…" },
   "consent_valid_until": "…"
@@ -109,7 +109,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
 
 ```text
 event: challenge_raised
-data: {"type":"challenge_raised","connection_id":"…","challenge":{"challenge_id":"…","connection":"…","kind":"one_time_code","url":null,"keypad":null}}
+data: {"type":"challenge_raised","connection_id":"…","challenge":{"id":"…","connection_id":"…","kind":"one_time_code","url":null,"keypad":null}}
 ```
 
 | `type` | Fields | When |

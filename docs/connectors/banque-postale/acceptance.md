@@ -38,7 +38,7 @@ against the replayed T2 fixtures (no network, fake data only):
   raises exactly one `AppValidation` after the notice click and closes when the
   bank reports the approval;
 - a cancelled keypad challenge ends as `ChallengeCancelled`; a missing browser
-  helper fails as `Broken`, asking nothing;
+  helper is a local setup gap (`Network`, retried and capped), asking nothing;
 - the refusal and upstream-error `message` parameters map to `AuthFailed` and
   `ChallengeTimeout` as documented;
 - a keypad that is not ten distinct digits, or an answer that is not six

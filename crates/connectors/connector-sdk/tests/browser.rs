@@ -385,6 +385,31 @@ async fn wrong_token_is_unauthorized() {
 }
 
 #[tokio::test]
+async fn a_full_helper_is_unavailable_not_a_protocol_error() {
+    // The helper caps its sessions (four by default) and answers 429; it also
+    // answers 503 while shutting down. Both are local and transient, so a
+    // connector must retry them, never mark itself broken.
+    for status in [
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let router = Router::new().route("/v1/sessions", post(move || async move { status }));
+        let base = spawn(router).await;
+        let client = BrowserClient::new(base, SecretString::new(TOKEN)).unwrap();
+        let err = client
+            .create_session(&SessionOptions::default())
+            .await
+            .err()
+            .expect("the helper refuses");
+        assert!(matches!(err, BrowserError::Unavailable(_)), "{err:?}");
+        assert!(matches!(
+            ConnectorError::from(err),
+            ConnectorError::Network(_)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn unreachable_helper_is_a_network_error() {
     // Bind then drop to get a port nobody listens on.
     let port = {

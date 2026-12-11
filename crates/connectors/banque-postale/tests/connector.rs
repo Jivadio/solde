@@ -582,14 +582,16 @@ fn a_cancelled_keypad_challenge_cancels_the_login() {
 }
 
 #[test]
-fn a_missing_browser_helper_fails_the_login_cleanly() {
+fn a_missing_browser_helper_is_a_local_setup_gap() {
     let (env, _) = replay_env(&[fixture("login-ok")], day());
     let bank = BanquePostale::new(env);
     let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     let error = block_on(bank.login(&interactive(&io, credentials()), None))
         .map(|_| ())
         .expect_err("no browser");
-    assert!(matches!(error, ConnectorError::Broken { .. }));
+    // A local setup gap is retried (and capped), never a broken connector: a
+    // `Broken` here would offer to switch banks over a missing helper.
+    assert!(matches!(error, ConnectorError::Network(_)), "{error:?}");
     assert_eq!(io.count(), 0, "nothing was asked");
 }
 

@@ -161,19 +161,25 @@ On an untrusted device the bank shows a *« Pour plus de sécurité »* notice p
 | Keypad: read labels, click positions, submit | **Yes** | The bank's script writes positions into `password` and the fingerprint (`iscdName`) is set by scripts a plain client cannot run |
 | Notice → Continuer → waiting page | **Yes** | Script-rendered control; the click triggers the push server-side |
 | Waiting for mobile approval | Variant A (§ 4): yes (URL watch). Variant B: no | Variant B is pure polling of a URL; replayable over HTTP |
-| Account/statement reads | No | Server-rendered pages; the cookie jar is sufficient |
+| Account/statement reads | Usually no | Read over HTTP first; a page the bank fills with script is rendered in the session's kept browser |
 
 Rule for the connector (see also `writing-a-connector.md`): open a browser
-session for the login, capture the cookies/tokens, close the browser, then
-continue **in pure HTTP**. The browser is never used for data reads.
+session for the login, keep the cookie jar, and read data pages over HTTP
+first. When the bank serves a script-filled shell instead of the page, the
+connector renders that page in the **same logged-in browser**, whose helper
+handle travels sealed in the session blob; the helper closes the browser after
+ten idle minutes. No data page is ever fetched through a browser that is not
+the logged-in session.
 
 **What the connector implements.** The login runs in the browser helper: it
 opens the entry point, fills the identifier, asks the owner to tap the code on
 the keypad the page currently shows (only the clicked positions travel back),
 lets the page's own script build the submit, clicks the security notice when the
-bank shows one, and waits for the mobile approval. Only the resulting cookie jar
-leaves the browser; every data read then uses plain HTTP (§ 8). There is no
-plain-HTTP login path in the connector.
+bank shows one, and waits for the mobile approval. The cookie jar leaves the
+browser, and so does the helper's handle on it, sealed in the session blob: the
+data reads use plain HTTP first (§ 8) and render the page in that browser only
+when it carries no account card or no operations table. There is no plain-HTTP
+login path in the connector.
 
 ## 6. OTP / push triggers
 

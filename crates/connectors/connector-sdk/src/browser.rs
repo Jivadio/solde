@@ -782,6 +782,12 @@ impl HelperBackend {
         match status {
             401 => Err(BrowserError::Unauthorized),
             404 => Err(BrowserError::SessionNotFound),
+            // A full helper (one session per slot, four by default) or one that
+            // is shutting down is a local, transient capacity problem: the
+            // caller must not read it as a broken connector.
+            429 | 503 => Err(BrowserError::Unavailable(format!(
+                "the browser helper answered {status}"
+            ))),
             _ => Ok((status, bytes)),
         }
     }
