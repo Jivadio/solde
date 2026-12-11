@@ -491,6 +491,55 @@ fn a_refused_login_is_an_authentication_failure() {
 }
 
 #[test]
+fn a_refused_login_after_the_keypad_is_never_retried() {
+    // A refusal the connector cannot name (any message code other than the two
+    // it knows) ends the attempt: the code was already submitted, so a retry
+    // would pose another keypad and send it again.
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6]));
+        runs.push(done());
+        runs
+    };
+    let (bank, _) = connector_with(
+        &["login-ok"],
+        browser(runs, &format!("{LOGIN_URL}/message/0x00000001")),
+    );
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    let error = block_on(bank.login(&interactive(&io, credentials()), None))
+        .map(|_| ())
+        .expect_err("the bank refused the login");
+    assert_eq!(
+        error,
+        ConnectorError::ChallengeTimeout,
+        "a post-submit refusal must not be retryable"
+    );
+}
+
+#[test]
+fn a_submit_that_times_out_is_never_retried() {
+    // The six positions were clicked and the submit click expired: it may have
+    // reached the bank, so the engine must not retry with another keypad even
+    // though the helper reported a timeout.
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6])); // the keypad clicks
+        runs.push(timeout()); // #btnConfirmer
+        runs
+    };
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    let error = block_on(bank.login(&interactive(&io, credentials()), None))
+        .map(|_| ())
+        .expect_err("the submit timed out");
+    assert_eq!(
+        error,
+        ConnectorError::ChallengeTimeout,
+        "a submit that may have been sent is not retried"
+    );
+}
+
+#[test]
 fn a_keypad_that_changed_is_broken() {
     let mut runs = opening_runs();
     runs.pop(); // the expected keypad

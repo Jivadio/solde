@@ -258,7 +258,12 @@ mod tests {
         let mut out = Vec::new();
         write_connectors(&mut out).expect("catalog");
         let text = String::from_utf8(out).expect("UTF-8");
-        for id in ["banque-postale", "enable-banking", "trade-republic"] {
+        for id in [
+            "banque-postale",
+            "banque-populaire",
+            "enable-banking",
+            "trade-republic",
+        ] {
             assert!(
                 text.lines()
                     .any(|line| line.starts_with(&format!("{id}\t"))),
@@ -268,10 +273,6 @@ mod tests {
         assert!(
             text.contains("\tLa Banque Postale\texperimental\taccounts,transactions"),
             "{text}"
-        );
-        assert!(
-            !text.contains("\tbanque-populaire\t"),
-            "a connector that does not implement the trait is not offered"
         );
         assert!(
             text.lines().all(|line| line.split('\t').count() == 4),

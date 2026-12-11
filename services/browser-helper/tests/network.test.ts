@@ -102,14 +102,17 @@ describe("policy parsing", () => {
       { documents: ["example.com"], resources: [], auto_admit: ["com"] },
     ];
     for (const raw of cases) {
-      assert.throws(
-        () => parseNetworkPolicy(raw),
-        (error: unknown) =>
-          error instanceof Error &&
-          error.name === "RequestError" &&
-          !error.message.includes("Example.com"),
-        JSON.stringify(raw),
-      );
+      let error: unknown;
+      try {
+        parseNetworkPolicy(raw);
+      } catch (thrown) {
+        error = thrown;
+      }
+      assert.ok(error instanceof Error, JSON.stringify(raw));
+      assert.equal(error.name, "RequestError", JSON.stringify(raw));
+      // The message never repeats the offending value: a host is untrusted
+      // input, and the shape is what the caller has to fix.
+      assert.doesNotMatch(error.message, /Example\.com/, JSON.stringify(raw));
     }
   });
 });

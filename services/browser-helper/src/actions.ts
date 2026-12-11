@@ -189,7 +189,8 @@ function readWaitUntil(raw: unknown): "load" | "domcontentloaded" | "commit" {
   return raw as "load" | "domcontentloaded" | "commit";
 }
 
-function readTimeout(raw: unknown): number {  if (raw === undefined) return DEFAULT_WAIT_MS;
+function readTimeout(raw: unknown): number {
+  if (raw === undefined) return DEFAULT_WAIT_MS;
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > MAX_WAIT_MS) {
     throw new RequestError(`wait_for: timeout_ms must be an integer between 1 and ${MAX_WAIT_MS}`);
   }

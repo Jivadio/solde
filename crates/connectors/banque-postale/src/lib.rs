@@ -557,9 +557,11 @@ impl BanquePostale {
                 match message {
                     BankMessage::InvalidCredentials => return Err(ConnectorError::AuthFailed),
                     BankMessage::Refused => {
-                        return Err(ConnectorError::Network(
-                            "the bank refused the login".to_owned(),
-                        ));
+                        // The login attempt is over: the bank refused it without
+                        // judging the credentials, and a retry would pose another
+                        // keypad and submit the code again (§ 3). The owner
+                        // starts again.
+                        return Err(ConnectorError::ChallengeTimeout);
                     }
                     BankMessage::Notice => {
                         // The old notice page: its Continuer link sends the
@@ -609,6 +611,19 @@ impl BanquePostale {
         Err(ConnectorError::ChallengeTimeout)
     }
 
+    /// A failure once the keypad answer was submitted: nothing may look retryable.
+    ///
+    /// The engine retries `Network`; here a retry would open a fresh browser, show
+    /// the owner another keypad, submit the code again and may send a new push
+    /// against a bank that just refused. The owner restarts the login instead
+    /// (`ChallengeTimeout`, exactly what the approval wait already returns).
+    fn no_retry_after_keypad(error: ConnectorError) -> ConnectorError {
+        match error {
+            ConnectorError::Network(_) => ConnectorError::ChallengeTimeout,
+            other => other,
+        }
+    }
+
     /// Whether the browser is past the login and on the member's session.
     ///
     /// A legacy synthesis URL is conclusive. Otherwise the page must have left
@@ -616,11 +631,13 @@ impl BanquePostale {
     /// away (an interstitial, a redirect hop, a WAF page) is not a session yet,
     /// and inside `/auth/` the app's markers prove nothing.
     async fn session_ready(session: &BrowserSession, url: &str) -> Result<bool, ConnectorError> {
-        if is_synthesis(url) {
-            return Ok(true);
-        }
+        // Inside the login app nothing proves a session, even when a route
+        // parameter names a synthesis.
         if in_login_app(url) {
             return Ok(false);
+        }
+        if is_synthesis(url) {
+            return Ok(true);
         }
         for marker in LOGGED_IN_SELECTORS {
             if Self::present(session, marker, Duration::from_secs(1)).await? {
@@ -743,8 +760,16 @@ impl BanquePostale {
                 ));
             }
         };
-        Self::submit_keypad(session, &keypad, &positions).await?;
-        self.await_login(session, ctx).await?;
+        // From the submit on, the code may have reached the bank: no failure
+        // may be retryable, because the engine retries `Network` and a retry
+        // would open a fresh browser, pose another keypad, submit the code
+        // again and possibly send a new push (§ 3). The owner restarts instead.
+        let submitted = async {
+            Self::submit_keypad(session, &keypad, &positions).await?;
+            self.await_login(session, ctx).await
+        }
+        .await;
+        submitted.map_err(Self::no_retry_after_keypad)?;
         // The bank serves its account pages as a script-filled shell: keep this
         // browser and let the reads render the pages in it. The cookies still
         // travel with the blob, for the probe and for a bank that serves HTML.
@@ -1021,6 +1046,15 @@ impl BankConnector for BanquePostale {
                 tracing::info!("saved session accepted");
                 return self.outcome(jar);
             }
+            // The saved session's browser is still open in the helper: close it
+            // before the fresh login opens another, or every re-login within
+            // the helper's idle window would hold one of its slots with a bank
+            // page in it.
+            if let (Some(browser), Some(handle)) = (self.browser.as_ref(), jar.browser())
+                && let Ok(stale) = browser.attach(handle)
+            {
+                let _ = stale.close().await;
+            }
             tracing::info!("saved session unusable");
         }
         if ctx.is_unattended() {
@@ -1176,8 +1210,18 @@ fn bank_message(url: &str) -> Option<BankMessage> {
 }
 
 /// Whether a URL is one of the account syntheses.
+///
+/// Only the path counts: a login-app route may carry a `return` or `url`
+/// parameter that names a synthesis, and that is not a session.
 fn is_synthesis(url: &str) -> bool {
-    url.contains("afficheSynthese") || url.contains("synthese_ccp") || url.contains("synthese_ep")
+    Url::parse(url)
+        .map(|parsed| {
+            let path = parsed.path();
+            path.contains("afficheSynthese")
+                || path.contains("synthese_ccp")
+                || path.contains("synthese_ep")
+        })
+        .unwrap_or(false)
 }
 
 /// Whether a page URL is still the login app. An unparsable URL counts as
@@ -1267,6 +1311,18 @@ mod tests {
         assert!(!in_login_app(&format!("{base}/voscomptes/synthese")));
         // An unparsable URL has not been shown to be the client area.
         assert!(in_login_app("not a url"));
+    }
+
+    #[test]
+    fn a_synthesis_named_in_a_parameter_is_not_a_session() {
+        // The login app may carry the page to return to in its query: only the
+        // path proves where the browser is.
+        assert!(!is_synthesis(
+            "https://b.invalid/auth/digital-authentification/connexion?url=%2Fvoscomptes%2FcanalXHTML%2FcomptesCommun%2Fsynthese_ccp%2FafficheSyntheseCCP-synthese_ccp.ea"
+        ));
+        assert!(is_synthesis(
+            "https://b.invalid/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea?from=login"
+        ));
     }
 
     #[test]

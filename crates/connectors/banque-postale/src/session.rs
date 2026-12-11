@@ -280,7 +280,17 @@ fn parse_set_cookie(header: &str, host: &str, default_path: &str) -> Option<Pars
         match key.to_ascii_lowercase().as_str() {
             "domain" => {
                 if !value.is_empty() {
-                    domain = Some(value.to_ascii_lowercase());
+                    // RFC 6265 §5.2.3: a `Domain` attribute always makes a
+                    // domain cookie, with or without the leading dot the
+                    // browser writes. Stored host-only, it would never reach
+                    // the bank's own subdomain, and would not replace the
+                    // browser's dotted copy either.
+                    let value = value.to_ascii_lowercase();
+                    domain = Some(if value.starts_with('.') {
+                        value
+                    } else {
+                        format!(".{value}")
+                    });
                 }
             }
             "path" => {
@@ -440,6 +450,25 @@ mod tests {
         );
         session.absorb(["T=; Max-Age=0"], &page);
         assert_eq!(session.cookie_header(&page).as_deref(), Some("S=one"));
+    }
+
+    #[test]
+    fn a_domain_attribute_without_a_dot_is_still_a_domain_cookie() {
+        let mut session = Session::default();
+        let page = url("https://voscomptesenligne.labanquepostale.fr/voscomptes/x");
+        session.absorb(["S=one; Domain=labanquepostale.fr; Path=/"], &page);
+        // Replaced, not duplicated, by the browser's dotted copy, and sent to
+        // the bank's own subdomain rather than to nothing.
+        session.absorb(["S=two; Domain=.labanquepostale.fr; Path=/"], &page);
+        assert_eq!(session.cookies.len(), 1);
+        assert_eq!(
+            session
+                .cookie_header(&url(
+                    "https://voscomptesenligne.labanquepostale.fr/voscomptes"
+                ))
+                .as_deref(),
+            Some("S=two")
+        );
     }
 
     #[test]

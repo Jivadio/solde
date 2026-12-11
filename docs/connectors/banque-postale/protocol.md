@@ -337,7 +337,7 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 |---|---|
 | `403` on the entry point (§ 1), or any WAF/SSO block before credentials are sent | `Network` (upstream blocked; never `AuthFailed` — the credentials were not judged) |
 | Wrong identifier or keypad positions: auth POST answers `401/403`, or `200` re-rendering the login form, or `message.html?param=0x132120c8` | `AuthFailed` |
-| `message.html` with any `param` other than `AuthentInfoAF` and `0x132120c8` | `Network` (upstream refused the login without judging credentials) |
+| `message.html` with any `param` other than `AuthentInfoAF` and `0x132120c8` | `ChallengeTimeout` (the attempt is over; a retry would submit the code again) |
 | Session probe redirected to login | `SessionExpired` |
 | Challenge required but mode is `Unattended` | `ScaRequired` (send nothing) |
 | Approval wait expires, or the bank reports a refusal (`message.html`) | `ChallengeTimeout` (the bank gives no explicit decline signal; see § 4) |
@@ -416,19 +416,24 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   by the page's own submit, not guessed.
 - **Submit and classification.** `#btnConfirmer` submits once, never retried.
   The connector then polls the page: leaving `/auth/` **with** a session marker
-  (`Se déconnecter` or `Mon profil`) is success, as is a legacy synthesis URL; a
+  (`Se déconnecter` or `Mon profil`) is success, as is a legacy synthesis URL
+  (matched on its path: a login route may name a synthesis in its query); a
   page that left the app without a marker is not a session yet. A re-rendered
   `formAccesCompte` is `AuthFailed`, the bank's
   `message` pages are classified on their code (`0x132120c8` is
-  `AuthFailed`, any other refusal is `Network`), and an unsupported strong-auth
-  screen (SMS, Certicode Plus, a new keypad) is `Broken`.
+  `AuthFailed`, any other refusal ends the attempt as `ChallengeTimeout`), and
+  an unsupported strong-auth screen (SMS, Certicode Plus, a new keypad) is
+  `Broken`.
 - **Approval.** The security notice is checked **before** the approval screen:
   its `Continuer` is the only push trigger. The connector clicks it once (the
   SPA's notice button, or the old page's `#back-link`) and then waits for the
   same session proof while raising `AppValidation`. The bank stays the authority;
   a message page during the wait is `ChallengeTimeout`, and a login that never
   reaches the client area is `ChallengeTimeout` too — never a `Network` failure
-  the engine would retry with another keypad.
+  the engine would retry with another keypad. Once the keypad answer is
+  submitted, **no** failure is retryable: a helper timeout there becomes
+  `ChallengeTimeout`, because a retry would submit the code again and may send a
+  new push.
 - **Session.** The blob is the cookie jar and nothing else, each cookie with
   its name, value, domain and path (`{"cookies":[{"name","value","domain","path"}]}`);
   a request carries only the cookies whose domain and path cover it.
