@@ -83,8 +83,15 @@ fn parse_card(card: &str) -> Result<ParsedAccount, ConnectorError> {
         .find_map(|text| account_number(&text))
         // The rendered page may carry the number as the link's text rather
         // than in a span of its own: search the card's whole text too.
-        .or_else(|| account_number(&html::text(card)))
-        .ok_or_else(|| ConnectorError::broken("an account card has no account number"))?;
+        .or_else(|| account_number(&html::text(card)));
+    let Some(number) = number else {
+        // Structural only: where the text sits and what it looks like, never a
+        // value (a text length is enough to tell a masked number from a label).
+        log_card_shape(card);
+        return Err(ConnectorError::broken(
+            "an account card has no account number",
+        ));
+    };
     let balance_cell = html::by_class(card, "p", "amount-euro")
         .into_iter()
         .next()
@@ -96,6 +103,88 @@ fn parse_card(card: &str) -> Result<ParsedAccount, ConnectorError> {
             .with_balance_minor(Some(balance)),
         statement,
     })
+}
+
+/// Logs where an unreadable card keeps its text, in lengths and attribute
+/// names only: enough to adapt the parser without a single account number,
+/// label or amount reaching a log line.
+fn log_card_shape(card: &str) {
+    let spans = html::find_tags(card, "span");
+    let shapes: Vec<String> = spans
+        .iter()
+        .take(14)
+        .map(|span| {
+            let inner = html::contents(card, span)
+                .map(|(inner, _)| inner)
+                .unwrap_or("");
+            let text = html::text(inner);
+            format!(
+                "{{len={},digits={},n={},deg={},attrs={}}}",
+                text.chars().count(),
+                text.chars().any(|c| c.is_ascii_digit()),
+                text.trim_start().starts_with(['N', 'n']),
+                text.contains(['°', 'º']),
+                attribute_names(span.attrs),
+            )
+        })
+        .collect();
+    let anchors = html::find_tags(card, "a");
+    let anchor_shapes: Vec<String> = anchors
+        .iter()
+        .take(3)
+        .map(|anchor| {
+            let inner = html::contents(card, anchor)
+                .map(|(inner, _)| inner)
+                .unwrap_or("");
+            let text = html::text(inner);
+            format!(
+                "{{len={},digits={},deg={},attrs={}}}",
+                text.chars().count(),
+                text.chars().any(|c| c.is_ascii_digit()),
+                text.contains(['°', 'º']),
+                attribute_names(anchor.attrs),
+            )
+        })
+        .collect();
+    let text = html::text(card);
+    tracing::debug!(
+        card_bytes = card.len(),
+        text_len = text.chars().count(),
+        degree = text.matches(['°', 'º']).count(),
+        digits = text.chars().filter(char::is_ascii_digit).count(),
+        spans = spans.len(),
+        span_shapes = shapes.join(","),
+        anchors = anchors.len(),
+        anchor_shapes = anchor_shapes.join(","),
+        "account card shape"
+    );
+}
+
+/// The attribute names of an opening tag, never their values.
+fn attribute_names(attrs: &str) -> String {
+    let bytes = attrs.as_bytes();
+    let mut names: Vec<&str> = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/') {
+            index += 1;
+        }
+        let start = index;
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && bytes[index] != b'='
+            && bytes[index] != b'/'
+        {
+            index += 1;
+        }
+        if index > start && names.len() < 6 {
+            names.push(&attrs[start..index]);
+        }
+        while index < bytes.len() && !bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+    }
+    names.join("|")
 }
 
 /// The bank's displayed account number, normalized (whitespace removed), which
