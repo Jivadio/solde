@@ -1,0 +1,14 @@
+{
+  "request": {
+    "method": "GET",
+    "path": "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea",
+    "query": "compte.numero=11111111-1111-1111-1111-111111111111&typeRecherche=5&page=4"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "text/html"
+    },
+    "body": "<table class=\"list operations table-version2020\" id=\"mouvementsTable\"><tr class=\"row head\"><th class=\"col\">Date</th><th class=\"col\">Libellé</th><th class=\"col\">Montant</th></tr><tr class=\"row btn-full-lightbox\"><td class=\"col label col-date\"><span class=\"sorted-value\">01/10/2026</span></td><td class=\"col label col-libelle\">PAGE 4</td><td class=\"col montant cell-right col-montant\"><span>- 1,00 €</span></td><td class=\"col label col-montant-brut sr-only\">-1.0</td></tr></table><a href=\"https://voscomptesenligne.labanquepostale.fr/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=11111111-1111-1111-1111-111111111111&amp;typeRecherche=5&amp;page=5\">Older operations</a>"
+  }
+}

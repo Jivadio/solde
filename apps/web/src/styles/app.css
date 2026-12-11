@@ -2225,3 +2225,53 @@ html.sd-modal-open {
     transition-duration: 1ms !important;
   }
 }
+
+/* --- Bank keypad challenge --------------------------------------------- */
+
+.sd-keypad-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sd-keypad {
+  display: grid;
+  /* The bank decides how many columns its keypad has (the challenge carries
+     it); five is the layout every connector seen so far sends. */
+  grid-template-columns: repeat(var(--sd-keypad-columns, 5), minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.sd-keypad__key {
+  min-height: var(--space-12);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.sd-keypad__key:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.sd-keypad__key:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.sd-keypad__key:disabled {
+  cursor: default;
+  color: var(--ink-muted);
+}
+
+.sd-keypad__progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}

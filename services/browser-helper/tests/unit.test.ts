@@ -145,10 +145,25 @@ describe("action validation", () => {
       { op: "wait_for", url_contains: "/accueil", timeout_ms: 15_000 },
       { op: "text", selector: "#message" },
       { op: "attribute", selector: "#logo", name: "src" },
+      { op: "html" },
       { op: "screenshot", selector: "#panel" },
     ]);
-    assert.equal(actions.length, 8);
+    assert.equal(actions.length, 9);
     assert.equal(actions[0]?.op, "goto");
+  });
+
+  it("accepts a committed goto and refuses another wait", () => {
+    const [action] = parseActions([
+      { op: "goto", url: "https://bank.invalid/login", wait_until: "commit" },
+    ]);
+    assert.equal(action?.op, "goto");
+    assert.throws(
+      () =>
+        parseActions([
+          { op: "goto", url: "https://bank.invalid/login", wait_until: "networkidle" },
+        ]),
+      /wait_until/,
+    );
   });
 
   it("refuses an unknown op", () => {

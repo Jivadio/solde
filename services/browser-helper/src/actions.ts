@@ -53,7 +53,12 @@ export class RequestError extends Error {
 }
 
 export type Action =
-  | { readonly op: "goto"; readonly url: string }
+  | {
+      readonly op: "goto";
+      readonly url: string;
+      /** When the navigation counts as done; `commit` for a page that never settles. */
+      readonly waitUntil: "load" | "domcontentloaded" | "commit";
+    }
   | { readonly op: "fill"; readonly selector: string; readonly value: string; readonly secret: boolean }
   | { readonly op: "click"; readonly selector: string }
   | {
@@ -64,6 +69,7 @@ export type Action =
     }
   | { readonly op: "text"; readonly selector: string }
   | { readonly op: "attribute"; readonly selector: string; readonly name: string }
+  | { readonly op: "html" }
   | { readonly op: "screenshot"; readonly selector: string };
 
 export interface ActionResult {
@@ -172,6 +178,17 @@ function readUrl(raw: unknown): string {
   return url.href;
 }
 
+/** When a `goto` counts as done. A bank page that never settles is read after `commit`. */
+const WAIT_UNTIL = new Set(["load", "domcontentloaded", "commit"]);
+
+function readWaitUntil(raw: unknown): "load" | "domcontentloaded" | "commit" {
+  if (raw === undefined) return "domcontentloaded";
+  if (typeof raw !== "string" || !WAIT_UNTIL.has(raw)) {
+    throw new RequestError('goto: wait_until must be "load", "domcontentloaded" or "commit"');
+  }
+  return raw as "load" | "domcontentloaded" | "commit";
+}
+
 function readTimeout(raw: unknown): number {
   if (raw === undefined) return DEFAULT_WAIT_MS;
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > MAX_WAIT_MS) {
@@ -192,7 +209,11 @@ export function parseActions(input: unknown): Action[] {
     const op = entry["op"];
     switch (op) {
       case "goto":
-        return { op: "goto", url: readUrl(entry["url"]) } as const;
+        return {
+          op: "goto",
+          url: readUrl(entry["url"]),
+          waitUntil: readWaitUntil(entry["wait_until"]),
+        } as const;
       case "fill": {
         const value = entry["value"];
         if (typeof value !== "string") {
@@ -249,9 +270,13 @@ export function parseActions(input: unknown): Action[] {
         } as const;
       case "screenshot":
         return { op: "screenshot", selector: readSelector(entry["selector"], "screenshot") } as const;
+      // The page as the browser rendered it (scripts run), charged to the same
+      // budget as any other value: a bank pages a client-rendered shell.
+      case "html":
+        return { op: "html" } as const;
       default:
         throw new RequestError(
-          `actions[${index}]: unknown op (expected goto, fill, click, wait_for, text, attribute or screenshot)`,
+          `actions[${index}]: unknown op (expected goto, fill, click, wait_for, text, attribute, html or screenshot)`,
         );
     }
   });
@@ -380,7 +405,7 @@ async function runOne(
   switch (action.op) {
     case "goto": {
       await page.goto(action.url, {
-        waitUntil: "domcontentloaded",
+        waitUntil: action.waitUntil,
         timeout: left(timeouts.navigation),
       });
       return {};
@@ -431,6 +456,24 @@ async function runOne(
         timeout: left(timeouts.action),
       });
       return { value: chargeResult(budget, attribute, index) };
+    }
+    case "html": {
+      // `page.content()` takes no timeout and a stalled renderer would hold
+      // the session: bound it like an element count, and mark the page stuck
+      // when the call is cut off.
+      const content = page.content();
+      void content.catch(() => undefined);
+      const limit = left(timeouts.action);
+      let timer: NodeJS.Timeout | undefined;
+      const html = await Promise.race([
+        content,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new ActionFailure("timeout", index, true)), Math.max(1, limit));
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      return { value: chargeResult(budget, html, index) };
     }
     case "screenshot": {
       if ((await countElements(page, action.selector, left(timeouts.action), index)) === 0) {

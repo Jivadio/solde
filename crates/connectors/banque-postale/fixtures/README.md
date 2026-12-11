@@ -31,9 +31,10 @@ Two ways to combine the directories:
   not inherit the base (a re-login starts from a dead session).
 
 The session cookie in the entry and auth responses holds the test canary
-`CANARY-7f3a9c`, so the connector tests can assert it never reaches the logs
-(the check itself lives in `connector-sdk/testkit` and lands with the
-connector, T5).
+`CANARY-7f3a9c`. The connector now logs in through the browser helper, so the
+login fixtures (`01`–`03`, and the notice/waiting pages) are no longer played:
+they document the flow, and the tests replay the scripted browser instead. The
+cookie canary is still asserted against the session and the logs.
 
 `cargo xtask fixtures-scrub-check` must stay green on this directory. The raw
 captures these fixtures were modelled on are kept off-repo.
@@ -41,17 +42,18 @@ captures these fixtures were modelled on are kept off-repo.
 Amounts use the bank's real formatting: a narrow no-break space (U+202F) as
 the thousand separator and before the euro sign, a comma decimal, and a
 `€` or `EUR` marker in the visible cell only — the `col-montant-brut` cell
-carries the machine value with a dot decimal (protocol §10). The grouped
-account number on the checking card (`N°`, U+00A0, `000`, U+202F,
-`00000001`) exercises the whitespace normalization that §9 makes the stable
-identity, and that card's balance is negative so the overdraft sign path is
-covered.
+carries the machine value with a dot decimal (protocol §10). The connector
+also accepts a typographic minus (`&minus;`, U+2212) as the sign of a
+negative amount, which the live pages sometimes serve. The grouped account
+number on the checking card (`N°`, U+00A0, `000`, U+202F, `00000001`)
+exercises the whitespace normalization that §9 makes the stable identity, and
+that card's balance is negative so the overdraft sign path is covered.
 
 ## Scenarios
 
 | Directory | How to load | Scenario |
 |---|---|---|
-| `login-ok/` | standalone | Trusted-device login (no push): entry redirect → login form → auth POST → `302` to `identif.ea` → home `302` to the checking synthesis. Two synthesis copies, for the landing page and the later `accounts()` read. Three accounts (checking, Livret A, LEP), the checking statement with two identical `CARD PAYMENT BAKERY` rows on 13/10, a second statement page, both savings statements. |
+| `login-ok/` | standalone | Trusted-device login (no push): entry redirect → login form → auth POST → `302` to `identif.ea` → home `302` to the checking synthesis. Two synthesis copies, for the landing page and the later `accounts()` read. Three accounts (checking, Livret A, LEP), the checking statement with two identical `CARD PAYMENT BAKERY` rows on 13/10, a second statement page, both savings statements. The cards carry the live link shapes (11 Dec 2026): the checking one links to `menuReleve-releve_ccp.ea`, the savings ones to `frame-releve_cne.ea`; the connector rebuilds the `init` page from their coordinates (the `frame` stays the `404` fallback). |
 | `challenge/` | overlay | Untrusted-device login, approved: auth POST → notice page (`message.html?param=AuthentInfoAF`, Continuer target in a script variable) → waiting page with `PPH`/`URL_AF_POLLING` → the poll answers `200` (keep waiting), then `302` to the synthesis. Two synthesis copies, for the landing page and the later `accounts()` read. |
 | `refused/` | overlay | Same prelude, then the poll answers `302` to `message.html?param=AuthentAppRejected`, which is **answered** so the connector classifies the page → `ChallengeTimeout`. The same page reached from the auth POST (§3) would be an upstream refusal (`Network`, see `auth-param-other/`); reached while polling the approval (§4) it means not approved. |
 | `relogin/` | standalone | Trusted-device **re-login** after an expired session: the probe `302`s to the login form, then entry → form → auth `302` → home `302` → synthesis (two copies). This is the unattended re-login the maintainer decision in §3 is about. |
@@ -68,6 +70,8 @@ covered.
 | `unknown-product/` | overlay | A valid card with a label outside the §9 table (`Compte Titres`) → `Broken`, never a skipped account. |
 | `pending-day1/` | overlay | The checking statement carries a pending supermarket payment (`data-status="pending"`, 14/10). |
 | `pending-day2/` | overlay | Same request key: that payment is now booked (15/10, booked label). |
+| `relabel/` | overlay | Same checking statement as `login-ok/06`, with one label rewritten in place (`TRANSFER RENT OCTOBER` → `TRANSFER RENT 10/2026`): the operation must keep its id across syncs. |
+| `too-many-pages/` | overlay | Eleven statement pages where the connector reads ten: a page still follows the cap, so the snapshot is `Broken` instead of being silently truncated. |
 
 ## Pending → booked is two syncs
 
@@ -118,14 +122,17 @@ plausibly so a connector can be written and tested against them. Each is marked
 - The `Older operations` link and the `&page=2` statement (`login-ok/06`,
   `login-ok/07`): the pagination shape is illustrative — no pagination was
   observed.
-- `typeRecherche=15` on the savings cards (`login-ok/05`): checking uses `"5"`;
-  the savings values are modelled, not captured.
+- `typeRecherche=5` on the checking card and `typeRecherche=15` on the savings
+  cards (`login-ok/04`, `login-ok/05`) were observed on the live card links
+  (11 Dec 2026); only the endpoints they lead to are rebuilt by the connector
+  (§ 8), never used as they are.
 
 ## Tests
 
 `tests/fixtures_load.rs` loads every scenario on its own, checks the expected
 number of distinct request keys (an accidentally emptied directory would
 otherwise load fine), and loads every overlay a connector test will use — with
-the pending overlays kept separate. It checks shape only, not behaviour: the
-behavioural tests (retry consumed, overlays applied, canary absent from logs)
-land with the connector (T5).
+the pending overlays kept separate. It checks shape only, not behaviour:
+`tests/connector.rs` covers the behaviour (retry consumed, overlays applied,
+canary absent from logs), and it does **not** use the pending overlays while
+no pending marker has been observed.

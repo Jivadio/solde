@@ -420,6 +420,18 @@ pub enum ChallengeKindDto {
     AppApproval,
     /// Open `url`, consent, then answer with the URL the bank redirected to.
     Redirect,
+    /// Tap your digits on the bank's keypad; answer with the clicked
+    /// positions, in order, as a string of digits (for example `"409271"`).
+    Keypad,
+}
+
+/// The keys of a bank's shuffled login keypad.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct KeypadDto {
+    /// The ten key labels, in on-screen order (each one digit).
+    pub keys: Vec<String>,
+    /// How many columns the keys are laid out in.
+    pub columns: u32,
 }
 
 /// A 2FA challenge waiting for the connection owner. It expires after five
@@ -434,6 +446,9 @@ pub struct ChallengeDto {
     /// For `redirect` only: the consent page. Show it as a link for the
     /// member to open; never open it on their behalf.
     pub url: Option<String>,
+    /// For `keypad` only: the keys to show. The answer is the clicked
+    /// positions, never the digits.
+    pub keypad: Option<KeypadDto>,
 }
 
 impl From<ChallengeView> for ChallengeDto {
@@ -444,10 +459,15 @@ impl From<ChallengeView> for ChallengeDto {
             kind: match challenge.kind {
                 ChallengeKind::AppApproval => ChallengeKindDto::AppApproval,
                 ChallengeKind::Redirect => ChallengeKindDto::Redirect,
+                ChallengeKind::Keypad => ChallengeKindDto::Keypad,
                 // A one-time code, or a kind a newer engine adds: ask for text.
                 _ => ChallengeKindDto::OneTimeCode,
             },
             url: challenge.url,
+            keypad: challenge.keypad.map(|keypad| KeypadDto {
+                keys: keypad.keys,
+                columns: keypad.columns,
+            }),
         }
     }
 }

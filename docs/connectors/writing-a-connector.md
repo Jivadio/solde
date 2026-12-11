@@ -188,7 +188,9 @@ Data rules:
 - Interactive: the connection owner clicked "sync now". The context holds the
   credentials (`ctx.credentials()`) and a way to ask the user:
   `ctx.challenge(Challenge::Otp { .. })` (or `AppValidation`, `Choice`,
-  `Redirect` for a consent page).
+  `Redirect` for a consent page, `Keypad` for a code tapped on the bank's own
+  shuffled keypad: the answer is `ChallengeResponse::Positions`, the clicked
+  indexes, never the digits).
 - Unattended: scheduled, background or MCP sync. The context holds **no
   credentials and no interaction**: `ctx.credentials()` is `None` and
   `ctx.challenge` always returns `ScaRequired`. A connector therefore cannot
@@ -372,6 +374,34 @@ List every OTP trigger of your bank in its `protocol.md`.
 
   Then continue with `HttpClient`. The helper URL must be HTTPS, or plain
   HTTP on loopback only.
+
+  A bank that fills its pages with script can be read through the same browser:
+  keep the session's handle (seal it in the session blob), `attach` to it from
+  the data reads, `goto_committed` the page and read it with the `html` action
+  (`BrowserClient` and `Action`). The helper closes that browser after ten idle
+  minutes, and a scheduled sync does this too — it is a render, not a login, so
+  it must send no OTP trigger.
+
+  Declare the hosts your flow expects, so a page the bank serves cannot carry
+  the session elsewhere: `documents` for the pages that may become the session's
+  own, `resources` for what they load, and `auto_admit` for a CDN whose
+  hostnames rotate.
+
+  ```rust
+  let options = SessionOptions {
+      network: Some(NetworkPolicy {
+          documents: vec!["bank.example".to_owned()],
+          resources: vec!["bank.example".to_owned(), "assets.bank.example".to_owned()],
+          auto_admit: vec![],
+          auto_admit_max: 0,
+      }),
+      ..SessionOptions::default()
+  };
+  ```
+
+  A malformed suffix fails at `create_session`, before any request. A session
+  without a policy keeps the transport rule alone; a session with one opens no
+  WebSocket.
 - **`ws::WsClient`** is the only WebSocket path (first user: Trade
   Republic), and it comes from `env.ws`. It accepts `wss://` only, logs host
   and a redacted path (never the query, headers or frames), caps frames at

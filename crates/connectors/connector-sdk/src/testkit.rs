@@ -264,6 +264,13 @@ pub fn interactive_redirect<'a>(
     LoginContext::interactive(io, credentials).with_redirect_target(target)
 }
 
+/// A live [`BrowserClient`] from `SOLDE_BROWSER_HELPER_TOKEN` and
+/// `SOLDE_BROWSER_HELPER_PORT`, for a local `#[ignore]` test against a real
+/// bank. `None` when no token is configured.
+pub fn live_browser() -> Option<crate::browser::BrowserClient> {
+    crate::browser::BrowserClient::from_env().ok()
+}
+
 /// A live [`ConnectorEnv`] (real network, system clock in `zone`) for a
 /// local `#[ignore]` test against your own account. (Bank crates may not
 /// build HTTP clients themselves.)
@@ -366,6 +373,8 @@ pub enum Scripted {
     Chosen(usize),
     /// The callback URL the bank "redirected" to.
     Redirected(String),
+    /// The clicked positions of a bank keypad challenge.
+    Positions(Vec<u8>),
     /// The user never answers (the connector must finish on its own).
     Wait,
     Fail(InteractionError),
@@ -411,6 +420,9 @@ impl Interaction for ScriptedInteraction {
             Some(Scripted::Redirected(url)) => Ok(ChallengeResponse::Redirected {
                 callback_url: SecretString::new(url),
             }),
+            Some(Scripted::Positions(positions)) => Ok(ChallengeResponse::Positions(
+                zeroize::Zeroizing::new(positions),
+            )),
             Some(Scripted::Wait) => std::future::pending().await,
             Some(Scripted::Fail(e)) => Err(e),
             None => Err(InteractionError::Cancelled),
@@ -788,10 +800,12 @@ pub struct SeenAction {
 pub struct ScriptedBrowser {
     runs: Mutex<VecDeque<ScriptedRun>>,
     cookies: Vec<(String, String, String)>,
-    url: String,
+    url: Mutex<String>,
+    next_urls: Mutex<VecDeque<String>>,
     seen: Mutex<Vec<SeenAction>>,
     opened: Mutex<usize>,
     closed: Mutex<usize>,
+    options: Mutex<Vec<SessionOptions>>,
 }
 
 impl ScriptedBrowser {
@@ -803,9 +817,20 @@ impl ScriptedBrowser {
                 .iter()
                 .map(|(n, v, d)| ((*n).to_owned(), (*v).to_owned(), (*d).to_owned()))
                 .collect(),
-            url: url.to_owned(),
+            url: Mutex::new(url.to_owned()),
+            next_urls: Mutex::new(VecDeque::new()),
             ..Self::default()
         })
+    }
+
+    /// The URLs `state` reports next, one per read; once the queue is empty the
+    /// last one stays. This is how a test scripts the browser leaving the login
+    /// app for the client area.
+    pub fn queue_urls(self: &Arc<Self>, urls: &[&str]) {
+        if let Ok(mut queue) = self.next_urls.lock() {
+            queue.clear();
+            queue.extend(urls.iter().map(|url| (*url).to_owned()));
+        }
     }
 
     /// A [`BrowserClient`] backed by this script.
@@ -823,6 +848,11 @@ impl ScriptedBrowser {
         let closed = self.closed.lock().map(|n| *n).unwrap_or_default();
         (opened, closed)
     }
+
+    /// The options each session was opened with, in order.
+    pub fn options(&self) -> Vec<SessionOptions> {
+        self.options.lock().map(|o| o.clone()).unwrap_or_default()
+    }
 }
 
 #[async_trait]
@@ -831,12 +861,15 @@ impl BrowserBackend for ScriptedBrowser {
         Ok(())
     }
 
-    async fn create_session(&self, _options: &SessionOptions) -> Result<String, BrowserError> {
+    async fn create_session(&self, options: &SessionOptions) -> Result<String, BrowserError> {
         let mut opened = self
             .opened
             .lock()
             .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
         *opened += 1;
+        if let Ok(mut recorded) = self.options.lock() {
+            recorded.push(options.clone());
+        }
         Ok(format!("scripted-{opened}"))
     }
 
@@ -865,8 +898,22 @@ impl BrowserBackend for ScriptedBrowser {
     }
 
     async fn state(&self, _session_id: &str) -> Result<BrowserState, BrowserError> {
+        let url = {
+            let mut next = self
+                .next_urls
+                .lock()
+                .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
+            let mut current = self
+                .url
+                .lock()
+                .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
+            if let Some(next_url) = next.pop_front() {
+                *current = next_url;
+            }
+            current.clone()
+        };
         Ok(BrowserState {
-            url: self.url.clone(),
+            url,
             cookies: self
                 .cookies
                 .iter()

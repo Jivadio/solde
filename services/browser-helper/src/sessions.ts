@@ -16,12 +16,13 @@
 
 import { randomUUID } from "node:crypto";
 
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page, type Request } from "playwright";
 
 import { RequestError, transportAllowed } from "./actions.js";
 import type { Config } from "./config.js";
 import { MAX_RESULT_BYTES } from "./config.js";
 import { redactUrl, type Logger } from "./log.js";
+import { HostGuard, parseNetworkPolicy, type NetworkPolicy, type RequestKind } from "./network.js";
 import { startPolicyProxy, PROXY_BYPASS, type PolicyProxy } from "./proxy.js";
 
 export interface Viewport {
@@ -33,12 +34,19 @@ export interface SessionOptions {
   readonly userAgent: string | null;
   readonly locale: string;
   readonly viewport: Viewport;
+  /**
+   * Which hosts this session may reach. `null` keeps the transport rule alone,
+   * as sessions without a policy always had; a connector that knows its bank
+   * should declare one.
+   */
+  readonly network: NetworkPolicy | null;
 }
 
 export const DEFAULT_SESSION_OPTIONS: SessionOptions = {
   userAgent: null,
   locale: "fr-FR",
   viewport: { width: 1280, height: 800 },
+  network: null,
 };
 
 /** A cookie as the protocol carries it. Its value is a secret. */
@@ -135,7 +143,12 @@ export function parseSessionOptions(input: unknown): SessionOptions {
     viewport = { width, height };
   }
 
-  return { userAgent: typeof rawAgent === "string" ? rawAgent : null, locale, viewport };
+  return {
+    userAgent: typeof rawAgent === "string" ? rawAgent : null,
+    locale,
+    viewport,
+    network: parseNetworkPolicy(body["network"]),
+  };
 }
 
 interface Entry {
@@ -147,6 +160,17 @@ interface Entry {
   busy: number;
   /** Tail of the per-session operation queue; a session never interleaves. */
   tail: Promise<void>;
+}
+
+/** Whether a routed request is the session's own page navigation. */
+function isTopLevelNavigation(request: Request): boolean {
+  if (!request.isNavigationRequest()) return false;
+  try {
+    return request.frame().parentFrame() === null;
+  } catch {
+    // The frame is already gone: such a request cannot become the page.
+    return false;
+  }
 }
 
 /** Seams a test needs: everything else is the real thing. */
@@ -318,6 +342,9 @@ export class SessionManager {
     this.#cancelBrowserClose();
     try {
       return await this.#withBrowser(async (browser) => {
+        // One guard per session: an auto-admitted host dies with it.
+        const guard =
+          options.network === null ? null : new HostGuard(options.network, this.#log);
         const context = await browser.newContext({
           locale: options.locale,
           viewport: { width: options.viewport.width, height: options.viewport.height },
@@ -346,11 +373,20 @@ export class SessionManager {
             ) {
               return route.abort().then(() => undefined);
             }
+            // The CDP guard sees the hops this handler never does; asking both
+            // is what keeps one decision for the whole session.
+            if (
+              guard !== null &&
+              !guard.allows(url, isTopLevelNavigation(request) ? "document" : "resource", type)
+            ) {
+              return route.abort("blockedbyclient").then(() => undefined);
+            }
             return route.continue().then(() => undefined);
           });
           context.setDefaultTimeout(this.#config.actionTimeoutMs);
           context.setDefaultNavigationTimeout(this.#config.navigationTimeoutMs);
           const page = await context.newPage();
+          if (guard !== null) await this.#guardSession(context, page, guard);
           // A modal would hang the batch; dismissing it leaves the page usable.
           page.on("dialog", (dialog) => {
             this.#log.debug("dialog dismissed", { type: dialog.type() });
@@ -378,6 +414,51 @@ export class SessionManager {
       // idle close is what keeps it from sitting there until the next session.
       this.#scheduleBrowserClose();
     }
+  }
+
+  /**
+   * Holds a session's requests to its declared hosts, on every hop.
+   *
+   * Playwright's route handler is not called for the next hop of a redirect, so
+   * a page accepted as the bank's own could be walked elsewhere without it: the
+   * CDP `Fetch` guard pauses each request of the chain at the request stage,
+   * where every hop is a request of its own. Both layers share one
+   * [`HostGuard`], so an admitted host is admitted once for the session, and
+   * WebSockets get their own rule because `Fetch` never sees a handshake.
+   */
+  async #guardSession(context: BrowserContext, page: Page, guard: HostGuard): Promise<void> {
+    const cdp = await context.newCDPSession(page);
+    // Top-level documents are the ones the page itself loads: a subframe's
+    // document follows the asset rule, as a bank's anti-fraud subframe needs.
+    const tree = await cdp.send("Page.getFrameTree");
+    const mainFrameId = tree.frameTree.frame.id;
+    cdp.on("Fetch.requestPaused", (event) => {
+      const kind: RequestKind =
+        event.resourceType === "Document" && event.frameId === mainFrameId
+          ? "document"
+          : "resource";
+      // Either answer can lose a race with the route handler or a closed
+      // session: the request is gone then, and there is nothing to add.
+      const answer = guard.allows(event.request.url, kind, event.resourceType)
+        ? cdp.send("Fetch.continueRequest", { requestId: event.requestId })
+        : cdp.send("Fetch.failRequest", {
+            requestId: event.requestId,
+            errorReason: "BlockedByClient",
+          });
+      void answer.catch(() => undefined);
+    });
+    await cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*", requestStage: "Request" }],
+    });
+    await context.routeWebSocket(/.*/, (socket) => {
+      if (!guard.allows(socket.url(), "resource", "websocket")) {
+        void socket
+          .close({ code: 1008, reason: "blocked by the session policy" })
+          .catch(() => undefined);
+        return;
+      }
+      socket.connectToServer();
+    });
   }
 
   async #require(id: string): Promise<Entry> {

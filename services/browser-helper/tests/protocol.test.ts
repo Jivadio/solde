@@ -27,8 +27,8 @@ import {
 } from "./harness.js";
 
 /** Opens a session and returns its id. */
-async function openSession(helper: Helper): Promise<string> {
-  const created = await call(helper, "POST", "/v1/sessions", {});
+async function openSession(helper: Helper, options: unknown = {}): Promise<string> {
+  const created = await call(helper, "POST", "/v1/sessions", options);
   assert.equal(created.status, 201);
   const id: unknown = created.json.session_id;
   assert.equal(typeof id, "string");
@@ -345,6 +345,128 @@ describe("session limits", () => {
       assert.equal(expired.status, 404);
     } finally {
       await helper.stop();
+    }
+  });
+});
+
+/**
+ * The per-session host policy, against a real browser.
+ *
+ * The fixture answers on `127.0.0.1` and on `localhost`: declaring one of them
+ * leaves the other, the same server, as "anywhere else". Everything here is
+ * cleartext on loopback, so the transport rule never decides; the policy does.
+ */
+describe("host policy", () => {
+  let helper: Helper;
+  let bank: FixtureServer;
+
+  const LOOPBACK = { documents: ["127.0.0.1"], resources: ["127.0.0.1"] };
+
+  before(async () => {
+    bank = await startFixtureServer();
+    helper = await startHelper();
+  });
+
+  after(async () => {
+    if (helper !== undefined) await helper.stop().catch(() => undefined);
+    if (bank !== undefined) await bank.close().catch(() => undefined);
+  });
+
+  it("runs a whole login inside the hosts it declared", async () => {
+    const id = await openSession(helper, { network: LOOPBACK });
+    const run = await call(helper, "POST", `/v1/sessions/${id}/actions`, {
+      actions: [
+        { op: "goto", url: `${bank.url}/login` },
+        { op: "fill", selector: "#identifiant", value: CANARY_USER, secret: true },
+        { op: "fill", selector: "#code", value: CANARY_PASSWORD, secret: true },
+        { op: "click", selector: "#submit" },
+        // The form POST redirects to another document: the CDP guard sees that
+        // hop, and it must follow the same rule as the rest.
+        { op: "wait_for", selector: "#dashboard", timeout_ms: 15_000 },
+      ],
+    });
+    assert.equal(run.status, 200);
+    for (const result of run.json.results) {
+      assert.equal("error" in result, false, JSON.stringify(result));
+    }
+    await call(helper, "DELETE", `/v1/sessions/${id}`);
+  });
+
+  it("refuses a main document it did not declare", async () => {
+    const id = await openSession(helper, { network: LOOPBACK });
+    const before = bank.requests.length;
+    const run = await call(helper, "POST", `/v1/sessions/${id}/actions`, {
+      actions: [{ op: "goto", url: `${bank.aliasUrl}/login` }],
+    });
+    assert.deepEqual(run.json.results[0], { error: "navigation_failed", op_index: 0 });
+    assert.deepEqual(bank.requests.slice(before), [], "the request must never leave the helper");
+    assert.match(helper.output(), /"msg":"request blocked"[^}]*"reason":"host"/);
+    await call(helper, "DELETE", `/v1/sessions/${id}`);
+  });
+
+  it("blocks a subresource from another host, and says why", async () => {
+    const id = await openSession(helper, { network: LOOPBACK });
+    const before = bank.requests.length;
+    const run = await call(helper, "POST", `/v1/sessions/${id}/actions`, {
+      actions: [
+        { op: "goto", url: `${bank.url}/mixed` },
+        { op: "wait_for", selector: "#mixed", timeout_ms: 5000 },
+      ],
+    });
+    assert.equal(run.status, 200);
+    // The image is on `localhost`, the document on `127.0.0.1`: the page stays,
+    // the image does not go out.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(
+      bank.requests.slice(before).some((line) => line.endsWith("/logo.png")),
+      false,
+      "the blocked image must not reach the server",
+    );
+    assert.match(
+      helper.output(),
+      /"msg":"request blocked"[^}]*"reason":"host"[^}]*localhost/,
+      "the block must be logged with the host, and nothing else",
+    );
+    await call(helper, "DELETE", `/v1/sessions/${id}`);
+  });
+
+  it("stops a redirect before it leaves the declared hosts", async (t) => {
+    // First, without a policy: the hop must be reachable, or the assertion
+    // below would only say that `localhost` is not routable on this machine.
+    const open = await openSession(helper);
+    const followed = await call(helper, "POST", `/v1/sessions/${open}/actions`, {
+      actions: [{ op: "goto", url: `${bank.url}/hop` }],
+    });
+    await call(helper, "DELETE", `/v1/sessions/${open}`);
+    if ("error" in (followed.json.results[0] as Record<string, unknown>)) {
+      t.skip("localhost does not reach the fixture on this host");
+      return;
+    }
+
+    const id = await openSession(helper, { network: LOOPBACK });
+    const before = bank.requests.length;
+    const run = await call(helper, "POST", `/v1/sessions/${id}/actions`, {
+      actions: [{ op: "goto", url: `${bank.url}/hop` }],
+    });
+    assert.deepEqual(run.json.results[0], { error: "navigation_failed", op_index: 0 });
+    const seen = bank.requests.slice(before);
+    assert.ok(seen.includes("GET /hop"), "the declared document must load");
+    assert.equal(seen.includes("GET /login"), false, "the hop must never reach the other host");
+    await call(helper, "DELETE", `/v1/sessions/${id}`);
+  });
+
+  it("refuses a malformed policy before opening a browser", async () => {
+    const cases: unknown[] = [
+      { documents: ["Example.com"], resources: [] },
+      { documents: ["com"], resources: [] },
+      { documents: ["example.com"], resources: [], auto_admit_max: 99 },
+      { documents: ["example.com"], resources: [], auto_admit: ["cdn.example.com/x"] },
+      "not an object",
+    ];
+    for (const network of cases) {
+      const response = await call(helper, "POST", "/v1/sessions", { network });
+      assert.equal(response.status, 400, JSON.stringify(network));
+      assert.equal(response.json.error, "invalid_request");
     }
   });
 });

@@ -3838,6 +3838,17 @@
             "type": "string",
             "format": "uuid"
           },
+          "keypad": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/KeypadDto",
+                "description": "For `keypad` only: the keys to show. The answer is the clicked\npositions, never the digits."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "kind": {
             "$ref": "#/components/schemas/ChallengeKindDto"
           },
@@ -3856,7 +3867,8 @@
         "enum": [
           "one_time_code",
           "app_approval",
-          "redirect"
+          "redirect",
+          "keypad"
         ]
       },
       "ChooseSourceRequest": {
@@ -4504,6 +4516,29 @@
           },
           "role": {
             "$ref": "#/components/schemas/RoleDto"
+          }
+        }
+      },
+      "KeypadDto": {
+        "type": "object",
+        "description": "The keys of a bank's shuffled login keypad.",
+        "required": [
+          "keys",
+          "columns"
+        ],
+        "properties": {
+          "columns": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many columns the keys are laid out in.",
+            "minimum": 0
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ten key labels, in on-screen order (each one digit)."
           }
         }
       },

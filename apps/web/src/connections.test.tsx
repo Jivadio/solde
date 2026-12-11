@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Challenge } from './api/client';
 import {
+  BANQUE_POSTALE,
   JANE,
   fakeConnection,
   householdState,
@@ -191,6 +192,216 @@ describe('banks screen', () => {
     expect(
       await screen.findByRole('button', { name: 'Syncing…' }),
     ).toBeDisabled();
+  });
+
+  it('keeps the La Banque Postale setup open while its keypad is answered', async () => {
+    const user = userEvent.setup();
+    const stream = installFakeEventSource();
+    const { state } = installFakeApi(signedIn({ connectors: [BANQUE_POSTALE] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'La Banque Postale' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Username'),
+      'demo-customer',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => expect(state.connections).toHaveLength(1));
+    // The setup does not close when the connection is created: it owns the
+    // first sync, whose keypad is answered below, inside this same dialog.
+    expect(
+      screen.getByRole('dialog', { name: 'Connect a bank' }),
+    ).toBeInTheDocument();
+    await within(dialog).findByText('Signing in to La Banque Postale…');
+
+    const connection = state.connections[0]!;
+    const keypad: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e3',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: keypad };
+    act(() => {
+      stream.current().emit({ type: 'ready' });
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: keypad,
+      });
+    });
+
+    // The keypad is asked here, not in the shared 2FA dialog.
+    await within(dialog).findByRole('group', { name: 'Keypad' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(state.answers).toEqual(['508379']));
+    // The setup stays open while the job runs to its end.
+    expect(
+      screen.getByRole('dialog', { name: 'Connect a bank' }),
+    ).toBeInTheDocument();
+  });
+
+  it('never reuses the taps of an expired keypad on the next one', async () => {
+    const user = userEvent.setup();
+    const stream = installFakeEventSource();
+    const { state } = installFakeApi(signedIn({ connectors: [BANQUE_POSTALE] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'La Banque Postale' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Username'),
+      'demo-customer',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(state.connections).toHaveLength(1));
+
+    const connection = state.connections[0]!;
+    const first: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e3',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: first };
+    act(() => {
+      stream.current().emit({ type: 'ready' });
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: first,
+      });
+    });
+    await within(dialog).findByRole('group', { name: 'Keypad' });
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    expect(within(dialog).getByText('6 of 6 tapped')).toBeInTheDocument();
+
+    // The check expires, then the bank asks again on a newly shuffled keypad.
+    state.connections[0] = {
+      ...connection,
+      challenge: null,
+      needs_user_action: true,
+    };
+    act(() => {
+      stream.current().emit({
+        type: 'challenge_expired',
+        connection_id: connection.id,
+        challenge_id: first.id,
+      });
+    });
+    const second: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e4',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['9', '8', '7', '6', '5', '4', '3', '2', '1', '0'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: second };
+    act(() => {
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: second,
+      });
+    });
+
+    // Nothing of the expired answer survives: the old positions would click a
+    // wrong code on the new layout, and the bank would count a failed attempt.
+    expect(await within(dialog).findByText('0 of 6 tapped')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
+
+    // The taps sent now are the new layout's: 9,8,7,6,5,4 are indexes 0..5.
+    for (const digit of ['9', '8', '7', '6', '5', '4']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(state.answers).toEqual(['012345']));
+  });
+
+  it('starts a directly replaced keypad with no taps either', async () => {
+    const user = userEvent.setup();
+    const stream = installFakeEventSource();
+    const { state } = installFakeApi(signedIn({ connectors: [BANQUE_POSTALE] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'La Banque Postale' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Username'),
+      'demo-customer',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(state.connections).toHaveLength(1));
+
+    const connection = state.connections[0]!;
+    const first: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e3',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: first };
+    act(() => {
+      stream.current().emit({ type: 'ready' });
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: first,
+      });
+    });
+    await within(dialog).findByRole('group', { name: 'Keypad' });
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    expect(within(dialog).getByText('6 of 6 tapped')).toBeInTheDocument();
+
+    // The next check replaces this one in the cache, with no intermediate
+    // render where no challenge waits: the state must still start empty.
+    const second: Challenge = {
+      ...first,
+      id: '00000000-0000-7000-8000-0000000000e4',
+      keypad: { keys: ['9', '8', '7', '6', '5', '4', '3', '2', '1', '0'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: second };
+    act(() => {
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: second,
+      });
+    });
+
+    expect(await within(dialog).findByText('0 of 6 tapped')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
   it('walks back from the bank flow to the list', async () => {
@@ -1053,6 +1264,37 @@ describe('2FA dialog', () => {
     expect(
       await screen.findByText('Sent to Fake Bank. The sync goes on.'),
     ).toBeInTheDocument();
+  });
+
+  it('shows the bank keypad and sends the clicked positions', async () => {
+    const user = userEvent.setup();
+    const keypad: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e2',
+      connection_id: CONNECTION.id,
+      kind: 'keypad',
+      url: null,
+      keypad: {
+        keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'],
+        columns: 5,
+      },
+    };
+    const { state } = installFakeApi(
+      signedIn({ connections: [fakeConnection({ challenge: keypad })] }),
+    );
+    renderApp('/connections');
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Fake Bank asks for a security check',
+    });
+    const send = within(dialog).getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    // Type 1-2-3-4-5-6 on that shuffled keypad: the positions are
+    // 5, 0, 8, 3, 7, 9, and only those travel to the server.
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    expect(send).toBeEnabled();
+    await user.click(send);
+    await waitFor(() => expect(state.answers).toEqual(['508379']));
   });
 
   it('closes on expiry and asks for action', async () => {
