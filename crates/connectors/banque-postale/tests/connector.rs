@@ -905,6 +905,19 @@ fn checking_rows(dirs: &[&str]) -> Vec<solde_connector_sdk::RemoteTransaction> {
 }
 
 #[test]
+fn a_statement_beyond_the_page_cap_is_broken_not_truncated() {
+    // Eleven pages, ten read: the oldest rows would be dropped on every sync,
+    // so the snapshot is refused instead of silently cut.
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("too-many-pages")], day());
+    let bank = BanquePostale::new(env);
+    let session = saved_session();
+    block_on(bank.accounts(&session)).expect("accounts");
+    let error = block_on(bank.transactions(&session, &account("00000000001"), since()))
+        .expect_err("a page follows the cap");
+    assert!(matches!(error, ConnectorError::Broken { .. }), "{error:?}");
+}
+
+#[test]
 fn a_relabelled_operation_keeps_its_id_across_syncs() {
     // The bank rewrites a label in place (`TRANSFER RENT OCTOBER` becomes
     // `TRANSFER RENT 10/2026`): the operation is the same, so every id must be.

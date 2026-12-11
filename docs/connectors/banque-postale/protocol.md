@@ -490,7 +490,8 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   `typeRecherche` on a page that renders operations (`init`, or the savings
   `frame`, so a `frame` fallback still links its `init` successor), strictly
   increasing, at most ten pages; a link naming another account is never
-  followed.
+  followed, and a page that still follows the tenth is a `Broken` snapshot
+  rather than a silently truncated one.
 - **Diagnostics.** Every read names its step at `info`, so a failed sync says
   where it stopped: `saved session accepted`/`unusable`, `starting an
   interactive login`, `synthesis read` (endpoint constant, `http`/`browser`

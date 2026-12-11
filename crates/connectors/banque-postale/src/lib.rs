@@ -762,14 +762,16 @@ impl BanquePostale {
         // again and possibly send a new push (§ 3). The owner restarts instead.
         let submitted = async {
             Self::submit_keypad(session, &keypad, &positions).await?;
-            self.await_login(session, ctx).await
+            self.await_login(session, ctx).await?;
+            // Inside the same window: after the submit, even reading the
+            // helper's state must not look retryable.
+            session.state().await.map_err(browser_error)
         }
         .await;
-        submitted.map_err(Self::no_retry_after_keypad)?;
+        let state = submitted.map_err(Self::no_retry_after_keypad)?;
         // The bank serves its account pages as a script-filled shell: keep this
         // browser and let the reads render the pages in it. The cookies still
         // travel with the blob, for the probe and for a bank that serves HTML.
-        let state = session.state().await.map_err(browser_error)?;
         Ok(Session::from_browser(&state.cookies).with_browser(session.id()))
     }
 
@@ -1164,6 +1166,14 @@ impl BankConnector for BanquePostale {
             truncated = next.is_some(),
             "statement read complete"
         );
+        if next.is_some() {
+            // A page still follows the cap: its rows are the oldest, and
+            // returning the ten pages read would drop them on every sync. A
+            // refused snapshot is safer than a silent cut.
+            return Err(ConnectorError::broken(
+                "the statement has more pages than the connector reads",
+            ));
+        }
         // Number every row the bank returned before dropping the ones older
         // than `since`: the ids of twins are ranked over complete booking days
         // (§ 10), and filtering first would shift the rank of the twins on the
