@@ -418,24 +418,30 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   login app, a page that renders the form, or the login app's own shell is
   `SessionExpired`. Unattended mode stops there with `ScaRequired` and never
   opens the bank's page.
-- **Rendered probe.** Right after the login, the connector visits the checking
-  synthesis in the same browser and reads its rendered HTML (`html`): a page
-  whose scripts fill the cards is told from a retired portal shell, and the
-  cookies the visit sets join the jar. The probe is best effort and logs counts
-  and class names only.
-- **Reads.** One idempotent retry on a `502`-class status or a transport error,
-  never on a login step. `404` is reported apart so the savings `init` endpoint
-  can fall back to its `frame` page; any other `4xx` is `Broken`.
-- **Accounts.** Both synthesis pages are read; a cardless page, an unknown
-  product label, a missing balance or two cards sharing a number is `Broken`.
-  The displayed number is the `remote_id` (whitespace removed); the per-session
-  statement link stays in memory for the sync.
+- **Rendered probe.** The connector keeps the login browser open: the bank
+  fills its account pages with script, so a page with no card is rendered in
+  that browser and the DOM is parsed. The session blob carries the helper's
+  handle on that browser (an opaque capability, sealed with the blob), so the
+  reads can render the pages; the helper closes it once idle (ten minutes), and
+  a later sync re-logs in.
+- **Reads.** The server-rendered page is read first over HTTP; when it carries
+  no account card (the bank fills its pages with script), the same URL is
+  rendered in the login browser and that DOM is parsed. One idempotent retry on
+  a `502`-class status or a transport error, never on a login step. `404` is
+  reported apart so the savings `init` endpoint can fall back to its `frame`
+  page; any other `4xx` is `Broken`.
+- **Accounts.** Both synthesis pages are read (HTTP, else rendered); a cardless
+  page, an unknown product label, a missing balance or two cards sharing a
+  number is `Broken`. The displayed number is the `remote_id` (whitespace
+  removed); the per-session statement link stays in memory for the sync.
 - **Transactions.** Every row needs its date, label and both amount cells; the
   visible (French) and dot-decimal amounts must agree, and the euro
-  marker is mandatory. Rows carry no id: the SDK synthesizes them over complete
-  booking days, and the window (`since`) is applied **after** the numbering so
-  the twins of the boundary day keep their rank. Pagination follows a `page=`
-  link on the same endpoint, strictly increasing, at most ten pages.
+  marker is mandatory. A statement page with no table is rendered in the browser
+  before the savings `frame` is tried. Rows carry no id: the SDK synthesizes
+  them over complete booking days, and the window (`since`) is applied **after**
+  the numbering so the twins of the boundary day keep their rank. Pagination
+  follows a `page=` link on the same endpoint, strictly increasing, at most ten
+  pages.
 - **Scope.** Checking accounts and the regulated savings products of § 9. Cards
   and loans, which the bank also shows, are not imported yet: an unknown
   product on a synthesis page is `Broken`, never a skipped account.

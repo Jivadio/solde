@@ -335,6 +335,39 @@ fn a_control_button_among_the_keys_is_skipped() {
     assert_eq!(clicks, expected, "0 sits after the control button");
 }
 
+/// A checking synthesis page as the bank's script renders it: the card the
+/// served shell lacks, with the statement link of the fixtures.
+const RENDERED_SYNTHESIS: &str = r#"<ul><li><div class="account-resume2020 account-resume--ccp"><h3 class="title"><a href="https://voscomptesenligne.labanquepostale.fr/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=11111111-1111-1111-1111-111111111111&amp;typeRecherche=5"><span class="pseudo-h3">Compte Bancaire </span><span>N&deg;&nbsp;000&#8239;00000001</span></a></h3><p class="amount-euro"><span class="lib sr-only">Solde </span>- 1&#8239;234,56&#8239;&euro;</p></div></li></ul>"#;
+
+#[test]
+fn a_synthesis_the_scripts_fill_is_read_in_the_browser() {
+    // The HTTP page is a shell without a card (the bank left its scripts to
+    // fill it); the same URL rendered in the login browser carries the card,
+    // and that DOM is what the connector parses.
+    let mut runs = opening_runs();
+    runs.push(ScriptedRun::Ok(vec![None; 6])); // the keypad clicks
+    runs.push(done()); // Se connecter
+    runs.push(done()); // goto the checking synthesis
+    runs.push(done()); // its card appears
+    runs.push(ScriptedRun::Ok(vec![Some(RENDERED_SYNTHESIS.to_owned())])); // the rendered page
+    let (bank, _) = connector_with(
+        &["login-ok", "cardless-synthesis"],
+        browser(runs, SYNTHESIS_URL),
+    );
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    let run = block_on(full_sync(
+        &bank,
+        &interactive(&io, credentials()),
+        None,
+        since(),
+    ))
+    .expect("sync succeeds");
+    // The checking account came from the rendered page, the two savings
+    // accounts from the server-rendered one.
+    assert_eq!(run.accounts.len(), 3);
+    assert_eq!(run.accounts[0].remote_id, account("00000000001"));
+}
+
 #[test]
 fn the_mobile_approval_is_requested_and_closes_by_itself() {
     let runs = {

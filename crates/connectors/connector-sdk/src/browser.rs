@@ -602,6 +602,25 @@ impl BrowserClient {
         })
     }
 
+    /// A handle on a session that already exists, e.g. the one a login kept
+    /// open for the data reads that follow. The helper answers its requests
+    /// with the same contract; a session the helper dropped reads as
+    /// [`BrowserError::SessionNotFound`].
+    pub fn attach(&self, session_id: &str) -> Result<BrowserSession, BrowserError> {
+        let valid = !session_id.is_empty()
+            && session_id.len() <= 64
+            && session_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if !valid {
+            return Err(BrowserError::Protocol("invalid session id".to_owned()));
+        }
+        Ok(BrowserSession {
+            backend: self.backend.clone(),
+            id: session_id.to_owned(),
+        })
+    }
+
     /// Opens a session, runs `f` with it, then always closes it, even if `f`
     /// failed. `f`'s error wins over a close error.
     pub async fn with_session<T, F>(

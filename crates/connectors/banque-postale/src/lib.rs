@@ -91,6 +91,8 @@ const UNSUPPORTED_SCREEN_SELECTORS: &[&str] = &[
 /// its URL until it reaches the client area, and these are the markers the
 /// reference implementation trusts there.
 const LOGGED_IN_SELECTORS: &[&str] = &["text=Se déconnecter", "text=Mon profil"];
+/// The operations table the statement pages render once their script ran.
+const STATEMENT_TABLE_SELECTOR: &str = "#mouvementsTable";
 /// The old login form marker, when the page re-renders after a refused login.
 const LOGIN_FORM_SELECTOR: &str = "form[name=formAccesCompte]";
 
@@ -704,11 +706,15 @@ impl BanquePostale {
             .await
             .map_err(browser_error)?;
         let result = self.browser_login_in(&session, ctx, username).await;
-        let closed = session.close().await;
-        match (result, closed) {
-            (Ok(session), Ok(())) => Ok(session),
-            (Ok(_), Err(error)) => Err(browser_error(error)),
-            (Err(error), _) => Err(error),
+        match result {
+            // The session stays open: the bank renders its account pages with
+            // script, and the reads below need this logged-in browser. The
+            // helper closes it once idle.
+            Ok(login) => Ok(login),
+            Err(error) => {
+                let _ = session.close().await;
+                Err(error)
+            }
         }
     }
 
@@ -737,43 +743,43 @@ impl BanquePostale {
         };
         Self::submit_keypad(session, &keypad, &positions).await?;
         self.await_login(session, ctx).await?;
-        // The bank may serve a shell and fill it client-side. Visit the checking
-        // synthesis once in the same logged-in browser: what its scripts render
-        // (cards or still the portal) decides how the data can be read, and the
-        // cookies it sets join the jar exported below.
-        Self::probe_rendered_synthesis(session).await;
+        // The bank serves its account pages as a script-filled shell: keep this
+        // browser and let the reads render the pages in it. The cookies still
+        // travel with the blob, for the probe and for a bank that serves HTML.
         let state = session.state().await.map_err(browser_error)?;
-        Ok(Session::from_browser(&state.cookies))
+        Ok(Session::from_browser(&state.cookies).with_browser(session.id()))
     }
 
-    /// Renders the checking synthesis in the login browser and logs its shape.
+    /// Renders `url` in the session's browser and returns the page as its
+    /// scripts left it.
     ///
-    /// Best effort: a failure here never fails the login, which already
-    /// succeeded. Nothing is parsed or stored; the log carries counts and
-    /// class names only.
-    async fn probe_rendered_synthesis(session: &BrowserSession) {
-        let Ok(url) = protocol::url(protocol::SYNTHESIS_CHECKING) else {
-            return;
-        };
-        if Self::act(session, &[Action::goto(url.as_str())])
-            .await
-            .is_err()
-        {
-            return;
-        }
-        // The scripts fill the content after the document loads: give them the
-        // same window the login uses, then read whatever is there.
-        let _ = Self::present(session, "div.account-resume2020", Duration::from_secs(10)).await;
-        if let Ok(mut outputs) = Self::act(session, &[Action::html()]).await {
-            let rendered = outputs.pop().flatten();
-            if let Some(page) = rendered {
-                tracing::debug!(
-                    rendered_cards = data::has_account_card(&page),
-                    "synthesis rendered in the browser"
-                );
-                log_page_shape("rendered", &page);
-            }
-        }
+    /// `marker` is what the scripts must add before the page is read (the
+    /// account cards, the operations table); its absence is not an error, so a
+    /// page that legitimately has none is still parsed and judged by the
+    /// parser. The read is bounded by the helper's action timeout.
+    async fn rendered_page(
+        &self,
+        handle: &str,
+        url: &Url,
+        marker: &str,
+    ) -> Result<String, ConnectorError> {
+        let browser = self.browser.as_ref().ok_or_else(|| {
+            ConnectorError::broken(
+                "no browser helper available: this session reads its pages in one",
+            )
+        })?;
+        let session = browser.attach(handle).map_err(browser_error)?;
+        Self::act(&session, &[Action::goto(url.as_str())]).await?;
+        // The scripts fill the document after it loads; a page without the
+        // marker is still returned below.
+        let _ = session
+            .run(&[Action::wait_for(marker, Duration::from_secs(20))])
+            .await;
+        let mut outputs = Self::act(&session, &[Action::html()]).await?;
+        outputs
+            .pop()
+            .flatten()
+            .ok_or_else(|| ConnectorError::broken("the browser returned no page"))
     }
 
     /// Reads every account card of both synthesis pages (§ 9).
@@ -781,8 +787,18 @@ impl BanquePostale {
         let mut parsed = Vec::new();
         for endpoint in [protocol::SYNTHESIS_CHECKING, protocol::SYNTHESIS_SAVINGS] {
             let url = protocol::url(endpoint)?;
+            // The HTTP page first: the bank used to render it. When it carries
+            // no card the scripts have not run (the portal shell), so the same
+            // URL is rendered in the login browser and that DOM is parsed.
             let page = match self.fetch(jar, &url).await? {
-                Read::Page(page) => page,
+                Read::Page(page) if data::has_account_card(&page) => page,
+                Read::Page(page) => match jar.browser() {
+                    Some(handle) => self
+                        .rendered_page(handle, &url, "div.account-resume2020")
+                        .await
+                        .unwrap_or(page),
+                    None => page,
+                },
                 Read::Missing => {
                     return Err(ConnectorError::broken("a synthesis page is missing"));
                 }
@@ -895,32 +911,37 @@ impl BankConnector for BanquePostale {
             .as_ref()
             .and_then(|blob| Session::read(blob).ok())
             .unwrap_or_default();
-        // 1. Reuse the saved session when it still works: the probe is a data
-        //    read, so it never sends a push, and Unattended runs may make it.
+        // 1. Reuse the saved session when it still works: probe a data page
+        //    (a read, never a push), over HTTP first and then rendered in the
+        //    browser the login kept open. Unattended runs may make it.
         if !jar.is_empty() {
             let synthesis = protocol::url(protocol::SYNTHESIS_CHECKING)?;
+            let mut usable = false;
             match self.fetch(&mut jar, &synthesis).await {
-                Ok(Read::Page(page)) => {
-                    if !data::has_account_card(&page) {
-                        // The session is accepted (a page came back) but it is
-                        // not a synthesis: log its shape before failing, so a
-                        // retired page is told from a format change.
-                        log_page_shape(protocol::SYNTHESIS_CHECKING, &page);
-                        return Err(ConnectorError::broken(
-                            "the synthesis page lists no account",
-                        ));
+                Ok(Read::Page(page)) if data::has_account_card(&page) => usable = true,
+                Ok(Read::Page(_)) => {
+                    // HTTP served a shell: the scripts have not run, so render
+                    // the same URL in the login browser and judge that DOM.
+                    let rendered = match jar.browser() {
+                        Some(handle) => self
+                            .rendered_page(handle, &synthesis, "div.account-resume2020")
+                            .await
+                            .ok(),
+                        None => None,
+                    };
+                    if let Some(rendered) = rendered {
+                        usable = data::has_account_card(&rendered);
+                        if !usable {
+                            log_page_shape(protocol::SYNTHESIS_CHECKING, &rendered);
+                        }
                     }
-                    return self.outcome(jar);
                 }
-                Ok(Read::Missing) => {
-                    return Err(ConnectorError::broken(
-                        "the checking synthesis page is missing",
-                    ));
-                }
-                // 2. Expired: a fresh login needs the user. Stop before
-                //    opening the bank's page at all.
-                Err(ConnectorError::SessionExpired) => {}
+                // Expired, or gone: a fresh login needs the user.
+                Ok(Read::Missing) | Err(ConnectorError::SessionExpired) => {}
                 Err(error) => return Err(error),
+            }
+            if usable {
+                return self.outcome(jar);
             }
         }
         if ctx.is_unattended() {
@@ -962,7 +983,31 @@ impl BankConnector for BanquePostale {
             if !seen.insert(url.as_str().to_owned()) {
                 return Err(ConnectorError::broken("the statement pagination loops"));
             }
-            let (page, current) = self.statement_page(&mut jar, &url, link.savings).await?;
+            let (http_page, http_url) = self.statement_page(&mut jar, &url, link.savings).await?;
+            // The server-rendered page first; when its scripts have not run
+            // (no table, no explicit empty message) the same URL is rendered in
+            // the login browser, with the savings frame as the last resort.
+            let (page, current) = if data::statement_rows(&http_page).is_ok() {
+                (http_page, http_url)
+            } else {
+                match jar.browser() {
+                    Some(handle) => {
+                        let rendered = self
+                            .rendered_page(handle, &url, STATEMENT_TABLE_SELECTOR)
+                            .await?;
+                        if data::statement_rows(&rendered).is_ok() || !link.savings {
+                            (rendered, url.clone())
+                        } else {
+                            let fallback = protocol::savings_frame(&url)?;
+                            let rendered = self
+                                .rendered_page(handle, &fallback, STATEMENT_TABLE_SELECTOR)
+                                .await?;
+                            (rendered, fallback)
+                        }
+                    }
+                    None => (http_page, http_url),
+                }
+            };
             rows.extend(data::statement_rows(&page)?);
             next = data::next_statement_page(&page, &current);
         }

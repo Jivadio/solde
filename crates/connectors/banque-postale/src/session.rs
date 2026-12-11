@@ -21,6 +21,10 @@ pub struct Session {
     /// The cookies, each with the scope the bank gave it. The values are
     /// secrets: never logged.
     cookies: Vec<StoredCookie>,
+    /// The helper's handle on the browser session this login kept open, so the
+    /// data reads can render the bank's pages. An opaque capability, sealed
+    /// with the blob; `None` for a session taken over HTTP only.
+    browser: Option<String>,
 }
 
 /// One cookie and the scope it belongs to. The value is a secret.
@@ -38,6 +42,8 @@ struct StoredCookie {
 #[derive(Deserialize)]
 struct WireSession {
     #[serde(default)]
+    browser: Option<String>,
+    #[serde(default)]
     cookies: Vec<WireCookie>,
 }
 
@@ -54,6 +60,8 @@ struct WireCookie {
 
 #[derive(Serialize)]
 struct WireSessionRef<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser: Option<&'a str>,
     cookies: Vec<WireCookieRef<'a>>,
 }
 
@@ -83,11 +91,15 @@ impl Session {
                 path: normalise_path(&cookie.path),
             })
             .collect();
-        Ok(Self { cookies })
+        Ok(Self {
+            cookies,
+            browser: wire.browser.filter(|handle| !handle.is_empty()),
+        })
     }
 
     pub fn write(&self) -> Result<SessionBlob, ConnectorError> {
         let wire = WireSessionRef {
+            browser: self.browser.as_deref(),
             cookies: self
                 .cookies
                 .iter()
@@ -117,11 +129,23 @@ impl Session {
                     path: normalise_path(&cookie.path),
                 })
                 .collect(),
+            browser: None,
         }
     }
 
+    /// The helper handle of the browser session this login kept open.
+    pub fn with_browser(mut self, handle: &str) -> Self {
+        self.browser = Some(handle.to_owned());
+        self
+    }
+
+    /// The helper handle, when the session drives the browser.
+    pub fn browser(&self) -> Option<&str> {
+        self.browser.as_deref()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.cookies.is_empty()
+        self.cookies.is_empty() && self.browser.is_none()
     }
 
     /// Keeps every `set-cookie` value of a response to `url`. An emptied or
@@ -317,6 +341,7 @@ mod tests {
     #[test]
     fn a_session_round_trips_with_its_scopes() {
         let session = Session {
+            browser: Some("helper-handle".to_owned()),
             cookies: vec![
                 cookie("S", "one", "voscomptesenligne.labanquepostale.fr", "/"),
                 cookie("S", "two", ".labanquepostale.fr", "/auth"),
@@ -325,6 +350,11 @@ mod tests {
         let blob = session.write().expect("encodes");
         let read = Session::read(&blob).expect("reads");
         assert_eq!(read.cookies.len(), 2);
+        assert_eq!(
+            read.browser(),
+            Some("helper-handle"),
+            "the browser handle the data reads need travels with the blob"
+        );
         assert_eq!(
             read.cookies[0].domain,
             "voscomptesenligne.labanquepostale.fr"
@@ -341,6 +371,7 @@ mod tests {
     #[test]
     fn a_host_only_cookie_does_not_follow_subdomains() {
         let session = Session {
+            browser: None,
             cookies: vec![
                 cookie("A", "1", "voscomptesenligne.labanquepostale.fr", "/"),
                 cookie("B", "2", ".labanquepostale.fr", "/"),
@@ -366,6 +397,7 @@ mod tests {
     #[test]
     fn a_path_is_matched_on_a_segment_boundary() {
         let session = Session {
+            browser: None,
             cookies: vec![cookie(
                 "S",
                 "v",
