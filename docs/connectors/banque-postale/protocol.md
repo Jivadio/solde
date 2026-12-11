@@ -195,7 +195,8 @@ plain-HTTP login path in the connector.
   report a conservative validity window (~600 s) and treat any data read that
   lands back on the login form as `SessionExpired`.
 - **Reuse check:** `GET` a synthesis page (§ 8) without following redirects;
-  a redirect or a page containing the login form means the session is dead.
+  a redirect to the login form or to `/auth/`, a page containing the login
+  form, or the login app's own shell means the session is dead.
 - **Reads are idempotent:** one transient failure (`502`-class or transport
   error) on a data read may be retried **once** with the same cookie jar. A
   login step is never retried (§ 3).
@@ -395,21 +396,28 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   positions in `0..=9` or `Broken`. A changed order between two reads is caught
   by the page's own submit, not guessed.
 - **Submit and classification.** `#btnConfirmer` submits once, never retried.
-  The connector then polls the page: a synthesis URL or the signed-in marker is
-  success, a re-rendered `formAccesCompte` is `AuthFailed`, the bank's
-  `message` pages are classified on their `param` (`0x132120c8` is
+  The connector then polls the page: leaving `/auth/` **with** a session marker
+  (`Se déconnecter` or `Mon profil`) is success, as is a legacy synthesis URL; a
+  page that left the app without a marker is not a session yet. A re-rendered
+  `formAccesCompte` is `AuthFailed`, the bank's
+  `message` pages are classified on their code (`0x132120c8` is
   `AuthFailed`, any other refusal is `Network`), and an unsupported strong-auth
   screen (SMS, Certicode Plus, a new keypad) is `Broken`.
-- **Approval.** The security notice's `Continuer` is the only push trigger:
-  the connector clicks it once (the SPA's notice button, or the old page's
-  `#back-link`) and then waits for the signed-in page while raising
-  `AppValidation`. The bank stays the authority; a message page during the wait
-  is `ChallengeTimeout`.
-- **Session.** The blob is the cookie jar and nothing else
-  (`{"cookies":{...}}`); `valid_until` is announced as ten minutes. A saved jar
-  is probed with the checking synthesis page before use; a redirect to the
-  login form, or a page that renders it, is `SessionExpired`. Unattended mode
-  stops there with `ScaRequired` and never opens the bank's page.
+- **Approval.** The security notice is checked **before** the approval screen:
+  its `Continuer` is the only push trigger. The connector clicks it once (the
+  SPA's notice button, or the old page's `#back-link`) and then waits for the
+  same session proof while raising `AppValidation`. The bank stays the authority;
+  a message page during the wait is `ChallengeTimeout`, and a login that never
+  reaches the client area is `ChallengeTimeout` too — never a `Network` failure
+  the engine would retry with another keypad.
+- **Session.** The blob is the cookie jar and nothing else, each cookie with
+  its name, value, domain and path (`{"cookies":[{"name","value","domain","path"}]}`);
+  a request carries only the cookies whose domain and path cover it.
+  `valid_until` is announced as ten minutes. A saved jar is probed with the
+  checking synthesis page before use; a redirect to the login form or to the
+  login app, a page that renders the form, or the login app's own shell is
+  `SessionExpired`. Unattended mode stops there with `ScaRequired` and never
+  opens the bank's page.
 - **Reads.** One idempotent retry on a `502`-class status or a transport error,
   never on a login step. `404` is reported apart so the savings `init` endpoint
   can fall back to its `frame` page; any other `4xx` is `Broken`.
@@ -418,10 +426,11 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   The displayed number is the `remote_id` (whitespace removed); the per-session
   statement link stays in memory for the sync.
 - **Transactions.** Every row needs its date, label and both amount cells; the
-  visible (French) and machine (dot-decimal) amounts must agree, and the euro
+  visible (French) and dot-decimal amounts must agree, and the euro
   marker is mandatory. Rows carry no id: the SDK synthesizes them over complete
-  booking days. Pagination follows a `page=` link on the same endpoint, strictly
-  increasing, at most ten pages.
+  booking days, and the window (`since`) is applied **after** the numbering so
+  the twins of the boundary day keep their rank. Pagination follows a `page=`
+  link on the same endpoint, strictly increasing, at most ten pages.
 - **Scope.** Checking accounts and the regulated savings products of § 9. Cards
   and loans, which the bank also shows, are not imported yet: an unknown
   product on a synthesis page is `Broken`, never a skipped account.

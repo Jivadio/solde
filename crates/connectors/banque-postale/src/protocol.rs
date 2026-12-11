@@ -12,8 +12,7 @@ use solde_connector_sdk::http::Url;
 /// The documents origin.
 pub const ORIGIN: &str = "https://voscomptesenligne.labanquepostale.fr";
 
-/// The host the browser session's cookies are read for.
-pub const HOST: &str = "voscomptesenligne.labanquepostale.fr";
+// A path and its query, as the bank serves them (§ 2, § 8).
 
 /// The only supported entry point: it sets the WAF/SSO cookies and redirects
 /// to the login form (§ 1).

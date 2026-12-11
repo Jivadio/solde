@@ -31,6 +31,13 @@ pub fn is_login_form(page: &str) -> bool {
     page.contains("formAccesCompte")
 }
 
+/// Whether a page is the login app's shell, served instead of a data page: the
+/// Angular root the bank mounts for `/auth/` (measured 11 Dec 2026), never a
+/// synthesis or a statement. Detected by markers only, never by content.
+pub fn is_login_app_shell(page: &str) -> bool {
+    page.contains("hj9-root") || (page.contains("polyfills-") && page.contains("type=\"module\""))
+}
+
 /// Whether a page carries at least one account card.
 pub fn has_account_card(page: &str) -> bool {
     !html::by_class(page, "div", "account-resume2020").is_empty()

@@ -37,6 +37,10 @@ const HOST: &str = "voscomptesenligne.labanquepostale.fr";
 const SYNTHESIS_URL: &str = "https://voscomptesenligne.labanquepostale.fr/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea";
 const LOGIN_URL: &str =
     "https://voscomptesenligne.labanquepostale.fr/auth/digital-authentification/connexion";
+/// Where the bank lands once the login (and the approval) is done: out of the
+/// login app, with a session marker on the page.
+const CLIENT_URL: &str =
+    "https://voscomptesenligne.labanquepostale.fr/voscomptes/particuliers/accueil";
 
 const CHECKING_STATEMENT: &str = "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea";
 const SAVINGS_STATEMENT: &str = "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea";
@@ -61,7 +65,10 @@ fn credentials() -> CredentialSet {
 
 /// A saved session, as the connector writes it: cookies and nothing else.
 fn saved_session() -> SessionBlob {
-    SessionBlob::new(br#"{"cookies":{"LBPSESSION":"CANARY-7f3a9c"}}"#.to_vec())
+    SessionBlob::new(
+        br#"{"cookies":[{"name":"LBPSESSION","value":"CANARY-7f3a9c","domain":"voscomptesenligne.labanquepostale.fr","path":"/"}]}"#
+            .to_vec(),
+    )
 }
 
 fn account(number: &str) -> RemoteAccountId {
@@ -334,15 +341,16 @@ fn the_mobile_approval_is_requested_and_closes_by_itself() {
         let mut runs = opening_runs();
         runs.push(ScriptedRun::Ok(vec![None; 6])); // clicks
         runs.push(done()); // Se connecter
-        runs.push(timeout()); // not logged in yet
-        runs.push(timeout()); // no approval screen yet
         runs.push(done()); // the security notice
         runs.push(done()); // its Continuer click sends the push
-        runs.push(timeout()); // still waiting
-        runs.push(done()); // logged in
+        runs.push(done()); // the client area carries "Se déconnecter"
         runs
     };
-    let (bank, _) = connector_with(&["login-ok"], browser(runs, LOGIN_URL));
+    // The login stays inside /auth/ until the approval, then the bank lands on
+    // the client area; that landing is what ends the wait, with no user answer.
+    let (client, script) = browser_script(runs, LOGIN_URL);
+    script.queue_urls(&[LOGIN_URL, CLIENT_URL]);
+    let (bank, _) = connector_with(&["login-ok"], client);
     // The user taps the keypad, then never clicks in the app: the bank's
     // approval must end the login on its own.
     let io = ScriptedInteraction::new(vec![Scripted::Positions(positions()), Scripted::Wait]);
@@ -355,6 +363,35 @@ fn the_mobile_approval_is_requested_and_closes_by_itself() {
         Challenge::AppValidation {
             label: "Confirm the login in the La Banque Postale app".to_owned()
         }
+    );
+}
+
+#[test]
+fn leaving_the_login_app_without_a_session_marker_is_not_enough() {
+    // The approval lands on a page outside `/auth/`, but that page carries no
+    // "Se déconnecter"/"Mon profil": the reference implementation does not call
+    // that a session, and neither does this connector.
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6])); // clicks
+        runs.push(done()); // Se connecter
+        runs.push(done()); // the security notice
+        runs.push(done()); // its Continuer click sends the push
+        runs.push(timeout()); // no "Se déconnecter"
+        runs.push(timeout()); // no "Mon profil"
+        // Nothing more is scripted: the next poll has nothing to answer.
+        runs
+    };
+    let (client, script) = browser_script(runs, LOGIN_URL);
+    script.queue_urls(&[LOGIN_URL, CLIENT_URL]);
+    let (bank, _) = connector_with(&["login-ok"], client);
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions()), Scripted::Wait]);
+    let error = block_on(bank.login(&interactive(&io, credentials()), None))
+        .map(|_| ())
+        .expect_err("a page without a session marker is not a session");
+    assert!(
+        matches!(error, ConnectorError::Broken { .. }),
+        "the login kept polling instead of succeeding: {error:?}"
     );
 }
 

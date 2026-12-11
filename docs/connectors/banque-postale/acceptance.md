@@ -64,6 +64,9 @@ is in [Trying an experimental direct connector](../self-hosting.md#trying-an-exp
       its page loads the bank's anti-fraud scripts without a login refusal.
 - [ ] An untrusted device shows exactly one `AppValidation` and the bank's push
       arrives once the challenge is raised (not before).
+- [ ] The login counts as done only once the browser is out of the bank's login
+      app and shows a session marker (or a legacy synthesis page); after the
+      app approval, the same proof ends the wait.
 - [ ] A saved session is reused until it expires (measured: a few idle
       minutes); a dead session surfaces as *action required*, never as an empty
       sync.

@@ -87,8 +87,10 @@ const UNSUPPORTED_SCREEN_SELECTORS: &[&str] = &[
     "hj9-authentification-certicode-plus",
     "hj9-authentification-cvd",
 ];
-/// A logged-in page offers to sign out; the SPA keeps its URL after login.
-const LOGGED_IN_SELECTOR: &str = "text=Se déconnecter";
+/// A logged-in page offers to sign out or to open the profile; the app keeps
+/// its URL until it reaches the client area, and these are the markers the
+/// reference implementation trusts there.
+const LOGGED_IN_SELECTORS: &[&str] = &["text=Se déconnecter", "text=Mon profil"];
 /// The old login form marker, when the page re-renders after a refused login.
 const LOGIN_FORM_SELECTOR: &str = "form[name=formAccesCompte]";
 
@@ -206,7 +208,7 @@ impl BanquePostale {
 
     /// Adds the session cookies and the announced language to a request.
     fn decorate(&self, jar: &Session, request: HttpRequest) -> HttpRequest {
-        let request = match jar.cookie_header() {
+        let request = match jar.cookie_header(request.url()) {
             Some(cookies) => request.header("cookie", &cookies),
             None => request,
         };
@@ -220,8 +222,9 @@ impl BanquePostale {
         jar: &mut Session,
         request: HttpRequest,
     ) -> Result<HttpResponse, ConnectorError> {
+        let url = request.url().clone();
         let response = self.http.send(self.decorate(jar, request)).await?;
-        jar.absorb(response.header_all("set-cookie"));
+        jar.absorb(response.header_all("set-cookie"), &url);
         Ok(response)
     }
 
@@ -266,7 +269,7 @@ impl BanquePostale {
             return match status {
                 200..=299 => {
                     let page = response.text()?.to_owned();
-                    if data::is_login_form(&page) {
+                    if data::is_login_form(&page) || data::is_login_app_shell(&page) {
                         Err(ConnectorError::SessionExpired)
                     } else {
                         Ok(Read::Page(page))
@@ -489,18 +492,16 @@ impl BanquePostale {
                     }
                 }
             }
-            // Success: a legacy synthesis page, a page that has left the login
-            // app (the new app's client area, measured 11 Dec 2026), or the old
-            // sign-out marker where the app keeps its own URL.
-            if is_synthesis(&state.url)
-                || !in_login_app(&state.url)
-                || Self::present(session, LOGGED_IN_SELECTOR, Duration::from_secs(1)).await?
-            {
+            // Success is proven, never assumed: the legacy synthesis URL, or a
+            // page that has left the login app **and** shows a session marker
+            // (the reference implementation's rule). Inside `/auth/`, markers
+            // are not trusted: the app can render "Se déconnecter" while the
+            // session is not established.
+            if Self::session_ready(session, &state.url).await? {
                 return Ok(());
             }
-            if Self::present(session, APPROVAL_SCREEN_SELECTOR, Duration::from_secs(1)).await? {
-                return self.approve(session, ctx).await;
-            }
+            // The notice comes first: its Continuer is what creates the
+            // approval transaction and sends the push.
             if Self::present(session, NOTICE_SELECTOR, Duration::from_secs(1)).await? {
                 // This click is what sends the push notification (§ 4).
                 Self::act(
@@ -508,6 +509,9 @@ impl BanquePostale {
                     &[Action::click(&format!("{NOTICE_SELECTOR} button"))],
                 )
                 .await?;
+                return self.approve(session, ctx).await;
+            }
+            if Self::present(session, APPROVAL_SCREEN_SELECTOR, Duration::from_secs(1)).await? {
                 return self.approve(session, ctx).await;
             }
             if Self::present(session, LOGIN_FORM_SELECTOR, Duration::from_secs(1)).await? {
@@ -526,6 +530,27 @@ impl BanquePostale {
         // those, and a retry would pose another keypad to the owner; this one
         // is theirs to restart.
         Err(ConnectorError::ChallengeTimeout)
+    }
+
+    /// Whether the browser is past the login and on the member's session.
+    ///
+    /// A legacy synthesis URL is conclusive. Otherwise the page must have left
+    /// `/auth/` **and** carry a session marker: a page that merely navigated
+    /// away (an interstitial, a redirect hop, a WAF page) is not a session yet,
+    /// and inside `/auth/` the app's markers prove nothing.
+    async fn session_ready(session: &BrowserSession, url: &str) -> Result<bool, ConnectorError> {
+        if is_synthesis(url) {
+            return Ok(true);
+        }
+        if in_login_app(url) {
+            return Ok(false);
+        }
+        for marker in LOGGED_IN_SELECTORS {
+            if Self::present(session, marker, Duration::from_secs(1)).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Waits for the mobile approval, up to the bank's window (§ 4).
@@ -556,9 +581,10 @@ impl BanquePostale {
         for _ in 0..APPROVAL_POLL_ATTEMPTS {
             pause(POLL_INTERVAL).await;
             let state = session.state().await.map_err(browser_error)?;
-            if is_synthesis(&state.url)
-                || Self::present(session, LOGGED_IN_SELECTOR, Duration::from_secs(1)).await?
-            {
+            // The same proof as after the keypad: the approval is done once the
+            // browser is past `/auth/` with a session marker, exactly where
+            // `await_login` would have called it a success.
+            if Self::session_ready(session, &state.url).await? {
                 return Ok(());
             }
             // The bank gives no explicit refusal signal: any message page while
@@ -639,9 +665,7 @@ impl BanquePostale {
         Self::submit_keypad(session, &keypad, &positions).await?;
         self.await_login(session, ctx).await?;
         let state = session.state().await.map_err(browser_error)?;
-        Ok(Session::from_header(
-            state.cookie_header(protocol::HOST).expose(),
-        ))
+        Ok(Session::from_browser(&state.cookies))
     }
 
     /// Reads every account card of both synthesis pages (§ 9).
@@ -830,10 +854,15 @@ impl BankConnector for BanquePostale {
             rows.extend(data::statement_rows(&page)?);
             next = data::next_statement_page(&page, &current);
         }
-        rows.retain(|row| row.booking_date >= since);
-        // The bank gives no row id: the SDK synthesizes stable ids over
-        // complete booking days (§ 10), keeping legitimate twins apart.
-        Ok(synthesize_remote_ids(rows, self.clock.last_complete_day()))
+        // Number every row the bank returned before dropping the ones older
+        // than `since`: the ids of twins are ranked over complete booking days
+        // (§ 10), and filtering first would shift the rank of the twins on the
+        // boundary day between a full and a partial sync.
+        let rows = synthesize_remote_ids(rows, self.clock.last_complete_day());
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.booking_date >= since)
+            .collect())
     }
 }
 

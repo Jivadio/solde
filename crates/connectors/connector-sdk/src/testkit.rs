@@ -800,7 +800,8 @@ pub struct SeenAction {
 pub struct ScriptedBrowser {
     runs: Mutex<VecDeque<ScriptedRun>>,
     cookies: Vec<(String, String, String)>,
-    url: String,
+    url: Mutex<String>,
+    next_urls: Mutex<VecDeque<String>>,
     seen: Mutex<Vec<SeenAction>>,
     opened: Mutex<usize>,
     closed: Mutex<usize>,
@@ -816,9 +817,20 @@ impl ScriptedBrowser {
                 .iter()
                 .map(|(n, v, d)| ((*n).to_owned(), (*v).to_owned(), (*d).to_owned()))
                 .collect(),
-            url: url.to_owned(),
+            url: Mutex::new(url.to_owned()),
+            next_urls: Mutex::new(VecDeque::new()),
             ..Self::default()
         })
+    }
+
+    /// The URLs `state` reports next, one per read; once the queue is empty the
+    /// last one stays. This is how a test scripts the browser leaving the login
+    /// app for the client area.
+    pub fn queue_urls(self: &Arc<Self>, urls: &[&str]) {
+        if let Ok(mut queue) = self.next_urls.lock() {
+            queue.clear();
+            queue.extend(urls.iter().map(|url| (*url).to_owned()));
+        }
     }
 
     /// A [`BrowserClient`] backed by this script.
@@ -886,8 +898,22 @@ impl BrowserBackend for ScriptedBrowser {
     }
 
     async fn state(&self, _session_id: &str) -> Result<BrowserState, BrowserError> {
+        let url = {
+            let mut next = self
+                .next_urls
+                .lock()
+                .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
+            let mut current = self
+                .url
+                .lock()
+                .map_err(|_| BrowserError::Protocol("poisoned".to_owned()))?;
+            if let Some(next_url) = next.pop_front() {
+                *current = next_url;
+            }
+            current.clone()
+        };
         Ok(BrowserState {
-            url: self.url.clone(),
+            url,
             cookies: self
                 .cookies
                 .iter()
