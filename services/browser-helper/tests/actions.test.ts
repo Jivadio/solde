@@ -89,6 +89,33 @@ function pageSlowCount(stallMs: number): Page {
 }
 
 describe("action deadlines", () => {
+  it("returns the page as the browser rendered it", async () => {
+    const markup = '<html lang="fr"><body><div id="dashboard">ok</div></body></html>';
+    const page = {
+      url: () => "https://bank.invalid/accueil",
+      content: async () => markup,
+    } as unknown as Page;
+    const outcome = await runActions(page, parseActions([{ op: "html" }]), TIMEOUTS, LOG);
+    assert.equal(outcome.failure, null);
+    assert.equal(outcome.results[0]?.value, markup);
+  });
+
+  it("bounds a renderer that never answers the page content", async () => {
+    const page = {
+      url: () => "https://bank.invalid/accueil",
+      content: () => new Promise<string>(() => undefined),
+    } as unknown as Page;
+    const outcome = await runActions(
+      page,
+      parseActions([{ op: "html" }]),
+      { action: 100, navigation: 100 },
+      LOG,
+    );
+    assert.equal(outcome.failure?.code, "timeout");
+    // The renderer still owes an answer: the session is not handed on.
+    assert.equal(outcome.stalled, true);
+  });
+
   it("bounds the element count, which takes no timeout of its own", async () => {
     const outcome = await runActions(
       pageThatStalls(),

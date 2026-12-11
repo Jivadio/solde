@@ -64,6 +64,7 @@ export type Action =
     }
   | { readonly op: "text"; readonly selector: string }
   | { readonly op: "attribute"; readonly selector: string; readonly name: string }
+  | { readonly op: "html" }
   | { readonly op: "screenshot"; readonly selector: string };
 
 export interface ActionResult {
@@ -249,9 +250,13 @@ export function parseActions(input: unknown): Action[] {
         } as const;
       case "screenshot":
         return { op: "screenshot", selector: readSelector(entry["selector"], "screenshot") } as const;
+      // The page as the browser rendered it (scripts run), charged to the same
+      // budget as any other value: a bank pages a client-rendered shell.
+      case "html":
+        return { op: "html" } as const;
       default:
         throw new RequestError(
-          `actions[${index}]: unknown op (expected goto, fill, click, wait_for, text, attribute or screenshot)`,
+          `actions[${index}]: unknown op (expected goto, fill, click, wait_for, text, attribute, html or screenshot)`,
         );
     }
   });
@@ -431,6 +436,24 @@ async function runOne(
         timeout: left(timeouts.action),
       });
       return { value: chargeResult(budget, attribute, index) };
+    }
+    case "html": {
+      // `page.content()` takes no timeout and a stalled renderer would hold
+      // the session: bound it like an element count, and mark the page stuck
+      // when the call is cut off.
+      const content = page.content();
+      void content.catch(() => undefined);
+      const limit = left(timeouts.action);
+      let timer: NodeJS.Timeout | undefined;
+      const html = await Promise.race([
+        content,
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new ActionFailure("timeout", index, true)), Math.max(1, limit));
+        }),
+      ]).finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+      });
+      return { value: chargeResult(budget, html, index) };
     }
     case "screenshot": {
       if ((await countElements(page, action.selector, left(timeouts.action), index)) === 0) {

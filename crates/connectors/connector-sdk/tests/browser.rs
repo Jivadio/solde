@@ -164,9 +164,10 @@ fn full_session_flow() {
                 Action::wait_for("#dashboard", Duration::from_secs(15)),
                 Action::wait_for_url("/home", Duration::from_secs(15)),
                 Action::text(".welcome"),
+                Action::html(),
             ];
             let out = session.run(&actions).await.unwrap();
-            assert_eq!(out.len(), 7);
+            assert_eq!(out.len(), 8);
             assert_eq!(out[6].as_deref(), Some("Welcome"));
             assert!(format!("{:?}", actions[2]).contains("secret: true"));
             assert!(!format!("{:?}", actions[2]).contains(CANARY));
@@ -184,6 +185,11 @@ fn full_session_flow() {
             assert_eq!(
                 sent["actions"][5],
                 json!({"op": "wait_for", "url_contains": "/home", "timeout_ms": 15000})
+            );
+            assert_eq!(
+                sent["actions"][7],
+                json!({"op": "html"}),
+                "the rendered page travels as a plain op"
             );
 
             // The first failure stops the batch and is reported with its index.

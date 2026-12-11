@@ -92,6 +92,8 @@ pub enum Action {
         selector: String,
         name: String,
     },
+    /// The page as the browser rendered it (scripts run).
+    Html,
     Screenshot {
         selector: String,
     },
@@ -155,6 +157,12 @@ impl Action {
         }
     }
 
+    /// The page's HTML after its scripts ran: a bank may serve a shell and
+    /// fill it client-side.
+    pub fn html() -> Self {
+        Self::Html
+    }
+
     pub fn screenshot(selector: &str) -> Self {
         Self::Screenshot {
             selector: selector.to_owned(),
@@ -170,6 +178,7 @@ impl Action {
             Self::WaitForSelector { .. } | Self::WaitForUrl { .. } => "wait_for",
             Self::Text { .. } => "text",
             Self::Attribute { .. } => "attribute",
+            Self::Html => "html",
             Self::Screenshot { .. } => "screenshot",
         }
     }
@@ -183,7 +192,7 @@ impl Action {
             | Self::Text { selector }
             | Self::Attribute { selector, .. }
             | Self::Screenshot { selector } => Some(selector),
-            Self::Goto { .. } | Self::WaitForUrl { .. } => None,
+            Self::Goto { .. } | Self::WaitForUrl { .. } | Self::Html => None,
         }
     }
 
@@ -231,6 +240,7 @@ impl Action {
             },
             Self::Text { selector } => WireAction::Text { selector },
             Self::Attribute { selector, name } => WireAction::Attribute { selector, name },
+            Self::Html => WireAction::Html,
             Self::Screenshot { selector } => WireAction::Screenshot { selector },
         }
     }
@@ -283,6 +293,7 @@ enum WireAction<'a> {
         selector: &'a str,
         name: &'a str,
     },
+    Html,
     Screenshot {
         selector: &'a str,
     },

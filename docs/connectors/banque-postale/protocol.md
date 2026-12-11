@@ -418,6 +418,11 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   login app, a page that renders the form, or the login app's own shell is
   `SessionExpired`. Unattended mode stops there with `ScaRequired` and never
   opens the bank's page.
+- **Rendered probe.** Right after the login, the connector visits the checking
+  synthesis in the same browser and reads its rendered HTML (`html`): a page
+  whose scripts fill the cards is told from a retired portal shell, and the
+  cookies the visit sets join the jar. The probe is best effort and logs counts
+  and class names only.
 - **Reads.** One idempotent retry on a `502`-class status or a transport error,
   never on a login step. `404` is reported apart so the savings `init` endpoint
   can fall back to its `frame` page; any other `4xx` is `Broken`.

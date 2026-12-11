@@ -737,8 +737,43 @@ impl BanquePostale {
         };
         Self::submit_keypad(session, &keypad, &positions).await?;
         self.await_login(session, ctx).await?;
+        // The bank may serve a shell and fill it client-side. Visit the checking
+        // synthesis once in the same logged-in browser: what its scripts render
+        // (cards or still the portal) decides how the data can be read, and the
+        // cookies it sets join the jar exported below.
+        Self::probe_rendered_synthesis(session).await;
         let state = session.state().await.map_err(browser_error)?;
         Ok(Session::from_browser(&state.cookies))
+    }
+
+    /// Renders the checking synthesis in the login browser and logs its shape.
+    ///
+    /// Best effort: a failure here never fails the login, which already
+    /// succeeded. Nothing is parsed or stored; the log carries counts and
+    /// class names only.
+    async fn probe_rendered_synthesis(session: &BrowserSession) {
+        let Ok(url) = protocol::url(protocol::SYNTHESIS_CHECKING) else {
+            return;
+        };
+        if Self::act(session, &[Action::goto(url.as_str())])
+            .await
+            .is_err()
+        {
+            return;
+        }
+        // The scripts fill the content after the document loads: give them the
+        // same window the login uses, then read whatever is there.
+        let _ = Self::present(session, "div.account-resume2020", Duration::from_secs(10)).await;
+        if let Ok(mut outputs) = Self::act(session, &[Action::html()]).await {
+            let rendered = outputs.pop().flatten();
+            if let Some(page) = rendered {
+                tracing::debug!(
+                    rendered_cards = data::has_account_card(&page),
+                    "synthesis rendered in the browser"
+                );
+                log_page_shape("rendered", &page);
+            }
+        }
     }
 
     /// Reads every account card of both synthesis pages (§ 9).

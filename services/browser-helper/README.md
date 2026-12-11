@@ -83,6 +83,7 @@ Actions, run in order:
 | `wait_for` | `selector` **or** `url_contains`, `timeout_ms` | none |
 | `text` | `selector` | element text |
 | `attribute` | `selector`, `name` | attribute value, `null` when absent |
+| `html` | — | the page's HTML after its scripts ran (charged to the result budget) |
 | `screenshot` | `selector` | base64 PNG of that element only |
 
 The first failing action stops the batch. Its result is replaced by
