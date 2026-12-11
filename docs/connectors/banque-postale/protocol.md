@@ -324,7 +324,10 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
   order stable: a newly arrived identical row returned before older twins
   shifts their indices. Legitimate twins keep distinct ids and must both be
   preserved. A date or amount change is a new operation, not a relabelled one;
-  without a bank id there is no way to tell.
+  without a bank id there is no way to tell. The flip side is accepted: two
+  different operations of the same amount on one day are twins by construction,
+  so a row the bank inserts later into an already-complete day can take
+  another's rank — never duplicating a relabelled row is worth that.
 - **No pending/booked distinction** was observed on the statement pages: every
   listed row is treated as booked. If the bank ever introduces a pending
   marker, it must be mapped to the SDK `Pending`/`Booked` status then — not
@@ -441,12 +444,13 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   new push.
 - **Session.** The blob is the cookie jar and nothing else, each cookie with
   its name, value, domain and path (`{"cookies":[{"name","value","domain","path"}]}`);
-  a request carries only the cookies whose domain and path cover it.
-  `valid_until` is announced as ten minutes. A saved jar is probed with the
-  checking synthesis page before use; a redirect to the login form or to the
-  login app, a page that renders the form, or the login app's own shell is
-  `SessionExpired`. Unattended mode stops there with `ScaRequired` and never
-  opens the bank's page.
+  a request carries only the cookies whose domain and path cover it. No
+  `valid_until` is announced: the bank states no expiry, and a made-up date
+  would surface as a renewal notice for a consent that does not exist. A saved
+  jar is probed with the checking synthesis page before use; a redirect to the
+  login form or to the login app, a page that renders the form, or the login
+  app's own shell is `SessionExpired`. Unattended mode stops there with
+  `ScaRequired` and never opens the bank's page.
 - **Rendered probe.** The connector keeps the login browser open: the bank
   fills its account pages with script, so a page with no card is rendered in
   that browser and the DOM is parsed. The session blob carries the helper's
@@ -473,10 +477,10 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   visible (French) and dot-decimal amounts must agree, and the euro
   marker is mandatory (one marker, before or after the number; the typographic
   minus is accepted). A statement page with no table is rendered in the browser
-  before the savings `frame` is tried. Rows carry no id: the SDK synthesizes
-  them over complete booking days, and the window (`since`) is applied **after**
-  the numbering so the twins of the boundary day keep their rank. Pagination
-  follows a `page=` link that carries the same `compte.numero` and
+  before the savings `frame` is tried. Rows carry no id: the connector keys them
+  on the date, amount and currency (§ 10), and the window (`since`) is applied
+  **after** the numbering so the twins of the boundary day keep their rank.
+  Pagination follows a `page=` link that carries the same `compte.numero` and
   `typeRecherche` on a page that renders operations (`init`, or the savings
   `frame`, so a `frame` fallback still links its `init` successor), strictly
   increasing, at most ten pages; a link naming another account is never

@@ -38,8 +38,8 @@ use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
 use solde_connector_sdk::timers::pause;
 use solde_connector_sdk::{
     BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv, ConnectorError,
-    ConnectorManifest, CredentialField, DateTime, LoginContext, LoginOutcome, NaiveDate,
-    RemoteAccount, RemoteAccountId, RemoteTransaction, SessionBlob, Stability, async_trait,
+    ConnectorManifest, CredentialField, LoginContext, LoginOutcome, NaiveDate, RemoteAccount,
+    RemoteAccountId, RemoteTransaction, SessionBlob, Stability, async_trait,
 };
 
 use crate::data::ParsedAccount;
@@ -48,10 +48,6 @@ use crate::session::Session;
 
 /// Connector id.
 pub const ID: &str = "banque-postale";
-
-/// A conservative validity window for the cookie session: the bank announces
-/// no expiry and refuses an idle jar after a few minutes (§ 7).
-const SESSION_SECONDS: i64 = 600;
 
 /// Redirect hops a data read may take before the chain is treated as a loop or
 /// a hijack (§ 13).
@@ -359,12 +355,11 @@ impl BanquePostale {
         Err(ConnectorError::broken("the bank redirects in a loop"))
     }
 
-    /// A saved session, with the expiry the connector announces (§ 7).
-    fn outcome(&self, jar: Session) -> Result<LoginOutcome, ConnectorError> {
-        let valid_until =
-            DateTime::from_timestamp(self.clock.now().timestamp() + SESSION_SECONDS, 0)
-                .ok_or_else(|| ConnectorError::broken("cannot compute the session expiry"))?;
-        Ok(LoginOutcome::new(jar.write()?).with_valid_until(valid_until))
+    /// A saved session. The bank announces no expiry (§ 7), so none is claimed: a
+    /// made-up date would show up as a consent-renewal notice for a consent that
+    /// does not exist, and the session probe already detects a dead jar.
+    fn outcome(jar: Session) -> Result<LoginOutcome, ConnectorError> {
+        Ok(LoginOutcome::new(jar.write()?))
     }
 
     /// Runs one browser batch, mapping the helper's errors.
@@ -1043,7 +1038,7 @@ impl BankConnector for BanquePostale {
             }
             if usable {
                 tracing::info!("saved session accepted");
-                return self.outcome(jar);
+                return Self::outcome(jar);
             }
             // The saved session's browser is still open in the helper: close it
             // before the fresh login opens another, or every re-login within
@@ -1069,7 +1064,7 @@ impl BankConnector for BanquePostale {
                 "the browser login returned no session cookie",
             ));
         }
-        self.outcome(fresh)
+        Self::outcome(fresh)
     }
 
     async fn accounts(&self, s: &SessionBlob) -> Result<Vec<RemoteAccount>, ConnectorError> {
@@ -1240,6 +1235,11 @@ fn browser_error(error: BrowserError) -> ConnectorError {
         BrowserError::Unavailable(message) => {
             ConnectorError::Network(format!("browser helper: {message}"))
         }
+        // The helper restarted, or the browser idled out between the login and
+        // the reads: the saved session is gone, and only the owner can log in
+        // again. A `Broken` here would mark a healthy connector as broken (and
+        // offer to switch banks) over a local helper restart.
+        BrowserError::SessionNotFound => ConnectorError::SessionExpired,
         // A wait that expires is a slow page, not a format change: the engine
         // retries `Network`, while `Broken` would mark a healthy connector as
         // broken (and offer to switch banks) over one slow render.
@@ -1247,6 +1247,9 @@ fn browser_error(error: BrowserError) -> ConnectorError {
             failure: ActionFailure::Timeout,
             ..
         } => ConnectorError::Network("the browser helper timed out".to_owned()),
+        // A token mismatch or a missing helper is a local configuration
+        // problem: `Broken` surfaces it, and the owner dismisses the switch
+        // proposal that comes with it.
         other => ConnectorError::broken(other.to_string()),
     }
 }
@@ -1312,6 +1315,20 @@ mod tests {
         assert!(!in_login_app(&format!("{base}/voscomptes/synthese")));
         // An unparsable URL has not been shown to be the client area.
         assert!(in_login_app("not a url"));
+    }
+
+    #[test]
+    fn a_helper_session_that_vanished_is_an_expired_session() {
+        // A helper restart or an idle browser between the login and the reads
+        // must not mark the connector broken: the owner logs in again.
+        assert_eq!(
+            browser_error(BrowserError::SessionNotFound),
+            ConnectorError::SessionExpired
+        );
+        assert!(matches!(
+            browser_error(BrowserError::Unauthorized),
+            ConnectorError::Broken { .. }
+        ));
     }
 
     #[test]

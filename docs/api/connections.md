@@ -57,7 +57,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
 | `POST /connections/{id}/proposal/dismiss` | Hides the proposal until the direct connector breaks again. `409 no_proposal`. |
 | `POST /connections/{id}/sync` | Syncs now: `202` with the job. From a session the sync is **interactive** (the bank may ask for 2FA); with an API token it runs **unattended** and never asks (a bank that wants 2FA leaves the job `needs_user_action`). A connection that already has a job returns it, taken over for the owner when it was queued or waiting; a running job, or a bank switched to Enable Banking, answers `409 sync_conflict`. |
 | `GET /connections/{id}/challenge` | The waiting 2FA challenge (`200`), or `204` when none waits. |
-| `POST /challenges/{challenge_id}/answer` | `{"answer": "..."}` (session only): the code for `one_time_code`, the URL the bank redirected to for `redirect`, an empty string for `app_approval`. A challenge that expired or was answered already is `404`. |
+| `POST /challenges/{challenge_id}/answer` | `{"answer": "..."}` (session only): the code for `one_time_code`, the URL the bank redirected to for `redirect`, an empty string for `app_approval`, and for `keypad` the six **clicked positions** as a string of digits — each one an index into `challenge.keypad.keys`, never the code's digits. A challenge that expired or was answered already is `404`. |
 | `GET /sync-jobs/{job_id}` | One job. |
 | `GET /events` | The caller's sync events (`text/event-stream`, see below). |
 
@@ -70,7 +70,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
   "active_job": { "id": "…", "connection_id": "…", "status": "needs_user_action",
                   "trigger": "scheduled", "attempts": 1, "created_at": "…", "finished_at": null },
   "latest_job": { "…": "the most recent job, whatever its status" },
-  "challenge": { "id": "…", "connection_id": "…", "kind": "one_time_code", "url": null },
+  "challenge": { "id": "…", "connection_id": "…", "kind": "one_time_code", "url": null, "keypad": null },
   "needs_user_action": true,
   "proposal": { "offer": "switch", "broken_since": "…" },
   "consent_valid_until": "…"
@@ -86,6 +86,13 @@ connector, connection and event routes answer `503 sync_unavailable`.
   their behalf). The source never changes by itself.
 - `challenge.url`: for `redirect` challenges only, the bank's consent page.
   Show it as a link; never open it for the member.
+- `challenge.keypad`: for `keypad` challenges only (absent or `null` otherwise),
+  `{"keys": ["2", "7", …], "columns": 5}` — the labels in the order the bank's
+  page shows them, and how many columns to lay them out in. The answer is the
+  six positions the member tapped, as indexes into `keys`: send `"501983"` for
+  the sixth, first, second, tenth, ninth and fourth keys. It is `null` for
+  every other kind. The bank re-shuffles the keypad on each load, so never
+  reuse a previous one.
 - `consent_valid_until`: when the bank announced its consent or session stops
   working, in RFC 3339 UTC, or `null` when it announced nothing. Only the
   connection's owner sees it. The web app derives its renewal notices from it

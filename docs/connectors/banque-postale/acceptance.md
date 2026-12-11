@@ -8,7 +8,8 @@ The login runs in the browser helper (the bank's anti-fraud scripts set a
 device fingerprint no plain HTTP client can reproduce): the owner taps the six
 digits on the keypad the bank currently shows, only the clicked positions travel
 back, and the page itself builds the submit. Data pages are then read over HTTP
-with the resulting session.
+with the resulting session, and rendered in that browser when the bank serves a
+script-filled shell.
 
 ## AC1 — offline contract
 
@@ -39,7 +40,7 @@ against the replayed T2 fixtures (no network, fake data only):
 - a cancelled keypad challenge ends as `ChallengeCancelled`; a missing browser
   helper fails as `Broken`, asking nothing;
 - the refusal and upstream-error `message` parameters map to `AuthFailed` and
-  `Network` as documented;
+  `ChallengeTimeout` as documented;
 - a keypad that is not ten distinct digits, or an answer that is not six
   positions, is `Broken`;
 - a dead session answered with a redirect or with a re-rendered login form is
