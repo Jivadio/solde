@@ -119,14 +119,13 @@ fn log_card_shape(card: &str) {
                 .unwrap_or("");
             let text = html::text(inner);
             format!(
-                "{{len={},digits={},n={},deg={},attrs={},shape={},masked={}}}",
+                "{{len={},digits={},n={},deg={},attrs={},shape={}}}",
                 text.chars().count(),
                 text.chars().any(|c| c.is_ascii_digit()),
                 text.trim_start().starts_with(['N', 'n']),
                 text.contains(['°', 'º']),
                 attribute_names(span.attrs),
                 text_shape(&text),
-                masked_text(&text),
             )
         })
         .collect();
@@ -140,13 +139,12 @@ fn log_card_shape(card: &str) {
                 .unwrap_or("");
             let text = html::text(inner);
             format!(
-                "{{len={},digits={},deg={},attrs={},shape={},masked={}}}",
+                "{{len={},digits={},deg={},attrs={},shape={}}}",
                 text.chars().count(),
                 text.chars().any(|c| c.is_ascii_digit()),
                 text.contains(['°', 'º']),
                 attribute_names(anchor.attrs),
                 text_shape(&text),
-                masked_text(&text),
             )
         })
         .collect();
@@ -162,21 +160,6 @@ fn log_card_shape(card: &str) {
         anchor_shapes = anchor_shapes.join(","),
         "account card shape"
     );
-}
-
-/// A text with every ASCII digit replaced by `#`: the format a number is
-/// written in, never the number. Kept short; the digits are the secret.
-fn masked_text(text: &str) -> String {
-    text.chars()
-        .take(48)
-        .map(|character| {
-            if character.is_ascii_digit() {
-                '#'
-            } else {
-                character
-            }
-        })
-        .collect()
 }
 
 /// The character classes of a text, never its values: the lengths of its digit
@@ -256,12 +239,12 @@ fn attribute_names(attrs: &str) -> String {
 }
 
 /// The bank's displayed account number, normalized (whitespace removed), which
-/// is the stable identity (§ 9). `None` for anything that is not the `N°`
-/// number: a session UUID or a label must never become an id.
+/// is the stable identity (§ 9).
 ///
-/// The number is searched anywhere in `text`, because the rendered page may
-/// carry it as the link's text; a stray `N` in a label only matches when a
-/// degree sign follows and the digits are 5 to 20 long.
+/// The displayed number is alphanumeric: it carries a letter key after the
+/// digits (live: `N° 1234567Z890`). A stray `N` in a label only matches when a
+/// degree sign follows, and the run must end on a word boundary, so a truncated
+/// or malformed value is refused rather than shortened.
 fn account_number(text: &str) -> Option<String> {
     let mut rest = text;
     while let Some(index) = rest.find(['N', 'n']) {
@@ -270,26 +253,53 @@ fn account_number(text: &str) -> Option<String> {
         let Some(after) = after.strip_prefix(['°', 'º']) else {
             continue;
         };
-        let mut digits = String::new();
+        // One number: digits, then an optional letter key (live: `1234567Z890`).
+        // A space is accepted only between digit groups; a space followed by a
+        // letter means the run has ended into a label, so this occurrence is
+        // malformed rather than a truncated number.
+        let mut number = String::new();
         let mut end = 0;
-        for (offset, character) in after.char_indices() {
-            if character.is_ascii_digit() {
-                digits.push(character);
+        let mut malformed = false;
+        let mut characters = after.char_indices().peekable();
+        while let Some(&(offset, character)) = characters.peek() {
+            let digit = character.is_ascii_digit();
+            let key = character.is_ascii_alphabetic() && !number.is_empty();
+            if digit || key {
+                number.push(character);
                 end = offset + character.len_utf8();
+                characters.next();
             } else if character.is_whitespace() {
-                end = offset + character.len_utf8();
+                let mut lookahead = characters.clone();
+                while let Some(&(_, next)) = lookahead.peek() {
+                    if next.is_whitespace() {
+                        lookahead.next();
+                    } else {
+                        break;
+                    }
+                }
+                match lookahead.peek() {
+                    Some(&(_, next)) if next.is_ascii_digit() => {
+                        characters.next();
+                    }
+                    Some(&(_, next)) if next.is_ascii_alphabetic() => {
+                        malformed = true;
+                        break;
+                    }
+                    _ => break,
+                }
             } else {
                 break;
             }
         }
-        // The run must end at a word boundary: `0000000a` is a malformed
-        // number, never `0000000` with a stray letter.
+        if malformed {
+            continue;
+        }
         let boundary = after[end..]
             .chars()
             .next()
             .is_none_or(|character| !character.is_alphanumeric());
-        if boundary && (5..=20).contains(&digits.len()) {
-            return Some(digits);
+        if boundary && (5..=20).contains(&number.len()) {
+            return Some(number);
         }
     }
     None
@@ -541,6 +551,17 @@ mod tests {
             account_number("Compte Bancaire N° 000 00000004 - 1 234,56 €").as_deref(),
             Some("00000000004")
         );
+        // The displayed number carries a letter key (live: N° 1234567Z890): it is
+        // alphanumeric, never digits only.
+        assert_eq!(
+            account_number("N° 1234567Z890").as_deref(),
+            Some("1234567Z890")
+        );
+        // A space inside a number only sits between digit groups; a space that
+        // runs into a word is not a number at all (never a truncated id).
+        assert_eq!(account_number("N° 1234567 Z 890"), None);
+        assert_eq!(account_number("N° 000 Solde"), None);
+        assert_eq!(account_number("N° 1234567Z890é"), None);
         assert_eq!(account_number("11111111-1111-1111-1111-111111111111"), None);
     }
 
@@ -549,7 +570,13 @@ mod tests {
         assert!(parse_synthesis("<p>Le service est indisponible.</p>").is_err());
         let unknown = CARD.replace("Compte Bancaire", "Compte Titres");
         assert!(parse_synthesis(&unknown).is_err());
-        assert!(parse_synthesis(&CARD.replace("00000001", "0000000a")).is_err());
+        // A truncated number is a format change, not an account with no id.
+        assert_eq!(
+            account_number("Compte Bancaire N° 000  - 1 234,56 €"),
+            None,
+            "the truncated card text must not read as a number"
+        );
+        assert!(parse_synthesis(&CARD.replace("00000001", "")).is_err());
     }
 
     #[test]

@@ -263,10 +263,13 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 
 - **Stable identity:** the bank's **displayed account number**, normalized
   (whitespace removed), is used as-is as `remote_id` (e.g. `N° 000 00000001`
-  → `00000000001`). No hash: a hash of an ~11-digit number is trivially
+  → `00000000001`; the live page writes `N° 1234567Z890`, with a letter key,
+  → `1234567Z890`). The number is **alphanumeric**: a digits-only rule refuses
+  the live value. No hash: a hash of an ~11-digit number is trivially
   reversible, so it would add a second hash scheme (the SDK uses SHA-256)
   for no privacy benefit. The number is stored in Solde's encrypted-at-rest
-  database and must never appear in logs or in `Broken { detail }`. The
+  database and must never appear in logs or in `Broken { detail }`. A
+  truncated or over-long value is `Broken`, never shortened. The
   session UUID is kept only for the statement request of the current session.
 - **Coverage:** this protocol covers checking accounts and the regulated
   savings products in § 9's table. Life insurance (assurance-vie), loans and
