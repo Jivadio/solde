@@ -152,6 +152,20 @@ describe("action validation", () => {
     assert.equal(actions[0]?.op, "goto");
   });
 
+  it("accepts a committed goto and refuses another wait", () => {
+    const [action] = parseActions([
+      { op: "goto", url: "https://bank.invalid/login", wait_until: "commit" },
+    ]);
+    assert.equal(action?.op, "goto");
+    assert.throws(
+      () =>
+        parseActions([
+          { op: "goto", url: "https://bank.invalid/login", wait_until: "networkidle" },
+        ]),
+      /wait_until/,
+    );
+  });
+
   it("refuses an unknown op", () => {
     assert.throws(() => parseActions([{ op: "eval", script: "1" }]), RequestError);
     assert.throws(() => parseActions([{ op: "goto" }]), RequestError);

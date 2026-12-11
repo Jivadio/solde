@@ -77,7 +77,7 @@ Actions, run in order:
 
 | op | fields | output |
 |---|---|---|
-| `goto` | `url` | none |
+| `goto` | `url`, optional `wait_until` (`load`, `domcontentloaded` by default, `commit`) | none |
 | `fill` | `selector`, `value`, `secret` | none |
 | `click` | `selector` | none |
 | `wait_for` | `selector` **or** `url_contains`, `timeout_ms` | none |

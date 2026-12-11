@@ -769,7 +769,9 @@ impl BanquePostale {
             )
         })?;
         let session = browser.attach(handle).map_err(browser_error)?;
-        Self::act(&session, &[Action::goto(url.as_str())]).await?;
+        // The bank's page never lets the document settle, so the navigation is
+        // committed and the marker waited for separately.
+        Self::act(&session, &[Action::goto_committed(url.as_str())]).await?;
         // The scripts fill the document after it loads; a page without the
         // marker is still returned below.
         let _ = session
@@ -793,10 +795,14 @@ impl BanquePostale {
             let page = match self.fetch(jar, &url).await? {
                 Read::Page(page) if data::has_account_card(&page) => page,
                 Read::Page(page) => match jar.browser() {
-                    Some(handle) => self
-                        .rendered_page(handle, &url, "div.account-resume2020")
-                        .await
-                        .unwrap_or(page),
+                    // A render failure is the truth here: the HTTP page had no
+                    // card, so parsing it would only report the shell again.
+                    Some(handle) => {
+                        self.rendered_page(handle, &url, "div.account-resume2020")
+                            .await?
+                    }
+                    // A session taken over HTTP alone (no browser kept): parse
+                    // the page it got and fail closed on what it carries.
                     None => page,
                 },
                 Read::Missing => {

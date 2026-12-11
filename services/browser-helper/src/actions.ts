@@ -53,7 +53,12 @@ export class RequestError extends Error {
 }
 
 export type Action =
-  | { readonly op: "goto"; readonly url: string }
+  | {
+      readonly op: "goto";
+      readonly url: string;
+      /** When the navigation counts as done; `commit` for a page that never settles. */
+      readonly waitUntil: "load" | "domcontentloaded" | "commit";
+    }
   | { readonly op: "fill"; readonly selector: string; readonly value: string; readonly secret: boolean }
   | { readonly op: "click"; readonly selector: string }
   | {
@@ -173,8 +178,18 @@ function readUrl(raw: unknown): string {
   return url.href;
 }
 
-function readTimeout(raw: unknown): number {
-  if (raw === undefined) return DEFAULT_WAIT_MS;
+/** When a `goto` counts as done. A bank page that never settles is read after `commit`. */
+const WAIT_UNTIL = new Set(["load", "domcontentloaded", "commit"]);
+
+function readWaitUntil(raw: unknown): "load" | "domcontentloaded" | "commit" {
+  if (raw === undefined) return "domcontentloaded";
+  if (typeof raw !== "string" || !WAIT_UNTIL.has(raw)) {
+    throw new RequestError('goto: wait_until must be "load", "domcontentloaded" or "commit"');
+  }
+  return raw as "load" | "domcontentloaded" | "commit";
+}
+
+function readTimeout(raw: unknown): number {  if (raw === undefined) return DEFAULT_WAIT_MS;
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > MAX_WAIT_MS) {
     throw new RequestError(`wait_for: timeout_ms must be an integer between 1 and ${MAX_WAIT_MS}`);
   }
@@ -193,7 +208,11 @@ export function parseActions(input: unknown): Action[] {
     const op = entry["op"];
     switch (op) {
       case "goto":
-        return { op: "goto", url: readUrl(entry["url"]) } as const;
+        return {
+          op: "goto",
+          url: readUrl(entry["url"]),
+          waitUntil: readWaitUntil(entry["wait_until"]),
+        } as const;
       case "fill": {
         const value = entry["value"];
         if (typeof value !== "string") {
@@ -385,7 +404,7 @@ async function runOne(
   switch (action.op) {
     case "goto": {
       await page.goto(action.url, {
-        waitUntil: "domcontentloaded",
+        waitUntil: action.waitUntil,
         timeout: left(timeouts.navigation),
       });
       return {};

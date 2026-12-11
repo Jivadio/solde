@@ -64,10 +64,32 @@ use crate::secret::SecretString;
 /// Default port of the helper (`SOLDE_BROWSER_HELPER_PORT`).
 pub const DEFAULT_PORT: u16 = 8765;
 
+/// When a `goto` counts as done. `Commit` resolves as soon as the navigation
+/// is committed, which a bank page that never settles requires: the caller
+/// then waits for the element it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitUntil {
+    Load,
+    DomContentLoaded,
+    Commit,
+}
+
+impl WaitUntil {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Load => "load",
+            Self::DomContentLoaded => "domcontentloaded",
+            Self::Commit => "commit",
+        }
+    }
+}
+
 /// One browser action. `Debug` never shows filled values.
 pub enum Action {
     Goto {
         url: String,
+        wait_until: WaitUntil,
     },
     Fill {
         selector: String,
@@ -103,6 +125,16 @@ impl Action {
     pub fn goto(url: &str) -> Self {
         Self::Goto {
             url: url.to_owned(),
+            wait_until: WaitUntil::DomContentLoaded,
+        }
+    }
+
+    /// A navigation that counts as done once committed, for a page whose
+    /// scripts never let the document settle; wait for a marker afterwards.
+    pub fn goto_committed(url: &str) -> Self {
+        Self::Goto {
+            url: url.to_owned(),
+            wait_until: WaitUntil::Commit,
         }
     }
 
@@ -211,7 +243,10 @@ impl Action {
 
     fn wire(&self) -> WireAction<'_> {
         match self {
-            Self::Goto { url } => WireAction::Goto { url },
+            Self::Goto { url, wait_until } => WireAction::Goto {
+                url,
+                wait_until: wait_until.wire(),
+            },
             Self::Fill {
                 selector,
                 value,
@@ -270,6 +305,7 @@ fn duration_ms(d: Duration) -> u64 {
 enum WireAction<'a> {
     Goto {
         url: &'a str,
+        wait_until: &'a str,
     },
     Fill {
         selector: &'a str,

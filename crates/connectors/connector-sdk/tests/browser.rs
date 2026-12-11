@@ -165,9 +165,10 @@ fn full_session_flow() {
                 Action::wait_for_url("/home", Duration::from_secs(15)),
                 Action::text(".welcome"),
                 Action::html(),
+                Action::goto_committed("https://bank.invalid/next"),
             ];
             let out = session.run(&actions).await.unwrap();
-            assert_eq!(out.len(), 8);
+            assert_eq!(out.len(), 9);
             assert_eq!(out[6].as_deref(), Some("Welcome"));
             assert!(format!("{:?}", actions[2]).contains("secret: true"));
             assert!(!format!("{:?}", actions[2]).contains(CANARY));
@@ -190,6 +191,15 @@ fn full_session_flow() {
                 sent["actions"][7],
                 json!({"op": "html"}),
                 "the rendered page travels as a plain op"
+            );
+            assert_eq!(
+                sent["actions"][0],
+                json!({"op": "goto", "url": "https://bank.invalid/login", "wait_until": "domcontentloaded"})
+            );
+            assert_eq!(
+                sent["actions"][8],
+                json!({"op": "goto", "url": "https://bank.invalid/next", "wait_until": "commit"}),
+                "a page that never settles is committed"
             );
 
             // The first failure stops the batch and is reported with its index.
