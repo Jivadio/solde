@@ -119,12 +119,13 @@ fn log_card_shape(card: &str) {
                 .unwrap_or("");
             let text = html::text(inner);
             format!(
-                "{{len={},digits={},n={},deg={},attrs={}}}",
+                "{{len={},digits={},n={},deg={},attrs={},shape={}}}",
                 text.chars().count(),
                 text.chars().any(|c| c.is_ascii_digit()),
                 text.trim_start().starts_with(['N', 'n']),
                 text.contains(['°', 'º']),
                 attribute_names(span.attrs),
+                text_shape(&text),
             )
         })
         .collect();
@@ -138,11 +139,12 @@ fn log_card_shape(card: &str) {
                 .unwrap_or("");
             let text = html::text(inner);
             format!(
-                "{{len={},digits={},deg={},attrs={}}}",
+                "{{len={},digits={},deg={},attrs={},shape={}}}",
                 text.chars().count(),
                 text.chars().any(|c| c.is_ascii_digit()),
                 text.contains(['°', 'º']),
                 attribute_names(anchor.attrs),
+                text_shape(&text),
             )
         })
         .collect();
@@ -158,6 +160,55 @@ fn log_card_shape(card: &str) {
         anchor_shapes = anchor_shapes.join(","),
         "account card shape"
     );
+}
+
+/// The character classes of a text, never its values: the lengths of its digit
+/// runs (whitespace does not split a number) plus the counts of spaces,
+/// letters, masks and other punctuation. Enough to tell `N° 000 00000001` from a
+/// masked number, without writing either down.
+fn text_shape(text: &str) -> String {
+    let mut lengths: Vec<usize> = Vec::new();
+    let mut current = 0usize;
+    let mut spaces = 0usize;
+    let mut letters = 0usize;
+    let mut masks = 0usize;
+    let mut other = 0usize;
+    for character in text.chars() {
+        if character.is_ascii_digit() {
+            current += 1;
+        } else if character.is_whitespace() {
+            // Whitespace does not split a number: `N° 000 00000001` is one run.
+            spaces += 1;
+        } else {
+            if current > 0 {
+                lengths.push(current);
+                current = 0;
+            }
+            if character.is_alphabetic() {
+                letters += 1;
+            } else if matches!(character, '•' | '*' | '×' | 'x' | 'X') {
+                masks += 1;
+            } else {
+                other += 1;
+            }
+        }
+    }
+    if current > 0 {
+        lengths.push(current);
+    }
+    format!(
+        "chars={},runs={},spaces={},letters={},masks={},other={}",
+        text.chars().count(),
+        lengths
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join("+"),
+        spaces,
+        letters,
+        masks,
+        other,
+    )
 }
 
 /// The attribute names of an opening tag, never their values.
