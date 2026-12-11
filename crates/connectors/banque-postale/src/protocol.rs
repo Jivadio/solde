@@ -34,13 +34,16 @@ pub const SYNTHESIS_SAVINGS: &str =
 
 /// How the checking statement path starts (§ 8).
 pub const CHECKING_STATEMENT_PREFIX: &str = "/voscomptes/canalXHTML/CCP/releves_ccp/";
-
 /// How the savings statement path starts (§ 8).
 pub const SAVINGS_STATEMENT_PREFIX: &str = "/voscomptes/canalXHTML/CNE/releveCNE/";
 
 /// The savings statement fallback, served when its `init` page answers `404`
 /// (§ 8).
 pub const SAVINGS_FRAME: &str = "/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea";
+
+/// The login app every data page redirects to when the session is dead, and
+/// the page a login stays on until it has left it (measured 11 Dec 2026).
+pub const AUTH_APP_PREFIX: &str = "/auth/";
 
 /// The locale announced to the bank. Labels come back in the account's own
 /// language; this is a display preference, not data.
@@ -87,6 +90,11 @@ pub fn is_checking_statement(url: &Url) -> bool {
 /// Whether `url` is a savings statement endpoint (`init` or fallback).
 pub fn is_savings_statement(url: &Url) -> bool {
     url.path().starts_with(SAVINGS_STATEMENT_PREFIX)
+}
+
+/// Whether `url` belongs to the login app, never to a data page.
+pub fn is_login_app(url: &Url) -> bool {
+    url.path().starts_with(AUTH_APP_PREFIX)
 }
 
 /// The `frame` fallback of a savings statement, same query.

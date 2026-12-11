@@ -470,6 +470,16 @@ fn a_dead_session_is_reported() {
 }
 
 #[test]
+fn a_dead_session_that_lands_on_the_login_app_is_reported() {
+    let (env, http) = replay_env(&[fixture("login-ok"), fixture("expired-app")], day());
+    let bank = BanquePostale::new(env);
+    let error = block_on(bank.accounts(&saved_session())).expect_err("the session is dead");
+    assert_eq!(error, ConnectorError::SessionExpired);
+    // The redirect target is the login app: it is never fetched as a page.
+    assert_eq!(http.requests(), vec![req(Method::Get, SYNTHESIS_CHECKING)]);
+}
+
+#[test]
 fn a_dead_session_that_renders_the_login_form_is_reported() {
     let (env, _) = replay_env(&[fixture("login-ok"), fixture("expired-form")], day());
     let bank = BanquePostale::new(env);

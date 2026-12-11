@@ -242,11 +242,17 @@ impl BanquePostale {
         }
     }
 
-    /// Reads a data page, following its redirects. A redirect or a rendered
-    /// login form means the session is dead (§ 7).
+    /// Reads a data page, following its redirects. A redirect to the login
+    /// form or the login app, or a rendered login form, means the session is
+    /// dead (§ 7).
     async fn fetch(&self, jar: &mut Session, url: &Url) -> Result<Read, ConnectorError> {
         let mut current = url.clone();
         for _ in 0..MAX_REDIRECTS {
+            // The new app answers `/auth/...` for a dead session (and for
+            // every legacy page once it expires); its URL is never a read.
+            if protocol::is_login_app(&current) {
+                return Err(ConnectorError::SessionExpired);
+            }
             let response = self.send_retrying(jar, &current).await?;
             let status = response.status();
             if is_redirect(status) {
@@ -464,11 +470,9 @@ impl BanquePostale {
         for _ in 0..LOGIN_POLL_ATTEMPTS {
             pause(POLL_INTERVAL).await;
             let state = session.state().await.map_err(browser_error)?;
-            if is_synthesis(&state.url)
-                || Self::present(session, LOGGED_IN_SELECTOR, Duration::from_secs(1)).await?
-            {
-                return Ok(());
-            }
+            // An error page is classified first: the new app's message routes
+            // may sit outside the login app, which the success rule below
+            // accepts as the client area.
             if let Some(message) = bank_message(&state.url) {
                 match message {
                     BankMessage::InvalidCredentials => return Err(ConnectorError::AuthFailed),
@@ -484,6 +488,15 @@ impl BanquePostale {
                         return self.approve(session, ctx).await;
                     }
                 }
+            }
+            // Success: a legacy synthesis page, a page that has left the login
+            // app (the new app's client area, measured 11 Dec 2026), or the old
+            // sign-out marker where the app keeps its own URL.
+            if is_synthesis(&state.url)
+                || !in_login_app(&state.url)
+                || Self::present(session, LOGGED_IN_SELECTOR, Duration::from_secs(1)).await?
+            {
+                return Ok(());
             }
             if Self::present(session, APPROVAL_SCREEN_SELECTOR, Duration::from_secs(1)).await? {
                 return self.approve(session, ctx).await;
@@ -508,9 +521,11 @@ impl BanquePostale {
                 }
             }
         }
-        Err(ConnectorError::Network(
-            "the bank login did not reach a session".to_owned(),
-        ))
+        // The page stayed on the login app for the whole window: the bank never
+        // confirmed the sign-in. Not a `Network` failure — the engine retries
+        // those, and a retry would pose another keypad to the owner; this one
+        // is theirs to restart.
+        Err(ConnectorError::ChallengeTimeout)
     }
 
     /// Waits for the mobile approval, up to the bank's window (§ 4).
@@ -856,6 +871,14 @@ fn is_synthesis(url: &str) -> bool {
     url.contains("afficheSynthese") || url.contains("synthese_ccp") || url.contains("synthese_ep")
 }
 
+/// Whether a page URL is still the login app. An unparsable URL counts as
+/// still there: success must be proven, never assumed.
+fn in_login_app(url: &str) -> bool {
+    Url::parse(url)
+        .map(|parsed| protocol::is_login_app(&parsed))
+        .unwrap_or(true)
+}
+
 /// A helper failure: an unreachable helper is transient, the rest is not.
 fn browser_error(error: BrowserError) -> ConnectorError {
     match error {
@@ -916,6 +939,23 @@ mod tests {
         assert!(!is_synthesis(
             "https://voscomptesenligne.labanquepostale.fr/connexion"
         ));
+    }
+
+    #[test]
+    fn the_login_app_is_told_apart_from_the_client_area() {
+        let base = "https://voscomptesenligne.labanquepostale.fr";
+        assert!(in_login_app(&format!(
+            "{base}/auth/digital-authentification/connexion?origin=particuliers"
+        )));
+        assert!(in_login_app(&format!(
+            "{base}/auth/digital-authentification/message/0x132120c8"
+        )));
+        assert!(!in_login_app(&format!(
+            "{base}/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea"
+        )));
+        assert!(!in_login_app(&format!("{base}/voscomptes/synthese")));
+        // An unparsable URL has not been shown to be the client area.
+        assert!(in_login_app("not a url"));
     }
 
     #[test]

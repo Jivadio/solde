@@ -27,6 +27,7 @@ const SCENARIOS: &[(&str, usize)] = &[
     ("refused", 6),
     ("relogin", 5),
     ("expired", 1),
+    ("expired-app", 1),
     ("expired-form", 1),
     ("auth-failed", 3),
     ("auth-param-refused", 2),
@@ -72,6 +73,7 @@ fn overlays_load_on_top_of_login_ok() {
         "auth-param-refused",
         "auth-param-other",
         "expired",
+        "expired-app",
         "expired-form",
         "auth-failed",
     ] {
