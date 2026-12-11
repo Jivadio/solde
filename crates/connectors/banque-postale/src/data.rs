@@ -81,6 +81,9 @@ fn parse_card(card: &str) -> Result<ParsedAccount, ConnectorError> {
         .into_iter()
         .map(html::text)
         .find_map(|text| account_number(&text))
+        // The rendered page may carry the number as the link's text rather
+        // than in a span of its own: search the card's whole text too.
+        .or_else(|| account_number(&html::text(card)))
         .ok_or_else(|| ConnectorError::broken("an account card has no account number"))?;
     let balance_cell = html::by_class(card, "p", "amount-euro")
         .into_iter()
@@ -98,19 +101,41 @@ fn parse_card(card: &str) -> Result<ParsedAccount, ConnectorError> {
 /// The bank's displayed account number, normalized (whitespace removed), which
 /// is the stable identity (§ 9). `None` for anything that is not the `N°`
 /// number: a session UUID or a label must never become an id.
+///
+/// The number is searched anywhere in `text`, because the rendered page may
+/// carry it as the link's text; a stray `N` in a label only matches when a
+/// degree sign follows and the digits are 5 to 20 long.
 fn account_number(text: &str) -> Option<String> {
-    let text = text.trim();
-    let rest = text.strip_prefix('N').or_else(|| text.strip_prefix('n'))?;
-    let compact: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
-    let digits = compact
-        .strip_prefix('°')
-        .or_else(|| compact.strip_prefix('º'))
-        .or_else(|| compact.strip_prefix('o'))
-        .unwrap_or(&compact);
-    if digits.len() < 5 || digits.len() > 20 || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return None;
+    let mut rest = text;
+    while let Some(index) = rest.find(['N', 'n']) {
+        let after = &rest[index + 1..];
+        rest = after;
+        let Some(after) = after.strip_prefix(['°', 'º']) else {
+            continue;
+        };
+        let mut digits = String::new();
+        let mut end = 0;
+        for (offset, character) in after.char_indices() {
+            if character.is_ascii_digit() {
+                digits.push(character);
+                end = offset + character.len_utf8();
+            } else if character.is_whitespace() {
+                end = offset + character.len_utf8();
+            } else {
+                break;
+            }
+        }
+        // The run must end at a word boundary: `0000000a` is a malformed
+        // number, never `0000000` with a stray letter.
+        let boundary = after[end..]
+            .chars()
+            .next()
+            .is_none_or(|character| !character.is_alphanumeric());
+        if boundary && (5..=20).contains(&digits.len()) {
+            return Some(digits);
+        }
     }
-    Some(digits.to_owned())
+    None
 }
 
 /// Maps a product label to the SDK account kind (§ 9). The subtype stays in
@@ -353,6 +378,12 @@ mod tests {
         );
         assert_eq!(account_number("Nouveau solde 1 234,56"), None);
         assert_eq!(account_number("Compte Bancaire"), None);
+        // The rendered card may carry the number as its link's text, after the
+        // product label.
+        assert_eq!(
+            account_number("Compte Bancaire N° 000 00000004 - 1 234,56 €").as_deref(),
+            Some("00000000004")
+        );
         assert_eq!(account_number("11111111-1111-1111-1111-111111111111"), None);
     }
 
