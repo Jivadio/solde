@@ -35,7 +35,6 @@ use solde_connector_sdk::browser::{
     Action, ActionFailure, BrowserError, BrowserSession, NetworkPolicy, SessionOptions,
 };
 use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
-use solde_connector_sdk::ids::synthesize_remote_ids;
 use solde_connector_sdk::timers::pause;
 use solde_connector_sdk::{
     BankConnector, Capabilities, Challenge, ChallengeResponse, Clock, ConnectorEnv, ConnectorError,
@@ -1172,7 +1171,9 @@ impl BankConnector for BanquePostale {
         // than `since`: the ids of twins are ranked over complete booking days
         // (§ 10), and filtering first would shift the rank of the twins on the
         // boundary day between a full and a partial sync.
-        let rows = synthesize_remote_ids(rows, self.clock.last_complete_day());
+        // The label is not part of a row's identity: the bank rewrites one in
+        // place, and a label-keyed id booked the same operation twice (§ 10).
+        let rows = data::synthesize_statement_ids(rows, self.clock.last_complete_day());
         Ok(rows
             .into_iter()
             .filter(|row| row.booking_date >= since)

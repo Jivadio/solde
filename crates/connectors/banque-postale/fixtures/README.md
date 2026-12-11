@@ -70,6 +70,7 @@ that card's balance is negative so the overdraft sign path is covered.
 | `unknown-product/` | overlay | A valid card with a label outside the §9 table (`Compte Titres`) → `Broken`, never a skipped account. |
 | `pending-day1/` | overlay | The checking statement carries a pending supermarket payment (`data-status="pending"`, 14/10). |
 | `pending-day2/` | overlay | Same request key: that payment is now booked (15/10, booked label). |
+| `relabel/` | overlay | Same checking statement as `login-ok/06`, with one label rewritten in place (`TRANSFER RENT OCTOBER` → `TRANSFER RENT 10/2026`): the operation must keep its id across syncs. |
 
 ## Pending → booked is two syncs
 

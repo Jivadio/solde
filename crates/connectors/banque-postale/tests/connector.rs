@@ -884,6 +884,51 @@ fn a_render_timeout_is_retryable_and_never_a_format_change() {
     assert!(logs.contains("synthesis page shape"), "{logs}");
 }
 
+/// The checking statement rows of one fixture set, as a saved session reads
+/// them (the syntheses and the statement pages over HTTP).
+fn checking_rows(dirs: &[&str]) -> Vec<solde_connector_sdk::RemoteTransaction> {
+    let paths: Vec<PathBuf> = dirs.iter().map(|dir| fixture(dir)).collect();
+    let (env, _) = replay_env(&paths, day());
+    let bank = BanquePostale::new(env);
+    let session = saved_session();
+    block_on(async {
+        bank.accounts(&session).await.expect("accounts");
+        bank.transactions(&session, &account("00000000001"), since())
+            .await
+            .expect("statements")
+    })
+}
+
+#[test]
+fn a_relabelled_operation_keeps_its_id_across_syncs() {
+    // The bank rewrites a label in place (`TRANSFER RENT OCTOBER` becomes
+    // `TRANSFER RENT 10/2026`): the operation is the same, so every id must be.
+    let before = checking_rows(&["login-ok"]);
+    let after = checking_rows(&["login-ok", "relabel"]);
+    let identity =
+        |rows: &[solde_connector_sdk::RemoteTransaction]| -> Vec<(Option<String>, Option<u32>)> {
+            rows.iter()
+                .map(|row| (row.remote_id.clone(), row.occurrence_index))
+                .collect()
+        };
+    assert_eq!(before.len(), after.len());
+    assert_eq!(identity(&before), identity(&after));
+
+    let rent = |rows: &[solde_connector_sdk::RemoteTransaction]| {
+        rows.iter()
+            .find(|row| row.booking_date == NaiveDate::from_ymd_opt(2026, 10, 14).expect("date"))
+            .expect("the rent row")
+            .label
+            .clone()
+    };
+    assert_eq!(rent(&before), "TRANSFER RENT OCTOBER");
+    assert_eq!(
+        rent(&after),
+        "TRANSFER RENT 10/2026",
+        "only the label moved"
+    );
+}
+
 /// Run against a real account, on your machine only:
 /// `SOLDE_LIVE_USERNAME=... cargo test -p solde-connector-banque-postale -- --ignored live`.
 /// The six-digit code is never stored: the test only starts the login and

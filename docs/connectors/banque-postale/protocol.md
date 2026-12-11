@@ -314,13 +314,17 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
   the sign of the amount, not an unreadable cell, exactly as the reference
   implementation treats it. Only one sign, at the start of the number, is
   accepted.
-- **Identity:** rows carry no bank id. Leave `remote_id` as `None` and let
-  the SDK synthesize ids (`synthesize_remote_ids`): it keys twins with an
-  occurrence index over **complete booking days**, numbered in the order the
-  bank returned them. Keep that order stable: a newly arrived identical row
-  returned before older twins shifts their indices. Legitimate twins (two
-  identical operations the same day) keep distinct ids and must both be
-  preserved.
+- **Identity:** rows carry no bank id, and the label is **not** an identity: the
+  bank rewrites one in place (`VIREMENT POUR M. …` becomes `VIREMENT DEBIT`),
+  which booked the same operation twice. The connector therefore keys each row
+  on the booking date, the signed amount and the currency only
+  (`lbp1:` + SHA-256, 32 hex characters), with an occurrence index for rows
+  that share that key (genuinely identical operations on one day), numbered in
+  the order the bank returned them over **complete booking days**. Keep that
+  order stable: a newly arrived identical row returned before older twins
+  shifts their indices. Legitimate twins keep distinct ids and must both be
+  preserved. A date or amount change is a new operation, not a relabelled one;
+  without a bank id there is no way to tell.
 - **No pending/booked distinction** was observed on the statement pages: every
   listed row is treated as booked. If the bank ever introduces a pending
   marker, it must be mapped to the SDK `Pending`/`Booked` status then — not
@@ -351,8 +355,9 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 - `RemoteAccount`: `remote_id` = normalized displayed number (§ 9); `kind`
   from § 9 table (subtype in `name`); `iban` = none; `currency` = `EUR`;
   `balance_minor` = parsed balance converted to minor units.
-- `RemoteTransaction`: `remote_id` = `None` (the SDK synthesizes stable ids
-  over complete booking days, § 10); `booking_date` = row date; `value_date`
+- `RemoteTransaction`: `remote_id` = the connector's own `lbp1:` key over the
+  booking date, amount and currency, with its occurrence index (§ 10; the label
+  is not part of it); `booking_date` = row date; `value_date`
   = none observed; `amount_minor` + `currency`; `label` = raw row text
   (untrusted); `status` = `Booked` (§ 10).
 - `positions()`: unsupported — the bank exposes no investment positions on

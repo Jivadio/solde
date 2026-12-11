@@ -8,11 +8,14 @@
 //! ([`ConnectorError::Broken`]), never an empty or partial result that would
 //! read as "this account is closed".
 
+use solde_connector_sdk::crypto::{hex, sha256};
 use solde_connector_sdk::http::Url;
 use solde_connector_sdk::{
     AccountKind, ConnectorError, Currency, NaiveDate, RemoteAccount, RemoteAccountId,
     RemoteTransaction, TransactionStatus,
 };
+
+use std::collections::BTreeMap;
 
 use crate::html;
 use crate::protocol::{self, StatementRef};
@@ -572,6 +575,54 @@ pub fn next_statement_page(page: &str, current: &Url, statement: &StatementRef) 
     chosen
 }
 
+/// Prefix of the connector's own transaction ids (`lbp` + algorithm version).
+pub const STATEMENT_ID_PREFIX: &str = "lbp1:";
+
+/// Fills a stable id for every booked statement row, keyed on the parts the
+/// bank does not rewrite: the booking date, the signed amount and the currency
+/// (§ 10).
+///
+/// La Banque Postale rewrites a label in place — a pending transfer's
+/// `VIREMENT POUR M. …` becomes `VIREMENT DEBIT` — and an identity that
+/// carried the label booked the same operation twice. Rows that share the key
+/// (genuinely identical operations on one day) keep distinct ids through
+/// `occurrence_index`, numbered in the order the bank returned them.
+///
+/// Rows dated after `last_complete_day` are dropped, as the SDK's synthesizer
+/// does: an id-less day that is still in progress could renumber its twins on
+/// the next sync.
+pub fn synthesize_statement_ids(
+    transactions: Vec<RemoteTransaction>,
+    last_complete_day: NaiveDate,
+) -> Vec<RemoteTransaction> {
+    let mut occurrences: BTreeMap<String, u32> = BTreeMap::new();
+    transactions
+        .into_iter()
+        .filter_map(|mut transaction| {
+            if transaction.booking_date > last_complete_day {
+                return None;
+            }
+            let key = statement_key(&transaction);
+            let occurrence = occurrences.entry(key.clone()).or_insert(0);
+            transaction.remote_id = Some(format!("{STATEMENT_ID_PREFIX}{key}"));
+            transaction.occurrence_index = Some(*occurrence);
+            *occurrence = occurrence.saturating_add(1);
+            Some(transaction)
+        })
+        .collect()
+}
+
+/// `sha256(booking_date, amount, currency)`, hex, first 32 characters.
+fn statement_key(transaction: &RemoteTransaction) -> String {
+    let mut input = String::new();
+    input.push_str(&transaction.booking_date.to_string());
+    input.push('\u{1f}');
+    input.push_str(&transaction.amount_minor.to_string());
+    input.push('\u{1f}');
+    input.push_str(transaction.currency.as_str());
+    hex(&sha256(input.as_bytes()))[..32].to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,6 +817,75 @@ mod tests {
                 .expect("header only")
                 .is_empty()
         );
+    }
+
+    fn statement_row(date: &str, amount: i64, label: &str) -> RemoteTransaction {
+        RemoteTransaction::new(
+            parse_date(date).expect("date"),
+            amount,
+            Currency::EUR,
+            label,
+            TransactionStatus::Booked,
+        )
+    }
+
+    #[test]
+    fn a_rewritten_label_keeps_the_same_identity() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 20).expect("day");
+        let before = synthesize_statement_ids(
+            vec![statement_row("14/10/2026", -85_000, "VIREMENT POUR M TEST")],
+            day,
+        );
+        let after = synthesize_statement_ids(
+            vec![statement_row("14/10/2026", -85_000, "VIREMENT DEBIT")],
+            day,
+        );
+        assert_eq!(before[0].remote_id, after[0].remote_id);
+        assert_eq!(before[0].occurrence_index, after[0].occurrence_index);
+        assert_ne!(before[0].label, after[0].label, "only the label moved");
+    }
+
+    #[test]
+    fn identical_operations_keep_distinct_ids() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 20).expect("day");
+        let rows = synthesize_statement_ids(
+            vec![
+                statement_row("13/10/2026", -350, "CARD PAYMENT BAKERY"),
+                statement_row("13/10/2026", -350, "CARD PAYMENT BAKERY"),
+                statement_row("13/10/2026", -351, "CARD PAYMENT OTHER"),
+            ],
+            day,
+        );
+        assert_eq!(rows[0].remote_id, rows[1].remote_id, "twins share a key");
+        assert_eq!(rows[0].occurrence_index, Some(0));
+        assert_eq!(rows[1].occurrence_index, Some(1));
+        assert_ne!(rows[0].remote_id, rows[2].remote_id, "the amount keys it");
+        assert_eq!(rows[2].occurrence_index, Some(0));
+        assert!(
+            rows[0]
+                .remote_id
+                .as_deref()
+                .is_some_and(|id| id.starts_with(STATEMENT_ID_PREFIX)),
+            "{:?}",
+            rows[0].remote_id
+        );
+    }
+
+    #[test]
+    fn a_day_is_keyed_on_its_date_and_an_incomplete_one_is_dropped() {
+        let last_complete = NaiveDate::from_ymd_opt(2026, 10, 15).expect("day");
+        let rows = synthesize_statement_ids(
+            vec![
+                statement_row("16/10/2026", -350, "TODAY"),
+                statement_row("15/10/2026", -350, "LAST COMPLETE"),
+                statement_row("14/10/2026", -350, "THE DAY BEFORE"),
+            ],
+            last_complete,
+        );
+        assert_eq!(rows.len(), 2, "the truncated day is dropped");
+        assert_ne!(rows[0].remote_id, rows[1].remote_id, "dates key rows");
+        assert_eq!(rows[0].occurrence_index, Some(0));
+        assert!(synthesize_statement_ids(Vec::new(), last_complete).is_empty());
     }
 
     #[test]
