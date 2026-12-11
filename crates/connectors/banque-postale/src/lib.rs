@@ -174,6 +174,22 @@ fn log_page_shape(endpoint: &str, page: &str) {
         .map(|(name, count)| format!("{name}:{count}"))
         .collect::<Vec<_>>()
         .join(",");
+    // The page's links, path only (query and fragment dropped, identifiers
+    // masked): a portal page names the account pages it now serves.
+    let mut links: Vec<String> = Vec::new();
+    for (index, _) in page.match_indices("href=\"") {
+        let Some((value, _)) = page[index + 6..].split_once('"') else {
+            continue;
+        };
+        let path = value.split(['?', '#']).next().unwrap_or(value);
+        if !path.starts_with('/') {
+            continue;
+        }
+        let path = solde_connector_sdk::http::redact_path(path);
+        if !links.contains(&path) && links.len() < 12 {
+            links.push(path);
+        }
+    }
     tracing::debug!(
         endpoint,
         bytes = page.len(),
@@ -187,6 +203,7 @@ fn log_page_shape(endpoint: &str, page: &str) {
         solde = lower.matches("solde").count(),
         logged_in = lower.matches("se déconnecter").count() + lower.matches("mon profil").count(),
         top_classes = top,
+        top_links = links.join(","),
         "synthesis page shape"
     );
 }
