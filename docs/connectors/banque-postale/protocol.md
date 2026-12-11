@@ -62,11 +62,14 @@ The form carries:
   probed — forward the identifier as given, do not truncate or validate its
   length **[to confirm]**.
 - **Virtual keypad**: ten `<button type="button">` digit labels (`0`–`9`) inside a container marked
-  `data-tb-cvd-id="password"`, in a **per-page-load shuffled order**, laid out
-  in a grid whose **empty cells are not buttons**: on the live page (11 Dec
-  2026) a placeholder sits between the ninth digit and `0`, so a position is
-  the n-th *button* of the container, never the n-th DOM child. The bank's own
-  script writes the **clicked DOM positions**
+  `data-tb-cvd-id="password"`, in a **per-page-load shuffled order**. The
+  container is mounted **hidden** with the login form and only becomes visible
+  once the identifier step is submitted (`#btnContinuer button`, measured live
+  11 Dec 2026); a hidden button's `innerText` is empty, so only a visible keypad
+  can be read or clicked. The grid leaves empty cells (a placeholder sits
+  between the ninth digit and `0`) and may carry a control button, so a
+  position is the n-th *digit among the buttons*, never the n-th DOM child. The
+  bank's own script writes the **clicked DOM positions**
   (not the digits) into the `password` field; the server maps positions back
   to digits with the per-load keypad.
 - **Anti-fraud fingerprint**: page scripts set a device fingerprint field
@@ -376,16 +379,18 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   resource hosts, and `*.cloudfront.net` as a rotating CDN capped at three
   first-sight admissions per session. Any other page, resource or redirect hop
   is stopped before it leaves the helper (§ 5).
-- **Identifier and keypad.** The browser opens `identif.ea`, fills the customer
-  identifier, and reveals the keypad (`#btnContinuer button`) when the page
-  needs that click. The connector reads the buttons of
-  `div[data-tb-cvd-id='password']` in document order: the ten labels in one
-  batch, or button by button when one of them is not a digit (the live grid
-  carries a control button, 11 Dec 2026). Only digit labels become keys; the
-  challenge carries them in order, the six clicked positions index that list,
-  and each click addresses the button the digit actually sits in (`>> nth=`).
-  The page's own script writes those positions into its `password` field; the
-  connector never sends digits and never stores them.
+- **Identifier and keypad.** The browser opens `identif.ea` and fills the
+  customer identifier. The live page (11 Dec 2026) mounts the keypad **hidden**
+  behind that step: a hidden button has no readable label (`innerText` is
+  empty) and cannot be clicked, so the connector clicks the identifier step's
+  `#btnContinuer button` when it is visible and then waits for a **visible**
+  keypad. It reads the keypad's buttons in document order: the ten labels in one
+  batch, or button by button when one of them is not a digit (the grid carries a
+  control button). Only digit labels become keys; the challenge carries them in
+  order, the six clicked positions index that list, and each click addresses the
+  button the digit actually sits in (`>> nth=`). The page's own script writes
+  those positions into its `password` field; the connector never sends digits
+  and never stores them.
 - **Keypad integrity.** Ten distinct single-digit labels or `Broken`; six
   positions in `0..=9` or `Broken`. A changed order between two reads is caught
   by the page's own submit, not guessed.

@@ -96,11 +96,13 @@ fn keypad_output() -> ScriptedRun {
 /// The runs every browser login starts with: entry, identifier, keypad.
 fn opening_runs() -> Vec<ScriptedRun> {
     vec![
-        done(), // goto the entry point
-        done(), // wait for the identifier field
-        done(), // fill the identifier
-        done(), // the keypad is already there
-        keypad_output(),
+        done(),          // goto the entry point
+        done(),          // wait for the identifier field
+        done(),          // fill the identifier
+        done(),          // the Continuer button is visible
+        done(),          // click it, which reveals the keypad
+        done(),          // the keypad is visible
+        keypad_output(), // its labels
     ]
 }
 
@@ -211,9 +213,9 @@ fn a_continu_button_reveals_the_keypad() {
         done(),                         // goto
         done(),                         // wait for the identifier
         done(),                         // fill
-        timeout(),                      // the keypad is not there yet
-        done(),                         // click Continuer
-        done(),                         // the keypad appears
+        done(),                         // the Continuer button is visible
+        done(),                         // click it
+        done(),                         // the keypad becomes visible
         keypad_output(),                // its labels
         ScriptedRun::Ok(vec![None; 6]), // clicks
         done(),                         // Se connecter
@@ -223,10 +225,18 @@ fn a_continu_button_reveals_the_keypad() {
     let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
 
+    // The identifier step is submitted before the keypad is read: the keypad
+    // the page mounts behind it is hidden, and a hidden label is empty.
+    let seen = script.actions();
+    assert!(
+        seen.iter().any(|action| action.op == "click"
+            && action.selector.as_deref() == Some("#btnContinuer button")),
+        "the Continuer button must be clicked"
+    );
+
     // The keypad is addressed by its place among its buttons, never by DOM
     // child index: the bank's grid leaves empty cells, and a `nth-child` read
     // misses the tenth key there (measured live, 11 Dec 2026).
-    let seen = script.actions();
     let reads: Vec<&str> = seen
         .iter()
         .filter(|action| action.op == "text")
@@ -235,7 +245,7 @@ fn a_continu_button_reveals_the_keypad() {
     assert_eq!(reads.len(), 10, "{reads:?}");
     for (index, selector) in reads.iter().enumerate() {
         assert!(
-            selector.ends_with(&format!("button >> nth={index}")),
+            selector.ends_with(&format!("button:visible >> nth={index}")),
             "{selector}"
         );
         assert!(!selector.contains("nth-child"), "{selector}");
@@ -249,7 +259,7 @@ fn a_continu_button_reveals_the_keypad() {
         .collect();
     let expected: Vec<String> = positions()
         .iter()
-        .map(|position| format!("{keypad} button >> nth={position}"))
+        .map(|position| format!("{keypad} button:visible >> nth={position}"))
         .collect();
     assert_eq!(clicks, expected);
 }
@@ -264,7 +274,9 @@ fn a_control_button_among_the_keys_is_skipped() {
         done(), // goto
         done(), // wait for the identifier
         done(), // fill
-        done(), // the keypad is already there
+        done(), // the Continuer button is visible
+        done(), // click it
+        done(), // the keypad becomes visible
         ScriptedRun::Ok(
             layout[..10]
                 .iter()
@@ -311,7 +323,7 @@ fn a_control_button_among_the_keys_is_skipped() {
         .collect();
     let expected: Vec<String> = [0, 1, 2, 3, 4, 10]
         .iter()
-        .map(|button| format!("{keypad} button >> nth={button}"))
+        .map(|button| format!("{keypad} button:visible >> nth={button}"))
         .collect();
     assert_eq!(clicks, expected, "0 sits after the control button");
 }
@@ -352,9 +364,9 @@ fn the_login_session_declares_its_hosts() {
         done(),                         // goto
         done(),                         // wait for the identifier
         done(),                         // fill
-        timeout(),                      // the keypad is not there yet
-        done(),                         // click Continuer
-        done(),                         // the keypad appears
+        done(),                         // the Continuer button is visible
+        done(),                         // click it
+        done(),                         // the keypad becomes visible
         keypad_output(),                // its labels
         ScriptedRun::Ok(vec![None; 6]), // clicks
         done(),                         // Se connecter
@@ -399,18 +411,14 @@ fn a_refused_login_is_an_authentication_failure() {
 
 #[test]
 fn a_keypad_that_changed_is_broken() {
-    let runs = vec![
-        done(),
-        done(),
-        done(),
-        done(),
-        ScriptedRun::Ok(
-            ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-                .iter()
-                .map(|key| Some((*key).to_owned()))
-                .collect(),
-        ),
-    ];
+    let mut runs = opening_runs();
+    runs.pop(); // the expected keypad
+    runs.push(ScriptedRun::Ok(
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "1"]
+            .iter()
+            .map(|key| Some((*key).to_owned()))
+            .collect(),
+    ));
     let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
     let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     let error = block_on(bank.login(&interactive(&io, credentials()), None))

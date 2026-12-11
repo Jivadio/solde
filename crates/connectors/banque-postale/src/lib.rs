@@ -67,7 +67,14 @@ const KEYPAD_LENGTH: usize = 6;
 /// The login page's controls, as measured (§ 2, § 4).
 const USERNAME_SELECTOR: &str = "#identifiant";
 const CONTINUE_SELECTOR: &str = "#btnContinuer button";
-const KEYPAD_SELECTOR: &str = "div[data-tb-cvd-id='password'] button";
+/// The same button, only when visible: the identifier step shows it, and
+/// clicking a hidden one would wait for a page that will never show it.
+const CONTINUE_VISIBLE: &str = "#btnContinuer button:visible";
+/// The keypad's buttons, **when visible**. The live page (11 Dec 2026) mounts
+/// the keypad hidden behind the identifier step: an attached but hidden button
+/// has no readable label (`innerText` is empty) and cannot be clicked, so the
+/// connector waits for a visible one, which is also what the owner taps.
+const KEYPAD_SELECTOR: &str = "div[data-tb-cvd-id='password'] button:visible";
 const SUBMIT_SELECTOR: &str = "#btnConfirmer";
 /// The "reinforced authentication" notice. Its button sends the push (§ 4).
 const NOTICE_SELECTOR: &str = "hj9-authentification-forte-information";
@@ -384,13 +391,14 @@ impl BanquePostale {
         )
         .await?;
         Self::act(session, &[Action::fill_secret(USERNAME_SELECTOR, username)]).await?;
-        // Some versions reveal the keypad only after the Continuer click; the
-        // others show it directly. A refused click is fine when the keypad is
-        // already there.
-        if !Self::present(session, KEYPAD_SELECTOR, Duration::from_secs(3)).await? {
+        // The identifier step's button reveals the keypad; some page versions
+        // show the keypad directly, with no button to click. A visible button
+        // is clicked, as the reference implementation does — the keypad the
+        // page pre-renders before that click is not the one it arms.
+        if Self::present(session, CONTINUE_VISIBLE, Duration::from_secs(2)).await? {
             let _ = Self::act(session, &[Action::click(CONTINUE_SELECTOR)]).await;
-            Self::present(session, KEYPAD_SELECTOR, Duration::from_secs(15)).await?;
         }
+        Self::present(session, KEYPAD_SELECTOR, Duration::from_secs(15)).await?;
         Ok(())
     }
 
