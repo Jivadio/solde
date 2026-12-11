@@ -148,13 +148,32 @@ struct AccountLink {
     savings: bool,
 }
 
-/// Logs what a synthesis page looked like, in counts only.
+/// Logs what a synthesis page looked like, in counts and class names only.
 ///
-/// A page with no card is either a format change or a session that landed
-/// somewhere else; these markers tell the two apart without putting a single
-/// label, amount or account number in a log line.
+/// A page with no card is either a format change, a retired page or a session
+/// that landed somewhere else; these markers tell them apart without putting a
+/// label, amount or account number in a log line. Class names are structural
+/// (CSS-module and component names), never member data.
 fn log_page_shape(endpoint: &str, page: &str) {
     let lower = page.to_lowercase();
+    let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
+    for token in page
+        .match_indices("class=\"")
+        .filter_map(|(index, _)| page[index + 7..].split_once('"').map(|(value, _)| value))
+        .flat_map(|value| value.split_whitespace())
+    {
+        if token.len() <= 48 {
+            *classes.entry(token).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<(&str, usize)> = classes.into_iter().collect();
+    ranked.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let top = ranked
+        .into_iter()
+        .take(16)
+        .map(|(name, count)| format!("{name}:{count}"))
+        .collect::<Vec<_>>()
+        .join(",");
     tracing::debug!(
         endpoint,
         bytes = page.len(),
@@ -163,9 +182,11 @@ fn log_page_shape(endpoint: &str, page: &str) {
         forms = page.matches("<form").count(),
         scripts = page.matches("<script").count(),
         modules = page.matches("type=\"module\"").count(),
-        app_roots = page.matches("id=\"root\"").count() + page.matches("id=\"app\"").count(),
+        app_roots = page.matches("hj9-root").count() + page.matches("app-root").count(),
         compte = lower.matches("compte").count(),
         solde = lower.matches("solde").count(),
+        logged_in = lower.matches("se déconnecter").count() + lower.matches("mon profil").count(),
+        top_classes = top,
         "synthesis page shape"
     );
 }
