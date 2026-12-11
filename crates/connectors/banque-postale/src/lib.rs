@@ -31,7 +31,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use solde_connector_sdk::browser::{
-    Action, BrowserError, BrowserSession, NetworkPolicy, SessionOptions,
+    Action, ActionFailure, BrowserError, BrowserSession, NetworkPolicy, SessionOptions,
 };
 use solde_connector_sdk::http::{HttpClient, HttpRequest, HttpResponse, Url};
 use solde_connector_sdk::ids::synthesize_remote_ids;
@@ -102,6 +102,26 @@ const RESOURCE_HOSTS: &[&str] = &["labanquepostale.fr", "advanced-web-analytics.
 /// is admitted per session, up to [`CDN_HOST_LIMIT`].
 const CDN_HOSTS: &[&str] = &["cloudfront.net"];
 const CDN_HOST_LIMIT: u8 = 3;
+
+/// How many buttons of the keypad container are read when the first ten are
+/// not all digits: the bank's grid carries control buttons and empty cells.
+const KEYPAD_SCAN_LIMIT: usize = 16;
+
+/// A digit key, and the button of the keypad container it lives in.
+///
+/// The bank's grid leaves cells empty and may put a control button (the
+/// validation key of a longer code, an "effacer" key) among the digits, so a
+/// key's place among the digits is not its place among the buttons: clicks
+/// address the button, the challenge carries the digit order.
+struct KeypadKey {
+    label: String,
+    button: usize,
+}
+
+/// Whether a button's text is one ASCII digit, and nothing else.
+fn is_key_digit(label: &str) -> bool {
+    label.len() == 1 && label.as_bytes()[0].is_ascii_digit()
+}
 
 /// What one statement endpoint answered.
 enum Read {
@@ -251,7 +271,7 @@ impl BanquePostale {
         match session.run(&[Action::wait_for(selector, timeout)]).await {
             Ok(_) => Ok(true),
             Err(BrowserError::Action {
-                failure: solde_connector_sdk::browser::ActionFailure::Timeout,
+                failure: ActionFailure::Timeout,
                 ..
             }) => Ok(false),
             Err(error) => Err(browser_error(error)),
@@ -270,26 +290,81 @@ impl BanquePostale {
 
     /// The login page's keypad, in on-screen order (§ 2). Exactly ten distinct
     /// ASCII digits, or a clean format failure.
-    async fn read_keypad(session: &BrowserSession) -> Result<Vec<String>, ConnectorError> {
-        let selectors: Vec<String> = (0..10).map(Self::keypad_key).collect();
-        let actions: Vec<Action> = selectors
-            .iter()
-            .map(|selector| Action::text(selector))
+    ///
+    /// The ten buttons are read in one batch, which is all a keypad of ten keys
+    /// needs. When one of them is not a digit — a control button or an empty
+    /// cell sits among the keys on the live page — each button is read on its
+    /// own, so the digit keys can be told apart from the controls and still be
+    /// clicked where they are. The message names a count, never a key.
+    async fn read_keypad(session: &BrowserSession) -> Result<Vec<KeypadKey>, ConnectorError> {
+        let batch: Vec<Action> = (0..10)
+            .map(|index| Action::text(&Self::keypad_key(index)))
             .collect();
-        let outputs = Self::act(session, &actions).await?;
-        let mut keys = Vec::with_capacity(10);
-        for output in outputs {
-            let key = output.unwrap_or_default().trim().to_owned();
-            if key.len() != 1 || !key.as_bytes()[0].is_ascii_digit() {
-                return Err(ConnectorError::broken(
-                    "the login keypad is not ten digit keys",
-                ));
+        match session.run(&batch).await {
+            Ok(outputs) => {
+                let entries: Vec<(String, usize)> = outputs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, output)| (output.unwrap_or_default().trim().to_owned(), index))
+                    .collect();
+                // Ten digit labels: the batch is the whole keypad, duplicates
+                // included, and the check below is the final word.
+                if entries.iter().all(|(label, _)| is_key_digit(label)) {
+                    return Self::select_keys(entries);
+                }
             }
-            keys.push(key);
+            Err(BrowserError::Action {
+                failure: ActionFailure::NotFound,
+                ..
+            }) => {}
+            Err(error) => return Err(browser_error(error)),
         }
-        let mut unique = keys.clone();
-        unique.sort_unstable();
-        unique.dedup();
+        Self::scan_keypad(session).await
+    }
+
+    /// Reads the keypad one button at a time, up to [`KEYPAD_SCAN_LIMIT`].
+    async fn scan_keypad(session: &BrowserSession) -> Result<Vec<KeypadKey>, ConnectorError> {
+        let mut entries = Vec::new();
+        for index in 0..KEYPAD_SCAN_LIMIT {
+            match session.run(&[Action::text(&Self::keypad_key(index))]).await {
+                Ok(outputs) => entries.push((
+                    outputs
+                        .into_iter()
+                        .next()
+                        .flatten()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned(),
+                    index,
+                )),
+                // Past the last button: the keypad has no more.
+                Err(BrowserError::Action {
+                    failure: ActionFailure::NotFound,
+                    ..
+                }) => break,
+                Err(error) => return Err(browser_error(error)),
+            }
+        }
+        Self::select_keys(entries)
+    }
+
+    /// Keeps the digit keys of `entries`, in order, and insists on ten distinct
+    /// ones. A control button is skipped; anything else is a format change.
+    fn select_keys(
+        entries: impl IntoIterator<Item = (String, usize)>,
+    ) -> Result<Vec<KeypadKey>, ConnectorError> {
+        let keys: Vec<KeypadKey> = entries
+            .into_iter()
+            .filter(|(label, _)| is_key_digit(label))
+            .map(|(label, button)| KeypadKey { label, button })
+            .collect();
+        if keys.len() != 10 {
+            return Err(ConnectorError::broken(format!(
+                "the login keypad shows {} digit keys",
+                keys.len()
+            )));
+        }
+        let unique: BTreeSet<&str> = keys.iter().map(|key| key.label.as_str()).collect();
         if unique.len() != 10 {
             return Err(ConnectorError::broken("the login keypad repeats a digit"));
         }
@@ -324,16 +399,24 @@ impl BanquePostale {
     /// password; the connector never writes it.
     async fn submit_keypad(
         session: &BrowserSession,
+        keypad: &[KeypadKey],
         positions: &[u8],
     ) -> Result<(), ConnectorError> {
-        if positions.len() != KEYPAD_LENGTH || positions.iter().any(|position| *position >= 10) {
+        if positions.len() != KEYPAD_LENGTH
+            || positions
+                .iter()
+                .any(|position| usize::from(*position) >= keypad.len())
+        {
             return Err(ConnectorError::broken(
                 "the keypad answer is not six positions",
             ));
         }
         let clicks: Vec<Action> = positions
             .iter()
-            .map(|position| Action::click(&Self::keypad_key(usize::from(*position))))
+            .map(|position| {
+                let key = &keypad[usize::from(*position)];
+                Action::click(&Self::keypad_key(key.button))
+            })
             .collect();
         Self::act(session, &clicks).await?;
         Self::act(session, &[Action::click(SUBMIT_SELECTOR)])
@@ -492,11 +575,11 @@ impl BanquePostale {
         username: &str,
     ) -> Result<Session, ConnectorError> {
         Self::open_login_form(session, username).await?;
-        let keys = Self::read_keypad(session).await?;
+        let keypad = Self::read_keypad(session).await?;
         let answer = ctx
             .challenge(Challenge::Keypad {
                 label: "Tap your six-digit code on the La Banque Postale keypad".to_owned(),
-                keys,
+                keys: keypad.iter().map(|key| key.label.clone()).collect(),
                 columns: KEYPAD_COLUMNS,
             })
             .await?;
@@ -508,7 +591,7 @@ impl BanquePostale {
                 ));
             }
         };
-        Self::submit_keypad(session, &positions).await?;
+        Self::submit_keypad(session, &keypad, &positions).await?;
         self.await_login(session, ctx).await?;
         let state = session.state().await.map_err(browser_error)?;
         Ok(Session::from_header(

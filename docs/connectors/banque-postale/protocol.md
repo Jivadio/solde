@@ -76,7 +76,9 @@ The keypad model: the six-digit code is **not stored**. The connector shows the
 owner the keypad the page currently sends (a typed `Keypad` challenge: the ten
 labels and the column count) and receives the **clicked positions** back. The
 connector then clicks those positions in the browser page, whose own script
-writes them into `password` and submits the form. Neither the digits nor the
+writes them into `password` and submits the form. A control button among the
+keys (the live page has one, 11 Dec 2026) is skipped, and each digit is clicked
+where it sits. Neither the digits nor the
 positions are logged, echoed or persisted; only the cookie session is kept.
 Labels and positions together reveal the code, so both are sensitive.
 
@@ -376,13 +378,14 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   is stopped before it leaves the helper (§ 5).
 - **Identifier and keypad.** The browser opens `identif.ea`, fills the customer
   identifier, and reveals the keypad (`#btnContinuer button`) when the page
-  needs that click. The connector reads the ten on-screen labels as the first
-  ten buttons of `div[data-tb-cvd-id='password']`, in document order, and
-  raises a typed keypad challenge: the owner taps the digits, and the answer is
-  the six clicked positions. Clicks address the same button list (`>> nth=`),
-  not DOM child indexes, because the grid carries empty cells. The page's own
-  script writes those positions into its `password` field; the connector never
-  sends digits and never stores them.
+  needs that click. The connector reads the buttons of
+  `div[data-tb-cvd-id='password']` in document order: the ten labels in one
+  batch, or button by button when one of them is not a digit (the live grid
+  carries a control button, 11 Dec 2026). Only digit labels become keys; the
+  challenge carries them in order, the six clicked positions index that list,
+  and each click addresses the button the digit actually sits in (`>> nth=`).
+  The page's own script writes those positions into its `password` field; the
+  connector never sends digits and never stores them.
 - **Keypad integrity.** Ten distinct single-digit labels or `Broken`; six
   positions in `0..=9` or `Broken`. A changed order between two reads is caught
   by the page's own submit, not guessed.

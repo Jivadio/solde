@@ -255,6 +255,68 @@ fn a_continu_button_reveals_the_keypad() {
 }
 
 #[test]
+fn a_control_button_among_the_keys_is_skipped() {
+    // The live keypad (11 Dec 2026) keeps a control button among the digits, so
+    // the ten-button batch is not all digits; the connector then reads the keys
+    // one by one and clicks each where it is, not at its rank among digits.
+    let layout = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Effacer", "0"];
+    let mut runs = vec![
+        done(), // goto
+        done(), // wait for the identifier
+        done(), // fill
+        done(), // the keypad is already there
+        ScriptedRun::Ok(
+            layout[..10]
+                .iter()
+                .map(|key| Some((*key).to_owned()))
+                .collect(),
+        ),
+    ];
+    runs.extend(
+        layout
+            .iter()
+            .map(|key| ScriptedRun::Ok(vec![Some((*key).to_owned())])),
+    );
+    runs.push(ScriptedRun::Fail {
+        op_index: 0,
+        failure: ActionFailure::NotFound,
+    });
+    runs.push(ScriptedRun::Ok(vec![None; 6])); // clicks
+    runs.push(done()); // Se connecter
+
+    let (client, script) = browser_script(runs, SYNTHESIS_URL);
+    let (bank, _) = connector_with(&["login-ok"], client);
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(vec![0, 1, 2, 3, 4, 9])]);
+    block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+
+    let challenges = io.challenges();
+    assert_eq!(
+        challenges[0],
+        Challenge::Keypad {
+            label: "Tap your six-digit code on the La Banque Postale keypad".to_owned(),
+            keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect(),
+            columns: 5,
+        }
+    );
+    let keypad = "div[data-tb-cvd-id='password']";
+    let clicks: Vec<String> = script
+        .actions()
+        .into_iter()
+        .filter(|action| action.op == "click")
+        .filter_map(|action| action.selector)
+        .filter(|selector| selector.starts_with(keypad))
+        .collect();
+    let expected: Vec<String> = [0, 1, 2, 3, 4, 10]
+        .iter()
+        .map(|button| format!("{keypad} button >> nth={button}"))
+        .collect();
+    assert_eq!(clicks, expected, "0 sits after the control button");
+}
+
+#[test]
 fn the_mobile_approval_is_requested_and_closes_by_itself() {
     let runs = {
         let mut runs = opening_runs();
