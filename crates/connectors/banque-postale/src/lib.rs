@@ -258,12 +258,20 @@ impl BanquePostale {
         }
     }
 
+    /// One keypad button, by its place among the keypad's buttons.
+    ///
+    /// The bank's grid leaves empty cells (a placeholder between the last digit
+    /// and `0`), so a position is not a DOM child index: `nth-child` misses the
+    /// tenth button there. `>> nth=` addresses the list of matching buttons,
+    /// which is what the reference implementation clicks.
+    fn keypad_key(index: usize) -> String {
+        format!("{KEYPAD_SELECTOR} >> nth={index}")
+    }
+
     /// The login page's keypad, in on-screen order (§ 2). Exactly ten distinct
     /// ASCII digits, or a clean format failure.
     async fn read_keypad(session: &BrowserSession) -> Result<Vec<String>, ConnectorError> {
-        let selectors: Vec<String> = (1..=10)
-            .map(|index| format!("{KEYPAD_SELECTOR}:nth-child({index})"))
-            .collect();
+        let selectors: Vec<String> = (0..10).map(Self::keypad_key).collect();
         let actions: Vec<Action> = selectors
             .iter()
             .map(|selector| Action::text(selector))
@@ -325,12 +333,7 @@ impl BanquePostale {
         }
         let clicks: Vec<Action> = positions
             .iter()
-            .map(|position| {
-                Action::click(&format!(
-                    "{KEYPAD_SELECTOR}:nth-child({})",
-                    u32::from(*position) + 1
-                ))
-            })
+            .map(|position| Action::click(&Self::keypad_key(usize::from(*position))))
             .collect();
         Self::act(session, &clicks).await?;
         Self::act(session, &[Action::click(SUBMIT_SELECTOR)])

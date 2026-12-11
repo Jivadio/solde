@@ -63,7 +63,10 @@ The form carries:
   length **[to confirm]**.
 - **Virtual keypad**: ten `<button type="button">` digit labels (`0`–`9`) inside a container marked
   `data-tb-cvd-id="password"`, in a **per-page-load shuffled order**, laid out
-  in 5 columns. The bank's own script writes the **clicked DOM positions**
+  in a grid whose **empty cells are not buttons**: on the live page (11 Dec
+  2026) a placeholder sits between the ninth digit and `0`, so a position is
+  the n-th *button* of the container, never the n-th DOM child. The bank's own
+  script writes the **clicked DOM positions**
   (not the digits) into the `password` field; the server maps positions back
   to digits with the per-load keypad.
 - **Anti-fraud fingerprint**: page scripts set a device fingerprint field
@@ -373,10 +376,13 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   is stopped before it leaves the helper (§ 5).
 - **Identifier and keypad.** The browser opens `identif.ea`, fills the customer
   identifier, and reveals the keypad (`#btnContinuer button`) when the page
-  needs that click. The connector reads the ten on-screen labels in order and
+  needs that click. The connector reads the ten on-screen labels as the first
+  ten buttons of `div[data-tb-cvd-id='password']`, in document order, and
   raises a typed keypad challenge: the owner taps the digits, and the answer is
-  the six clicked positions. The page's own script writes those positions into
-  its `password` field; the connector never sends digits and never stores them.
+  the six clicked positions. Clicks address the same button list (`>> nth=`),
+  not DOM child indexes, because the grid carries empty cells. The page's own
+  script writes those positions into its `password` field; the connector never
+  sends digits and never stores them.
 - **Keypad integrity.** Ten distinct single-digit labels or `Broken`; six
   positions in `0..=9` or `Broken`. A changed order between two reads is caught
   by the page's own submit, not guessed.

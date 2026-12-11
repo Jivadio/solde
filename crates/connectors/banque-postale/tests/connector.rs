@@ -218,9 +218,40 @@ fn a_continu_button_reveals_the_keypad() {
         ScriptedRun::Ok(vec![None; 6]), // clicks
         done(),                         // Se connecter
     ];
-    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let (client, script) = browser_script(runs, SYNTHESIS_URL);
+    let (bank, _) = connector_with(&["login-ok"], client);
     let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
     block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+
+    // The keypad is addressed by its place among its buttons, never by DOM
+    // child index: the bank's grid leaves empty cells, and a `nth-child` read
+    // misses the tenth key there (measured live, 11 Dec 2026).
+    let seen = script.actions();
+    let reads: Vec<&str> = seen
+        .iter()
+        .filter(|action| action.op == "text")
+        .filter_map(|action| action.selector.as_deref())
+        .collect();
+    assert_eq!(reads.len(), 10, "{reads:?}");
+    for (index, selector) in reads.iter().enumerate() {
+        assert!(
+            selector.ends_with(&format!("button >> nth={index}")),
+            "{selector}"
+        );
+        assert!(!selector.contains("nth-child"), "{selector}");
+    }
+    let keypad = "div[data-tb-cvd-id='password']";
+    let clicks: Vec<String> = seen
+        .iter()
+        .filter(|action| action.op == "click")
+        .filter_map(|action| action.selector.clone())
+        .filter(|selector| selector.starts_with(keypad))
+        .collect();
+    let expected: Vec<String> = positions()
+        .iter()
+        .map(|position| format!("{keypad} button >> nth={position}"))
+        .collect();
+    assert_eq!(clicks, expected);
 }
 
 #[test]
