@@ -6,7 +6,7 @@
 // connection's challenge, so the shared 2FA dialog never closes the setup
 // before it is done, and keeps the member in place until the first sync ends.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, call, type Connection } from '../../api/client';
 import { errorMessage } from '../../api/errors';
@@ -14,12 +14,17 @@ import { connectionsQuery } from '../../api/queries';
 import { Button } from '../../components/Button';
 import { DialogFooter } from '../../components/Dialog';
 import { Notice } from '../../components/Display';
-import { KEYPAD_LENGTH, KeypadField } from '../../components/KeypadField';
+import { KEYPAD_LENGTH, KeypadField, type Keypad } from '../../components/KeypadField';
 import { useToast } from '../../components/Toast';
 import { CredentialField } from '../../screens/credentials';
 import { useSyncEvents } from '../../sync/SyncEvents';
 import { acceptsCredential } from '../CredentialFieldsForm';
 import type { ConnectionFlowProps } from '../types';
+
+/** One answer to one check. The id is captured when the member answers, so a
+ * later challenge can neither receive a previous one's positions nor show its
+ * error. */
+type AnswerVariables = { challengeId: string; text: string };
 
 export function BanquePostaleFlow({
   connector,
@@ -56,7 +61,6 @@ export function BanquePostaleFlow({
   const [fieldError, setFieldError] = useState<string>();
   const [created, setCreated] = useState<Connection | null>(null);
   const [syncError, setSyncError] = useState<unknown>(null);
-  const [positions, setPositions] = useState<number[]>([]);
 
   const connections = useQuery(connectionsQuery);
   const current = created
@@ -119,17 +123,17 @@ export function BanquePostaleFlow({
   });
 
   const answer = useMutation({
-    mutationFn: (text: string) =>
+    mutationFn: ({ challengeId, text }: AnswerVariables) =>
       call(
         api.POST('/api/v1/challenges/{challenge_id}/answer', {
-          params: { path: { challenge_id: challenge?.id ?? '' } },
+          params: { path: { challenge_id: challengeId } },
           body: { answer: text },
         }),
       ),
     onMutate: () => onBusy(true),
     onSettled: () => onBusy(false),
-    onSuccess: async () => {
-      const id = challenge?.id;
+    onSuccess: async (_answer, variables) => {
+      const id = variables.challengeId;
       // Drop the answered check at once, so the same positions cannot be sent
       // twice while the refetch runs.
       queryClient.setQueryData<Connection[] | null>(
@@ -141,13 +145,19 @@ export function BanquePostaleFlow({
               : connection,
           ) ?? list,
       );
-      setPositions([]);
       toast(t('challenge.sent', { bank: connector.display_name }));
       await queryClient.invalidateQueries({
         queryKey: connectionsQuery.queryKey,
       });
     },
   });
+
+  // An error belongs to the check it was made for: a new keypad must not open
+  // under the previous check's "not waiting anymore" notice.
+  const answerError =
+    answer.isError && answer.variables?.challengeId === challenge?.id
+      ? answer.error
+      : null;
 
   if (!field) {
     // A manifest this flow does not recognise: never send a guessed payload.
@@ -183,59 +193,39 @@ export function BanquePostaleFlow({
 
   if (created) {
     const bank = connector.display_name;
-    const answerError = answer.isError && (
+    const failed = answerError && (
       <Notice tone="negative" title={t('challenge.failed')}>
-        {errorMessage(t, answer.error, {
+        {errorMessage(t, answerError, {
           not_found: 'challenge.errors.not_found',
         })}
       </Notice>
     );
     if (challenge && keypad) {
-      const ready = positions.length === KEYPAD_LENGTH;
+      // Keyed by the check: the bank reshuffles the keys per challenge, so the
+      // taps of a previous one must never survive into this one — an expired
+      // check retried would otherwise send its old positions on a new layout.
       return (
-        <form
-          className="sd-form"
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!ready || answer.isPending) return;
-            answer.mutate(positions.join(''));
+        <KeypadStep
+          key={challenge.id}
+          keypad={keypad}
+          bank={bank}
+          pending={answer.isPending}
+          answerError={failed}
+          onSend={(text) => answer.mutate({ challengeId: challenge.id, text })}
+          onLater={() => {
+            // "Later" really defers: the shared dialog must not pop up for
+            // this check; the Banks card brings it back.
+            events.hideChallenge(challenge.id);
+            onClose();
           }}
-        >
-          <p className="label">{t('connections.banquePostale.checkTitle')}</p>
-          {answerError}
-          <KeypadField
-            keypad={keypad}
-            bank={bank}
-            positions={positions}
-            onChange={setPositions}
-          />
-          <p className="caption sd-muted">{t('challenge.timeout')}</p>
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                // "Later" really defers: the shared dialog must not pop up for
-                // this check; the Banks card brings it back.
-                events.hideChallenge(challenge.id);
-                onClose();
-              }}
-              disabled={answer.isPending}
-            >
-              {t('challenge.later')}
-            </Button>
-            <Button type="submit" loading={answer.isPending} disabled={!ready}>
-              {t('challenge.send')}
-            </Button>
-          </DialogFooter>
-        </form>
+        />
       );
     }
     if (challenge) {
       return (
         <div className="sd-form">
           <p className="label">{t('connections.banquePostale.checkTitle')}</p>
-          {answerError}
+          {failed}
           <p>{t(`challenge.intro.${challenge.kind}`, { bank })}</p>
           <p className="caption sd-muted">{t('challenge.timeout')}</p>
           <DialogFooter>
@@ -253,7 +243,9 @@ export function BanquePostaleFlow({
               loading={answer.isPending}
               disabled={answer.isPending}
               autoFocus
-              onClick={() => answer.mutate('')}
+              onClick={() =>
+                answer.mutate({ challengeId: challenge.id, text: '' })
+              }
             >
               {challenge.kind === 'app_approval'
                 ? t('challenge.approved')
@@ -399,6 +391,62 @@ export function BanquePostaleFlow({
         </Button>
         <Button type="submit" icon="link" loading={begin.isPending}>
           {t('connections.add.submit')}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** One keypad check, with its own taps.
+ *
+ * Mounted with `key={challenge.id}`: the bank reshuffles the keys for every
+ * check, so the taps of a previous one must never be sent against the next
+ * layout — an expired check retried would click a wrong code, and the bank
+ * counts a failed attempt against the member.
+ */
+function KeypadStep({
+  keypad,
+  bank,
+  pending,
+  answerError,
+  onSend,
+  onLater,
+}: {
+  keypad: Keypad;
+  bank: string;
+  pending: boolean;
+  answerError: ReactNode;
+  onSend: (positions: string) => void;
+  onLater: () => void;
+}) {
+  const { t } = useTranslation();
+  const [positions, setPositions] = useState<number[]>([]);
+  const ready = positions.length === KEYPAD_LENGTH;
+  return (
+    <form
+      className="sd-form"
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!ready || pending) return;
+        onSend(positions.join(''));
+      }}
+    >
+      <p className="label">{t('connections.banquePostale.checkTitle')}</p>
+      {answerError}
+      <KeypadField
+        keypad={keypad}
+        bank={bank}
+        positions={positions}
+        onChange={setPositions}
+      />
+      <p className="caption sd-muted">{t('challenge.timeout')}</p>
+      <DialogFooter>
+        <Button variant="ghost" onClick={onLater} disabled={pending}>
+          {t('challenge.later')}
+        </Button>
+        <Button type="submit" loading={pending} disabled={!ready}>
+          {t('challenge.send')}
         </Button>
       </DialogFooter>
     </form>

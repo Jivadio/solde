@@ -254,6 +254,85 @@ describe('banks screen', () => {
     ).toBeInTheDocument();
   });
 
+  it('never reuses the taps of an expired keypad on the next one', async () => {
+    const user = userEvent.setup();
+    const stream = installFakeEventSource();
+    const { state } = installFakeApi(signedIn({ connectors: [BANQUE_POSTALE] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'La Banque Postale' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Username'),
+      'demo-customer',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(state.connections).toHaveLength(1));
+
+    const connection = state.connections[0]!;
+    const first: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e3',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: first };
+    act(() => {
+      stream.current().emit({ type: 'ready' });
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: first,
+      });
+    });
+    await within(dialog).findByRole('group', { name: 'Keypad' });
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    expect(within(dialog).getByText('6 of 6 tapped')).toBeInTheDocument();
+
+    // The check expires, then the bank asks again on a newly shuffled keypad.
+    state.connections[0] = {
+      ...connection,
+      challenge: null,
+      needs_user_action: true,
+    };
+    act(() => {
+      stream.current().emit({
+        type: 'challenge_expired',
+        connection_id: connection.id,
+        challenge_id: first.id,
+      });
+    });
+    const second: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e4',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['9', '8', '7', '6', '5', '4', '3', '2', '1', '0'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: second };
+    act(() => {
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: second,
+      });
+    });
+
+    // Nothing of the expired answer survives: the old positions would click a
+    // wrong code on the new layout, and the bank would count a failed attempt.
+    expect(await within(dialog).findByText('0 of 6 tapped')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
+  });
+
   it('walks back from the bank flow to the list', async () => {
     const user = userEvent.setup();
     installFakeApi(signedIn());
