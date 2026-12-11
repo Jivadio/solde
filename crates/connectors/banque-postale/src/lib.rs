@@ -815,6 +815,10 @@ impl BankConnector for BanquePostale {
             match self.fetch(&mut jar, &synthesis).await {
                 Ok(Read::Page(page)) => {
                     if !data::has_account_card(&page) {
+                        // The session is accepted (a page came back) but it is
+                        // not a synthesis: log its shape before failing, so a
+                        // retired page is told from a format change.
+                        log_page_shape(protocol::SYNTHESIS_CHECKING, &page);
                         return Err(ConnectorError::broken(
                             "the synthesis page lists no account",
                         ));
