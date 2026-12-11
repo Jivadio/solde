@@ -119,13 +119,14 @@ fn log_card_shape(card: &str) {
                 .unwrap_or("");
             let text = html::text(inner);
             format!(
-                "{{len={},digits={},n={},deg={},attrs={},shape={}}}",
+                "{{len={},digits={},n={},deg={},attrs={},shape={},masked={}}}",
                 text.chars().count(),
                 text.chars().any(|c| c.is_ascii_digit()),
                 text.trim_start().starts_with(['N', 'n']),
                 text.contains(['°', 'º']),
                 attribute_names(span.attrs),
                 text_shape(&text),
+                masked_text(&text),
             )
         })
         .collect();
@@ -139,12 +140,13 @@ fn log_card_shape(card: &str) {
                 .unwrap_or("");
             let text = html::text(inner);
             format!(
-                "{{len={},digits={},deg={},attrs={},shape={}}}",
+                "{{len={},digits={},deg={},attrs={},shape={},masked={}}}",
                 text.chars().count(),
                 text.chars().any(|c| c.is_ascii_digit()),
                 text.contains(['°', 'º']),
                 attribute_names(anchor.attrs),
                 text_shape(&text),
+                masked_text(&text),
             )
         })
         .collect();
@@ -160,6 +162,21 @@ fn log_card_shape(card: &str) {
         anchor_shapes = anchor_shapes.join(","),
         "account card shape"
     );
+}
+
+/// A text with every ASCII digit replaced by `#`: the format a number is
+/// written in, never the number. Kept short; the digits are the secret.
+fn masked_text(text: &str) -> String {
+    text.chars()
+        .take(48)
+        .map(|character| {
+            if character.is_ascii_digit() {
+                '#'
+            } else {
+                character
+            }
+        })
+        .collect()
 }
 
 /// The character classes of a text, never its values: the lengths of its digit
