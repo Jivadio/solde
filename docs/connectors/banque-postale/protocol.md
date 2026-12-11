@@ -231,9 +231,17 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
 - `compte.numero` is a **per-session UUID** taken from the account card link
   (§ 9); it changes at every login and must never be used as an account
   identity.
-- `typeRecherche` selects the product family: `"5"` observed for checking
-  (CCP). Savings links carry other numeric values **[to confirm against T2
-  fixtures]**; route by the value found on the card link, never by guessing.
+- The card link is **not** the operations page: a checking card links to the
+  account menu (`…/CCP/releves_ccp/menuReleve-releve_ccp.ea`) and a savings
+  card to the `frame` fallback (`…/CNE/releveCNE/frame-releve_cne.ea`)
+  (measured live, 11 Dec 2026). The checking menu carries no
+  `#mouvementsTable`; the savings `frame` is the § 8 `404` retry, not the
+  first read. Only `compte.numero` and `typeRecherche` are reused, to rebuild
+  the `init` page of the right family.
+- `typeRecherche` is the search type the account's statement link carries
+  (`"5"` on the checking card, `"15"` on the savings cards, observed live on
+  11 Dec 2026). It is forwarded unchanged to the rebuilt `init` page; the
+  product family comes from the link's path, never from this value.
 - History depth: the reference implementation's captures report roughly 90
   days of operations on a checking statement page **[to confirm per product
   in T2]**.
@@ -269,8 +277,11 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
   reversible, so it would add a second hash scheme (the SDK uses SHA-256)
   for no privacy benefit. The number is stored in Solde's encrypted-at-rest
   database and must never appear in logs or in `Broken { detail }`. A
-  truncated or over-long value is `Broken`, never shortened. The
-  session UUID is kept only for the statement request of the current session.
+  truncated or over-long value is `Broken`, never shortened. The session UUID
+  is kept only, with `typeRecherche`, to rebuild the statement request of the
+  current session (§ 8); both are validated before they are put in a URL, the
+  UUID as letters, digits and dashes up to 64 characters (the live one is 36)
+  and `typeRecherche` as one to four digits.
 - **Coverage:** this protocol covers checking accounts and the regulated
   savings products in § 9's table. Life insurance (assurance-vie), loans and
   cards are **explicitly out of scope for V1**: none were observed on the
@@ -295,9 +306,14 @@ All `GET` on the bank origin, plain HTTP with the session cookies:
   (`td.col-montant-brut`, dot decimals, no currency), and a visible amount
   cell (`td.col-montant`, French format with the currency marker). All four
   cells are required; a row missing one is a format change.
-- **Currency:** the visible cell must carry an explicit euro marker (`€` or
-  the word `EUR`); any other letter or currency symbol fails closed — never
-  default to EUR.
+- **Currency:** the visible cell must carry one explicit euro marker (`€` or
+  the word `EUR`, immediately before or after the number); a second marker, a
+  marker inside the digits, or any other letter or currency symbol fails closed
+  — never default to EUR, never stitch an amount back together. The bank may
+  write a negative amount with a typographic minus (`&minus;`, U+2212): it is
+  the sign of the amount, not an unreadable cell, exactly as the reference
+  implementation treats it. Only one sign, at the start of the number, is
+  accepted.
 - **Identity:** rows carry no bank id. Leave `remote_id` as `None` and let
   the SDK synthesize ids (`synthesize_remote_ids`): it keys twins with an
   occurrence index over **complete booking days**, numbered in the order the
@@ -426,7 +442,11 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
   that browser and the DOM is parsed. The session blob carries the helper's
   handle on that browser (an opaque capability, sealed with the blob), so the
   reads can render the pages; the helper closes it once idle (ten minutes), and
-  a later sync re-logs in.
+  a later sync re-logs in. A render that fails is logged (`browser render
+  failed`, with the failure kind and the page's final path) and its error is
+  reported as itself: an expired wait is a `Network` failure the engine
+  retries, while a page that moved under the connector stays `Broken` — it is
+  never turned into a shell's parsing error.
 - **Reads.** The server-rendered page is read first over HTTP; when it carries
   no account card (the bank fills its pages with script), the same URL is
   rendered in the login browser and that DOM is parsed. One idempotent retry on
@@ -436,15 +456,31 @@ What `crates/connectors/banque-postale` actually does, where it had to choose:
 - **Accounts.** Both synthesis pages are read (HTTP, else rendered); a cardless
   page, an unknown product label, a missing balance or two cards sharing a
   number is `Broken`. The displayed number is the `remote_id` (whitespace
-  removed); the per-session statement link stays in memory for the sync.
+  removed). The card's statement link is a menu (checking) or a `frame`
+  (savings) page; its `compte.numero` and `typeRecherche` are rebuilt into the
+  matching `init` page and stay in memory for the sync only.
 - **Transactions.** Every row needs its date, label and both amount cells; the
   visible (French) and dot-decimal amounts must agree, and the euro
-  marker is mandatory. A statement page with no table is rendered in the browser
+  marker is mandatory (one marker, before or after the number; the typographic
+  minus is accepted). A statement page with no table is rendered in the browser
   before the savings `frame` is tried. Rows carry no id: the SDK synthesizes
   them over complete booking days, and the window (`since`) is applied **after**
   the numbering so the twins of the boundary day keep their rank. Pagination
-  follows a `page=` link on the same endpoint, strictly increasing, at most ten
-  pages.
+  follows a `page=` link that carries the same `compte.numero` and
+  `typeRecherche` on a page that renders operations (`init`, or the savings
+  `frame`, so a `frame` fallback still links its `init` successor), strictly
+  increasing, at most ten pages; a link naming another account is never
+  followed.
+- **Diagnostics.** Every read names its step at `info`, so a failed sync says
+  where it stopped: `saved session accepted`/`unusable`, `starting an
+  interactive login`, `synthesis read` (endpoint constant, `http`/`browser`
+  source, byte and card counts), `reading a statement` (the sync's n-th
+  statement read, its family), `statement page read` (page, source, row count)
+  and `statement read complete` (pages, rows, and `truncated` when the page cap
+  cut a page that exists). A rejected page adds `synthesis page rejected` and
+  its shape (class counts, masked link paths) at `debug`; a failed render adds
+  `browser render failed` with its kind and the page's final path. No query
+  string, session UUID, account number, label or amount is ever logged.
 - **Scope.** Checking accounts and the regulated savings products of § 9. Cards
   and loans, which the bank also shows, are not imported yet: an unknown
   product on a synthesis page is `Broken`, never a skipped account.

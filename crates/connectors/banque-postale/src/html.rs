@@ -234,6 +234,9 @@ fn decode_entity(entity: &str) -> Option<String> {
         "nbsp" => "\u{a0}".to_owned(),
         "deg" => "°".to_owned(),
         "euro" => "€".to_owned(),
+        // The bank writes a negative amount with a typographic minus on some
+        // pages (the reference implementation normalises the same character).
+        "minus" => "\u{2212}".to_owned(),
         _ => {
             let number = entity.strip_prefix('#')?;
             let code = match number
@@ -315,6 +318,7 @@ mod tests {
             "1\u{202f}234,56\u{202f}€"
         );
         assert_eq!(unescape("&unknown; &amp;"), "&unknown; &");
+        assert_eq!(unescape("&minus; 12,50"), "\u{2212} 12,50");
         assert_eq!(
             text("<p><span>Solde </span>- 1 234,56 €</p>"),
             "Solde - 1 234,56 €"

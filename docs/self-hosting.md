@@ -156,6 +156,12 @@ SOLDE_BROWSER_HELPER_TOKEN="$(openssl rand -hex 24)" \
 
 Put that token in `.env` so the server and the helper share it on every start. The helper shares the server's network namespace and is not published anywhere. Without it, the La Banque Postale login fails with a clear error (every other bank keeps working); see [`docs/connectors/banque-postale/acceptance.md`](connectors/banque-postale/acceptance.md) for the supported and unsupported authentication screens.
 
+Because the helper lives in the server's network namespace, **recreating the server container also requires recreating the helper**: the old helper keeps the removed container's namespace and the server can no longer reach it (`browser helper: connection failed`). Always bring the stack up with the `browser` profile, which recreates both together, and after `docker compose up -d server` alone run:
+
+```sh
+docker compose --profile browser up -d --force-recreate --no-deps browser-helper
+```
+
 To follow the requests Solde makes to the bank while testing, add this to `.env` and restart:
 
 ```sh

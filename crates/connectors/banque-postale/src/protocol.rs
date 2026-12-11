@@ -36,6 +36,14 @@ pub const CHECKING_STATEMENT_PREFIX: &str = "/voscomptes/canalXHTML/CCP/releves_
 /// How the savings statement path starts (§ 8).
 pub const SAVINGS_STATEMENT_PREFIX: &str = "/voscomptes/canalXHTML/CNE/releveCNE/";
 
+/// The checking statement's `init` page, which renders the operations (§ 8).
+/// The card's own link points at the menu page (`menuReleve-…`), never at this
+/// one (measured live, 11 Dec 2026).
+pub const CHECKING_STATEMENT: &str = "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea";
+/// The savings statement's `init` page, which renders the operations (§ 8).
+/// The card's own link points at the `frame` fallback page.
+pub const SAVINGS_STATEMENT: &str = "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea";
+
 /// The savings statement fallback, served when its `init` page answers `404`
 /// (§ 8).
 pub const SAVINGS_FRAME: &str = "/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea";
@@ -96,6 +104,125 @@ pub fn is_login_app(url: &Url) -> bool {
     url.path().starts_with(AUTH_APP_PREFIX)
 }
 
+/// The product family an account's statement belongs to, read from its card
+/// link (§ 9).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StatementFamily {
+    Checking,
+    Savings,
+}
+
+/// The per-session coordinates of one account's operations, read from its card
+/// link (§ 9).
+///
+/// The card links to the checking menu (`menuReleve-releve_ccp.ea`) or, for a
+/// savings account, to the `frame` fallback (`frame-releve_cne.ea`) — never to
+/// the `init` page that renders the table (measured live, 11 Dec 2026). Only
+/// the search type and the per-session account UUID of that link are reused
+/// ([`StatementRef::url`]); the UUID changes at every login, is never an
+/// identity, and is never logged or persisted.
+#[derive(Clone)]
+pub struct StatementRef {
+    family: StatementFamily,
+    numero: String,
+    type_recherche: String,
+}
+
+impl StatementRef {
+    /// The coordinates of the card link `link`, or a clean format failure.
+    pub fn from_link(link: &Url) -> Result<Self, ConnectorError> {
+        let family = if is_checking_statement(link) {
+            StatementFamily::Checking
+        } else if is_savings_statement(link) {
+            StatementFamily::Savings
+        } else {
+            return Err(ConnectorError::broken(
+                "an account card links to an unknown statement",
+            ));
+        };
+        let numero = query_param(link, "compte.numero")
+            .filter(|value| is_account_token(value))
+            .ok_or_else(|| {
+                ConnectorError::broken("an account card links to a statement without its account")
+            })?;
+        let type_recherche = query_param(link, "typeRecherche")
+            .filter(|value| is_search_type(value))
+            .ok_or_else(|| {
+                ConnectorError::broken(
+                    "an account card links to a statement without its search type",
+                )
+            })?;
+        Ok(Self {
+            family,
+            numero,
+            type_recherche,
+        })
+    }
+
+    /// Whether this account's operations live on the savings endpoint.
+    pub fn is_savings(&self) -> bool {
+        self.family == StatementFamily::Savings
+    }
+
+    /// Whether `url` carries this account's coordinates, whatever page of the
+    /// statement it names. A pagination link must not pull another account's
+    /// operations into this one.
+    ///
+    /// The comparison is lenient where the bank may vary its own encoding: the
+    /// UUID is matched case-insensitively (the query is already decoded) and the
+    /// search type numerically, so `05` still names search type `5`. Being
+    /// strict here would silently drop a legitimate page of operations.
+    pub fn matches(&self, url: &Url) -> bool {
+        let same_account = query_param(url, "compte.numero")
+            .is_some_and(|value| value.eq_ignore_ascii_case(&self.numero));
+        let same_type = query_param(url, "typeRecherche")
+            .and_then(|value| value.parse::<u32>().ok())
+            == self.type_recherche.parse::<u32>().ok();
+        same_account && same_type
+    }
+
+    /// The `init` page that renders this account's operations (§ 8).
+    ///
+    /// Both parts are validated by [`StatementRef::from_link`], so the query
+    /// built here needs no escaping.
+    pub fn url(&self) -> Result<Url, ConnectorError> {
+        let path = match self.family {
+            StatementFamily::Checking => CHECKING_STATEMENT,
+            StatementFamily::Savings => SAVINGS_STATEMENT,
+        };
+        let mut url = url(path)?;
+        url.set_query(Some(&format!(
+            "compte.numero={}&typeRecherche={}",
+            self.numero, self.type_recherche
+        )));
+        Ok(url)
+    }
+}
+
+/// Whether `value` looks like the per-session account UUID the bank's statement
+/// links carry (letters, digits and dashes, at most 64 characters).
+fn is_account_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// Whether `value` is a `typeRecherche`, a short decimal (§ 8).
+fn is_search_type(value: &str) -> bool {
+    (1..=4).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `url` is one of the pages that render operations, never the menu a
+/// card links to: the checking `init` page, or the savings `init` and `frame`
+/// pages (§ 8).
+pub fn is_operations_page(url: &Url) -> bool {
+    url.path() == CHECKING_STATEMENT
+        || url.path() == SAVINGS_STATEMENT
+        || url.path() == SAVINGS_FRAME
+}
+
 /// The `frame` fallback of a savings statement, same query.
 pub fn savings_frame(url: &Url) -> Result<Url, ConnectorError> {
     let mut fallback = url.clone();
@@ -147,5 +274,80 @@ mod tests {
         assert_eq!(frame.query(), Some("compte.numero=1"));
         assert!(is_savings_statement(&frame));
         assert!(!is_checking_statement(&frame));
+    }
+
+    #[test]
+    fn a_checking_card_link_is_rebuilt_on_the_init_page() {
+        // The live card links to the menu page, which carries no operations
+        // table (measured 11 Dec 2026).
+        let link = url(
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea\
+             ?compte.numero=11111111-1111-1111-1111-111111111111&typeRecherche=5",
+        )
+        .expect("link");
+        let statement = StatementRef::from_link(&link).expect("coordinates");
+        assert!(!statement.is_savings());
+        let init = statement.url().expect("init page");
+        assert_eq!(init.path(), CHECKING_STATEMENT);
+        assert_eq!(
+            init.query(),
+            Some("compte.numero=11111111-1111-1111-1111-111111111111&typeRecherche=5")
+        );
+    }
+
+    #[test]
+    fn a_savings_card_link_is_rebuilt_on_the_init_page_not_the_frame() {
+        let link = url("/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea\
+             ?compte.numero=22222222-2222-2222-2222-222222222222&typeRecherche=15")
+        .expect("link");
+        let statement = StatementRef::from_link(&link).expect("coordinates");
+        assert!(statement.is_savings());
+        let init = statement.url().expect("init page");
+        assert_eq!(init.path(), SAVINGS_STATEMENT);
+        assert_eq!(
+            init.query(),
+            Some("compte.numero=22222222-2222-2222-2222-222222222222&typeRecherche=15")
+        );
+    }
+
+    #[test]
+    fn a_card_link_keeps_only_its_coordinates() {
+        // A `page=` (or any other parameter) on the card link is not part of
+        // the statement request: the rebuilt URL carries the two coordinates.
+        let link = url(
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea\
+             ?compte.numero=1&typeRecherche=5&page=2",
+        )
+        .expect("link");
+        let statement = StatementRef::from_link(&link).expect("coordinates");
+        assert_eq!(
+            statement.url().expect("init page").query(),
+            Some("compte.numero=1&typeRecherche=5")
+        );
+    }
+
+    #[test]
+    fn a_statement_link_without_its_coordinates_is_refused() {
+        let overlong = format!(
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea\
+             ?compte.numero={}&typeRecherche=5",
+            "a".repeat(65)
+        );
+        for link in [
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea?typeRecherche=5",
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea\
+             ?compte.numero=bad%20token&typeRecherche=5",
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea\
+             ?compte.numero=1&typeRecherche=five",
+            "/voscomptes/canalXHTML/comptesCommun/synthese_ccp/afficheSyntheseCCP-synthese_ccp.ea\
+             ?compte.numero=1&typeRecherche=5",
+            &overlong,
+        ] {
+            let link = url(link).expect("link");
+            assert!(
+                StatementRef::from_link(&link).is_err(),
+                "{link} must not describe a statement"
+            );
+        }
     }
 }

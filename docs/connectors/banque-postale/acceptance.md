@@ -20,6 +20,14 @@ against the replayed T2 fixtures (no network, fake data only):
   shuffled keypad, the clicked positions, then both synthesis pages, three
   accounts with their balances, and every statement page including the
   paginated one;
+- the cards carry the live link shapes (a checking menu page, a savings `frame`
+  page) and the connector rebuilds the matching `init` page from their
+  `compte.numero` and `typeRecherche`: the checking menu is never read as a
+  statement, and the savings `frame` only as the § 8 `404` fallback;
+- a synthesis the scripts must fill is rendered in the browser; when that
+  render fails, the failure keeps its own kind (a retryable `Network` for an
+  expired wait, `Broken` otherwise) and is logged, never reclassified as a
+  parsing error of the HTTP shell;
 - the same fixtures give the same transaction ids across runs, and legitimate
   twins (two identical card payments the same day) keep distinct ids;
 - an Unattended login with no saved session sends nothing and returns
@@ -41,7 +49,12 @@ against the replayed T2 fixtures (no network, fake data only):
 - an explicit "no operations" message reads as an empty list, while a cardless
   synthesis page or an unknown product is `Broken`, never an empty or partial
   snapshot;
-- the session holds no credential, and no log line or error carries a canary.
+- a `page=` link is followed only when it carries this account's coordinates
+  and names an operations page, so a `frame` fallback keeps its `init`
+  successor and another account's link is never followed;
+- the session holds no credential, and no log line or error carries a canary;
+  a rejected synthesis logs its shape (counts and class names) without an
+  account number, and a full sync logs each read.
 
 Also enforced by the repository's checks: `cargo xtask check-deps`,
 `cargo xtask clippy-connectors`, `cargo xtask fixtures-scrub-check`,

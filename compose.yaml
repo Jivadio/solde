@@ -71,8 +71,10 @@ services:
       SOLDE_BROWSER_HELPER_TOKEN: ${SOLDE_BROWSER_HELPER_TOKEN:-}
       # Error messages of a bank sync are at `info`. To follow what a connector
       # sends while testing, use
-      # RUST_LOG=solde_connector_sdk=debug,solde_sync=debug (paths and
-      # statuses only: no query string, no credential).
+      # RUST_LOG=solde_connector_sdk=debug,solde_sync=debug. The La Banque
+      # Postale connector already names each read at `info`; add
+      # solde_connector_banque_postale=debug for its page and card shapes
+      # (paths and statuses only: no query string, no credential).
       RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - ${SOLDE_KEYS_SOURCE:-solde-keys}:/run/solde-keys:ro
@@ -89,6 +91,8 @@ services:
   # server's network namespace, so the server reaches it on 127.0.0.1:8765 and
   # nothing is published to the host. Start it with:
   #   SOLDE_BROWSER_HELPER_TOKEN=<32+ chars> docker compose --profile browser up -d
+  # Recreate it whenever the server container is recreated: it keeps the old
+  # container's namespace and the login then fails with a connection error.
   browser-helper:
     profiles: ["browser"]
     build: services/browser-helper
@@ -102,6 +106,9 @@ services:
         condition: service_healthy
     environment:
       SOLDE_BROWSER_HELPER_TOKEN: ${SOLDE_BROWSER_HELPER_TOKEN:-}
+      # `debug` logs one line per browser action (op, index, outcome) with no
+      # selector, URL or value; useful when a page render times out.
+      SOLDE_BROWSER_HELPER_LOG_LEVEL: ${SOLDE_BROWSER_HELPER_LOG_LEVEL:-info}
 
   postgres:
     image: postgres:16-alpine

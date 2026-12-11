@@ -15,14 +15,14 @@ use solde_connector_sdk::{
 };
 
 use crate::html;
-use crate::protocol;
+use crate::protocol::{self, StatementRef};
 
-/// An account card read from a synthesis page, with the statement link the
-/// session must use for it. The link carries a per-session UUID: it is kept
-/// in memory for this sync only, never as an identity (§ 9).
+/// An account card read from a synthesis page, with the statement coordinates
+/// the session must use for it. The coordinates carry a per-session UUID: they
+/// are kept in memory for this sync only, never as an identity (§ 9).
 pub struct ParsedAccount {
     pub account: RemoteAccount,
-    pub statement: Url,
+    pub statement: StatementRef,
 }
 
 /// Whether a page carries the login form (§ 7: a data read that lands back on
@@ -62,13 +62,9 @@ fn parse_card(card: &str) -> Result<ParsedAccount, ConnectorError> {
         .ok_or_else(|| ConnectorError::broken("an account card has no link"))?;
     let href = html::attr(anchor.attrs, "href")
         .ok_or_else(|| ConnectorError::broken("an account card link has no target"))?;
-    let statement = protocol::resolve(&html::unescape(href))?;
-    if !(protocol::is_checking_statement(&statement) || protocol::is_savings_statement(&statement))
-    {
-        return Err(ConnectorError::broken(
-            "an account card links to an unknown statement",
-        ));
-    }
+    // The card links to the checking menu or to the savings `frame` page, never
+    // to the operations page: only its coordinates are reused (§ 9).
+    let statement = StatementRef::from_link(&protocol::resolve(&html::unescape(href))?)?;
     let name = html::by_class(card, "span", "pseudo-h3")
         .into_iter()
         .next()
@@ -457,24 +453,73 @@ fn parse_date(text: &str) -> Option<NaiveDate> {
 }
 
 /// A visible amount cell: a narrow no-break space as the thousand separator,
-/// a comma decimal, and an explicit euro marker (§ 10). Anything else fails
+/// a comma decimal, and one explicit euro marker (§ 10). Anything else fails
 /// closed: never default to EUR.
+///
+/// The marker may precede or follow the number, and the sign may be the
+/// typographic minus the bank sometimes serves (`&minus;`, U+2212): the
+/// reference implementation normalises both, and so does this parser. The
+/// number itself stays strict: one leading sign at most, digits and one
+/// decimal mark, so a cell can never be silently stitched back together.
 fn parse_amount(text: &str) -> Option<i64> {
-    let text = text.trim();
-    let lower = text.to_ascii_lowercase();
-    let body = if let Some(rest) = text.strip_suffix('€') {
-        rest
-    } else if lower.ends_with("eur") {
-        &text[..text.len() - "eur".len()]
-    } else {
-        return None;
-    };
-    let plain: String = body
+    let text = text.replace('\u{2212}', "-");
+    let body = strip_currency(&text)?;
+    let mut plain = String::with_capacity(body.len());
+    for (index, character) in body
         .chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| if c == ',' { '.' } else { c })
-        .collect();
+        .filter(|character| !character.is_whitespace())
+        .enumerate()
+    {
+        match character {
+            '0'..='9' => plain.push(character),
+            ',' => plain.push('.'),
+            // A sign only ever opens the number, and only once.
+            '-' | '+' if index == 0 => plain.push(character),
+            // Anything else — a second sign, a letter, a currency symbol, a
+            // stray separator — means the cell is not one EUR amount.
+            _ => return None,
+        }
+    }
     Currency::EUR.parse_minor(&plain)
+}
+
+/// `body` once its single currency marker was removed, or `None` when the cell
+/// names no euro, names it twice, or puts the marker inside the digits.
+///
+/// A bare number never defaults to EUR, and a cell like `12€50 €` or
+/// `12,50 EUR EUR` is a format change, not an amount to guess at.
+fn strip_currency(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let body = trimmed
+        .strip_prefix('€')
+        .or_else(|| trimmed.strip_suffix('€'))
+        .or_else(|| strip_euro_word(trimmed, true))
+        .or_else(|| strip_euro_word(trimmed, false))?;
+    if body.contains('€') || contains_euro_word(body) {
+        return None;
+    }
+    Some(body.to_owned())
+}
+
+/// `text` without a leading or trailing `EUR` word (case-insensitive).
+fn strip_euro_word(text: &str, leading: bool) -> Option<&str> {
+    const WORD: &str = "EUR";
+    if leading {
+        let head = text.get(..WORD.len())?;
+        head.eq_ignore_ascii_case(WORD).then(|| &text[WORD.len()..])
+    } else {
+        let start = text.len().checked_sub(WORD.len())?;
+        let tail = text.get(start..)?;
+        tail.eq_ignore_ascii_case(WORD).then(|| &text[..start])
+    }
+}
+
+/// Whether `text` still names the euro anywhere, which makes it a second
+/// marker (or one inside the digits).
+fn contains_euro_word(text: &str) -> bool {
+    text.as_bytes()
+        .windows(3)
+        .any(|window| window.eq_ignore_ascii_case(b"EUR"))
 }
 
 /// The machine amount cell (`col-montant-brut`): dot decimal, no currency.
@@ -487,21 +532,44 @@ fn parse_machine_amount(text: &str) -> Option<i64> {
 }
 
 /// The next statement page, when the page carries an advancing `page=` link on
-/// the same endpoint (§ 10). The link is illustrative; the cap and the
-/// strictly-increasing page number keep a wrong or hostile link from looping.
-pub fn next_statement_page(page: &str, current: &Url) -> Option<Url> {
+/// this account's operations (§ 10).
+///
+/// The link must name the same account coordinates and one of the pages that
+/// render operations (`init`, or the savings `frame`), whichever endpoint the
+/// current page came from: after a `frame` fallback the bank still links the
+/// `init` page. A link that points at another account is never followed — its
+/// rows would be booked on this one. The cap and the strictly-increasing page
+/// number keep a wrong or hostile link from looping.
+pub fn next_statement_page(page: &str, current: &Url, statement: &StatementRef) -> Option<Url> {
     let current_page = protocol::query_param(current, "page")
         .and_then(|page| page.parse::<u32>().ok())
         .unwrap_or(0);
-    html::find_tags(page, "a").into_iter().find_map(|tag| {
-        let href = html::attr(tag.attrs, "href")?;
-        let url = protocol::resolve(&html::unescape(href)).ok()?;
-        if url.path() != current.path() || url.query() == current.query() {
-            return None;
+    let mut chosen = None;
+    let mut skipped = 0usize;
+    for tag in html::find_tags(page, "a") {
+        let Some(href) = html::attr(tag.attrs, "href") else {
+            continue;
+        };
+        let Ok(url) = protocol::resolve(&html::unescape(href)) else {
+            continue;
+        };
+        let Some(number) = protocol::query_param(&url, "page").and_then(|p| p.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if number > current_page && statement.matches(&url) && protocol::is_operations_page(&url) {
+            chosen = Some(url);
+            break;
         }
-        let page = protocol::query_param(&url, "page")?.parse::<u32>().ok()?;
-        (page > current_page).then_some(url)
-    })
+        skipped += 1;
+    }
+    if chosen.is_none() && skipped > 0 {
+        // Never silent: a dropped page is a truncated statement, and the
+        // reason (another account, a menu page, a stale number) is needed to
+        // tell a format change from a page that simply has no successor.
+        tracing::debug!(links = skipped, "statement pagination not followed");
+    }
+    chosen
 }
 
 #[cfg(test)]
@@ -524,8 +592,37 @@ mod tests {
         assert_eq!(account.currency, Currency::EUR);
         assert_eq!(account.iban, None);
         assert_eq!(
-            accounts[0].statement.query(),
+            accounts[0].statement.url().expect("statement").query(),
             Some("compte.numero=11111111-1111-1111-1111-111111111111&typeRecherche=5")
+        );
+    }
+
+    #[test]
+    fn the_card_links_are_rebuilt_on_the_statement_pages() {
+        // Live (11 Dec 2026): the checking card links to the menu page and the
+        // savings card to the `frame` page; the operations live on `init`.
+        let checking = CARD.replace(
+            "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea",
+            "/voscomptes/canalXHTML/CCP/releves_ccp/menuReleve-releve_ccp.ea",
+        );
+        let statement = &parse_synthesis(&checking).expect("menu link")[0].statement;
+        assert_eq!(
+            statement.url().expect("statement").path(),
+            protocol::CHECKING_STATEMENT
+        );
+
+        let savings = CARD
+            .replace("Compte Bancaire", "Livret A")
+            .replace(
+                "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea",
+                "/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea",
+            )
+            .replace("typeRecherche=5", "typeRecherche=15");
+        let statement = &parse_synthesis(&savings).expect("frame link")[0].statement;
+        assert!(statement.is_savings());
+        assert_eq!(
+            statement.url().expect("statement").path(),
+            protocol::SAVINGS_STATEMENT
         );
     }
 
@@ -606,9 +703,27 @@ mod tests {
         assert_eq!(parse_amount("- 1 234,56 €"), Some(-123_456));
         assert_eq!(parse_amount("+ 2\u{202f}500,00\u{202f}€"), Some(250_000));
         assert_eq!(parse_amount("850,00 EUR"), Some(85_000));
+        assert_eq!(parse_amount("850,00 eur"), Some(85_000));
+        assert_eq!(parse_amount("€12,50"), Some(1_250), "the marker may lead");
+        assert_eq!(parse_amount("1 234,56\u{a0}€"), Some(123_456), "NBSP");
+        assert_eq!(
+            parse_amount("\u{2212} 1 234,56 €"),
+            Some(-123_456),
+            "the bank's typographic minus is the sign, not an unreadable cell"
+        );
         assert_eq!(parse_amount("850,00 £"), None, "never default to EUR");
         assert_eq!(parse_amount("850,00"), None, "a marker is required");
+        assert_eq!(parse_amount("12,50 EUR chf"), None, "a second currency");
         assert_eq!(parse_amount("1 234,567 €"), None);
+        // A wrongly placed or repeated marker is a format change, never an
+        // amount stitched back together from its parts.
+        assert_eq!(parse_amount("12€50 €"), None);
+        assert_eq!(parse_amount("12,50 € HT"), None);
+        assert_eq!(parse_amount("2EUR3"), None);
+        assert_eq!(parse_amount("12,50 EUR EUR"), None);
+        // One leading sign at most.
+        assert_eq!(parse_amount("1+2,50 €"), None);
+        assert_eq!(parse_amount("--12,50 €"), None);
         assert_eq!(parse_machine_amount("-850.0"), Some(-85_000));
         assert_eq!(parse_machine_amount("-850"), None);
         assert_eq!(parse_machine_amount("-850,0"), None);
@@ -654,23 +769,109 @@ mod tests {
     }
 
     #[test]
-    fn the_next_page_must_advance_on_the_same_endpoint() {
+    fn the_next_page_must_advance_on_the_same_account() {
+        let statement = StatementRef::from_link(
+            &protocol::url(
+                "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea\
+                 ?compte.numero=1&typeRecherche=5",
+            )
+            .expect("link"),
+        )
+        .expect("coordinates");
         let first = protocol::url(
             "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=1&typeRecherche=5",
         )
         .expect("url");
-        let next = next_statement_page(STATEMENT, &first).expect("page 2");
+        let next = next_statement_page(STATEMENT, &first, &statement).expect("page 2");
         assert_eq!(next.query(), Some("compte.numero=1&typeRecherche=5&page=2"));
         let second = protocol::url(
             "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=1&typeRecherche=5&page=2",
         )
         .expect("url");
-        assert_eq!(next_statement_page(STATEMENT, &second), None);
+        assert_eq!(next_statement_page(STATEMENT, &second, &statement), None);
         let off_origin = STATEMENT.replace(
             "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea",
             "https://evil.invalid/x.ea",
         );
-        assert_eq!(next_statement_page(&off_origin, &first), None);
+        assert_eq!(next_statement_page(&off_origin, &first, &statement), None);
+    }
+
+    #[test]
+    fn a_page_link_for_another_account_is_never_followed() {
+        let statement = StatementRef::from_link(
+            &protocol::url(
+                "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea\
+                 ?compte.numero=1&typeRecherche=5",
+            )
+            .expect("link"),
+        )
+        .expect("coordinates");
+        let first = protocol::url(
+            "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=1&typeRecherche=5",
+        )
+        .expect("url");
+        let other = STATEMENT.replace("compte.numero=1", "compte.numero=2");
+        assert_eq!(next_statement_page(&other, &first, &statement), None);
+    }
+
+    #[test]
+    fn a_pagination_link_matches_its_account_leniently() {
+        // The bank may re-encode its own query: an upper-cased UUID or a padded
+        // search type still names this account, and dropping the page would
+        // silently truncate the statement.
+        let statement = StatementRef::from_link(
+            &protocol::url(
+                "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea\
+                 ?compte.numero=ab12&typeRecherche=5",
+            )
+            .expect("link"),
+        )
+        .expect("coordinates");
+        let current = protocol::url(
+            "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea?compte.numero=ab12&typeRecherche=5",
+        )
+        .expect("url");
+        let page = STATEMENT.replace(
+            "compte.numero=1&amp;typeRecherche=5&amp;page=2",
+            "compte.numero=AB12&amp;typeRecherche=05&amp;page=2",
+        );
+        let next = next_statement_page(&page, &current, &statement).expect("page 2");
+        assert_eq!(
+            next.query(),
+            Some("compte.numero=AB12&typeRecherche=05&page=2")
+        );
+    }
+
+    #[test]
+    fn a_frame_fallback_still_follows_its_init_pagination() {
+        // The savings `init` answered 404 and the frame page was read; its
+        // pagination link names `init`, which must still be followed.
+        let statement = StatementRef::from_link(
+            &protocol::url(
+                "/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea\
+                 ?compte.numero=3&typeRecherche=15",
+            )
+            .expect("link"),
+        )
+        .expect("coordinates");
+        let frame = protocol::url(
+            "/voscomptes/canalXHTML/CNE/releveCNE/frame-releve_cne.ea?compte.numero=3&typeRecherche=15",
+        )
+        .expect("url");
+        let page = STATEMENT
+            .replace(
+                "/voscomptes/canalXHTML/CCP/releves_ccp/init-releve_ccp.ea",
+                "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea",
+            )
+            .replace(
+                "compte.numero=1&amp;typeRecherche=5",
+                "compte.numero=3&amp;typeRecherche=15",
+            );
+        let next = next_statement_page(&page, &frame, &statement).expect("page 2");
+        assert_eq!(
+            next.path(),
+            "/voscomptes/canalXHTML/CNE/releveCNE/init-releve_cne.ea"
+        );
     }
 
     #[test]

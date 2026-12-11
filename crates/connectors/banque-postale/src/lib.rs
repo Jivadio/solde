@@ -28,6 +28,7 @@ mod session;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use solde_connector_sdk::browser::{
@@ -43,6 +44,7 @@ use solde_connector_sdk::{
 };
 
 use crate::data::ParsedAccount;
+use crate::protocol::StatementRef;
 use crate::session::Session;
 
 /// Connector id.
@@ -141,15 +143,6 @@ enum Read {
     Missing,
 }
 
-/// The statement link of one account, for this sync only. It carries the
-/// per-session account UUID, never persisted: the stable identity is the
-/// displayed number (§ 9).
-#[derive(Clone)]
-struct AccountLink {
-    url: Url,
-    savings: bool,
-}
-
 /// The `src` paths of up to eight `tag` elements, query dropped and
 /// identifiers masked: a shell page names the assets or frames it loads.
 fn sources(page: &str, tag: &str, attribute: &str) -> String {
@@ -188,6 +181,10 @@ fn sources(page: &str, tag: &str, attribute: &str) -> String {
 /// that landed somewhere else; these markers tell them apart without putting a
 /// label, amount or account number in a log line. Class names are structural
 /// (CSS-module and component names), never member data.
+///
+/// Kept at `debug`: the bank serves a cardless shell on every sync, so the
+/// detail is only useful when diagnosing (`solde_connector_banque_postale=debug`);
+/// the failure itself is logged at `warn` by the caller.
 fn log_page_shape(endpoint: &str, page: &str) {
     let lower = page.to_lowercase();
     let mut classes: BTreeMap<&str, usize> = BTreeMap::new();
@@ -263,10 +260,14 @@ pub struct BanquePostale {
     http: HttpClient,
     browser: Option<solde_connector_sdk::browser::BrowserClient>,
     clock: Clock,
-    /// The account-number to statement-link map of the last `accounts` read,
-    /// so `transactions` does not re-read the synthesis pages. One connector
-    /// instance lives for one sync.
-    links: Mutex<BTreeMap<String, AccountLink>>,
+    /// The account-number to statement-coordinates map of the last `accounts`
+    /// read, so `transactions` does not re-read the synthesis pages. One
+    /// connector instance lives for one sync.
+    links: Mutex<BTreeMap<String, StatementRef>>,
+    /// How many statement reads this instance has started, so a log line can
+    /// say "read 2 of this sync" without naming the account. A retry of the
+    /// same account gets its own number: it is a new read, not a new account.
+    statement_reads: AtomicU32,
 }
 
 impl BanquePostale {
@@ -278,6 +279,7 @@ impl BanquePostale {
             browser: env.browser,
             clock: env.clock,
             links: Mutex::new(BTreeMap::new()),
+            statement_reads: AtomicU32::new(0),
         }
     }
 
@@ -792,27 +794,62 @@ impl BanquePostale {
             // The HTTP page first: the bank used to render it. When it carries
             // no card the scripts have not run (the portal shell), so the same
             // URL is rendered in the login browser and that DOM is parsed.
-            let page = match self.fetch(jar, &url).await? {
-                Read::Page(page) if data::has_account_card(&page) => page,
-                Read::Page(page) => match jar.browser() {
-                    // A render failure is the truth here: the HTTP page had no
-                    // card, so parsing it would only report the shell again.
-                    Some(handle) => {
-                        self.rendered_page(handle, &url, "div.account-resume2020")
-                            .await?
+            let (page, source) = match self.fetch(jar, &url).await? {
+                Read::Page(page) if data::has_account_card(&page) => (page, "http"),
+                Read::Page(page) => {
+                    // The HTTP page is a shell: say what it carries (counts and
+                    // class names only), so a portal change is diagnosable.
+                    log_page_shape(endpoint, &page);
+                    match jar.browser() {
+                        // A render failure is reported as itself: an unreachable
+                        // or slow browser is retried, and a broken page keeps
+                        // its own reason instead of a shell's parse error.
+                        Some(handle) => match self
+                            .rendered_page(handle, &url, "div.account-resume2020")
+                            .await
+                        {
+                            Ok(rendered) => (rendered, "browser"),
+                            Err(error) => {
+                                self.log_render_failure(handle, endpoint, &error).await;
+                                return Err(error);
+                            }
+                        },
+                        // A session taken over HTTP alone (no browser kept):
+                        // parse the page it got and fail closed on it.
+                        None => (page, "http_without_card"),
                     }
-                    // A session taken over HTTP alone (no browser kept): parse
-                    // the page it got and fail closed on what it carries.
-                    None => page,
-                },
+                }
                 Read::Missing => {
+                    tracing::warn!(endpoint, "synthesis page missing");
                     return Err(ConnectorError::broken("a synthesis page is missing"));
                 }
             };
             match data::parse_synthesis(&page) {
-                Ok(accounts) => parsed.extend(accounts),
+                Ok(accounts) => {
+                    tracing::info!(
+                        endpoint,
+                        source,
+                        bytes = page.len(),
+                        cards = accounts.len(),
+                        "synthesis read"
+                    );
+                    parsed.extend(accounts);
+                }
                 Err(error) => {
-                    log_page_shape(endpoint, &page);
+                    // A shell was already logged before the render; a page with
+                    // cards — served or rendered — still needs its shape.
+                    if source != "http_without_card" {
+                        log_page_shape(endpoint, &page);
+                    }
+                    // Counts and class names only: a failed page has to be
+                    // diagnosable without putting a label, a number or a
+                    // balance in a log line.
+                    tracing::warn!(
+                        endpoint,
+                        source,
+                        bytes = page.len(),
+                        "synthesis page rejected"
+                    );
                     return Err(error);
                 }
             }
@@ -852,7 +889,7 @@ impl BanquePostale {
         }
     }
 
-    fn cached_link(&self, account: &RemoteAccountId) -> Option<AccountLink> {
+    fn cached_link(&self, account: &RemoteAccountId) -> Option<StatementRef> {
         let links = match self.links.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -860,13 +897,13 @@ impl BanquePostale {
         links.get(account.as_str()).cloned()
     }
 
-    /// The statement link of `account`, read from the synthesis pages when
-    /// `accounts` did not run on this instance.
+    /// The statement coordinates of `account`, read from the synthesis pages
+    /// when `accounts` did not run on this instance.
     async fn link_for(
         &self,
         jar: &mut Session,
         account: &RemoteAccountId,
-    ) -> Result<AccountLink, ConnectorError> {
+    ) -> Result<StatementRef, ConnectorError> {
         if let Some(link) = self.cached_link(account) {
             return Ok(link);
         }
@@ -879,6 +916,39 @@ impl BanquePostale {
             .ok_or_else(|| ConnectorError::broken("the account is no longer listed"))
     }
 
+    /// Why a browser render failed, in a form that names no data: the failure
+    /// kind, and the page's final path when the helper still knows it. A page
+    /// that stopped on the login app is named as such, never as a statement.
+    async fn log_render_failure(&self, handle: &str, endpoint: &str, error: &ConnectorError) {
+        let kind = match error {
+            ConnectorError::Network(_) => "network",
+            ConnectorError::Broken { .. } => "broken",
+            ConnectorError::SessionExpired => "session_expired",
+            _ => "other",
+        };
+        let page = match self.browser.as_ref().map(|browser| browser.attach(handle)) {
+            Some(Ok(session)) => match session.state().await {
+                Ok(state) => Url::parse(&state.url).ok().map(|url| {
+                    // Path only: a session token may sit in the query.
+                    let path = solde_connector_sdk::http::redact_path(url.path());
+                    if protocol::is_login_app(&url) {
+                        format!("login_app{path}")
+                    } else {
+                        path
+                    }
+                }),
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        tracing::warn!(
+            endpoint,
+            kind,
+            page = page.as_deref().unwrap_or(""),
+            "browser render failed"
+        );
+    }
+
     /// Reads one statement page, with the savings `frame` fallback (§ 8).
     async fn statement_page(
         &self,
@@ -889,6 +959,7 @@ impl BanquePostale {
         match self.fetch(jar, url).await? {
             Read::Page(page) => Ok((page, url.clone())),
             Read::Missing if savings && url.path() != protocol::SAVINGS_FRAME => {
+                tracing::info!("savings statement answered 404; trying its frame page");
                 let fallback = protocol::savings_frame(url)?;
                 match self.fetch(jar, &fallback).await? {
                     Read::Page(page) => Ok((page, fallback)),
@@ -947,14 +1018,18 @@ impl BankConnector for BanquePostale {
                 Err(error) => return Err(error),
             }
             if usable {
+                tracing::info!("saved session accepted");
                 return self.outcome(jar);
             }
+            tracing::info!("saved session unusable");
         }
         if ctx.is_unattended() {
+            tracing::info!("a fresh login needs the connection owner");
             return Err(ConnectorError::ScaRequired);
         }
         let credentials = ctx.credentials_required()?;
         let username = credentials.expose_required("username")?;
+        tracing::info!("starting an interactive login");
         let fresh = self.browser_login(ctx, username).await?;
         if fresh.is_empty() {
             return Err(ConnectorError::broken(
@@ -979,9 +1054,15 @@ impl BankConnector for BanquePostale {
     ) -> Result<Vec<RemoteTransaction>, ConnectorError> {
         let mut jar = Session::read(s)?;
         let link = self.link_for(&mut jar, account).await?;
+        // The card's own link is a menu or a `frame` page: the coordinates it
+        // carries are rebuilt into the `init` page that renders the table (§ 9).
+        let first = link.url()?;
+        let read = self.statement_reads.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::info!(read, savings = link.is_savings(), "reading a statement");
         let mut rows = Vec::new();
-        let mut next = Some(link.url);
+        let mut next = Some(first);
         let mut seen = BTreeSet::new();
+        let mut pages = 0u32;
         for _ in 0..MAX_PAGES {
             let Some(url) = next.take() else {
                 break;
@@ -989,34 +1070,70 @@ impl BankConnector for BanquePostale {
             if !seen.insert(url.as_str().to_owned()) {
                 return Err(ConnectorError::broken("the statement pagination loops"));
             }
-            let (http_page, http_url) = self.statement_page(&mut jar, &url, link.savings).await?;
+            let (http_page, http_url) = self
+                .statement_page(&mut jar, &url, link.is_savings())
+                .await?;
             // The server-rendered page first; when its scripts have not run
             // (no table, no explicit empty message) the same URL is rendered in
-            // the login browser, with the savings frame as the last resort.
-            let (page, current) = if data::statement_rows(&http_page).is_ok() {
-                (http_page, http_url)
+            // the login browser, with the savings frame as the last resort. A
+            // render failure keeps its own reason (retryable when it is a
+            // timeout) instead of becoming a shell's parse error.
+            let (page, current, source) = if data::statement_rows(&http_page).is_ok() {
+                (http_page, http_url, "http")
             } else {
                 match jar.browser() {
                     Some(handle) => {
-                        let rendered = self
+                        let rendered = match self
                             .rendered_page(handle, &url, STATEMENT_TABLE_SELECTOR)
-                            .await?;
-                        if data::statement_rows(&rendered).is_ok() || !link.savings {
-                            (rendered, url.clone())
+                            .await
+                        {
+                            Ok(rendered) => rendered,
+                            Err(error) => {
+                                self.log_render_failure(handle, "statement", &error).await;
+                                return Err(error);
+                            }
+                        };
+                        if data::statement_rows(&rendered).is_ok() || !link.is_savings() {
+                            (rendered, url.clone(), "browser")
                         } else {
                             let fallback = protocol::savings_frame(&url)?;
-                            let rendered = self
+                            match self
                                 .rendered_page(handle, &fallback, STATEMENT_TABLE_SELECTOR)
-                                .await?;
-                            (rendered, fallback)
+                                .await
+                            {
+                                Ok(rendered) => (rendered, fallback, "browser_frame"),
+                                Err(error) => {
+                                    self.log_render_failure(handle, "statement", &error).await;
+                                    return Err(error);
+                                }
+                            }
                         }
                     }
-                    None => (http_page, http_url),
+                    None => (http_page, http_url, "http_without_table"),
                 }
             };
-            rows.extend(data::statement_rows(&page)?);
-            next = data::next_statement_page(&page, &current);
+            let page_rows = data::statement_rows(&page)?;
+            pages += 1;
+            tracing::info!(
+                read,
+                page = pages,
+                source,
+                rows = page_rows.len(),
+                "statement page read"
+            );
+            rows.extend(page_rows);
+            next = data::next_statement_page(&page, &current, &link);
         }
+        // One line per read, so a statement that stops early is never a silent
+        // truncation: `truncated` means the page cap cut a page that exists,
+        // and `statement pagination not followed` (debug) names a dropped link.
+        tracing::info!(
+            read,
+            pages,
+            rows = rows.len(),
+            truncated = next.is_some(),
+            "statement read complete"
+        );
         // Number every row the bank returned before dropping the ones older
         // than `since`: the ids of twins are ranked over complete booking days
         // (§ 10), and filtering first would shift the rank of the twins on the
@@ -1071,25 +1188,27 @@ fn in_login_app(url: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// A helper failure: an unreachable helper is transient, the rest is not.
+/// A helper failure: an unreachable or slow helper is transient, a page that
+/// moved under us is not.
 fn browser_error(error: BrowserError) -> ConnectorError {
     match error {
         BrowserError::Unavailable(message) => {
             ConnectorError::Network(format!("browser helper: {message}"))
         }
+        // A wait that expires is a slow page, not a format change: the engine
+        // retries `Network`, while `Broken` would mark a healthy connector as
+        // broken (and offer to switch banks) over one slow render.
+        BrowserError::Action {
+            failure: ActionFailure::Timeout,
+            ..
+        } => ConnectorError::Network("the browser helper timed out".to_owned()),
         other => ConnectorError::broken(other.to_string()),
     }
 }
 
-/// The cache key and statement link of one parsed account.
-fn link_of(entry: &ParsedAccount) -> (String, AccountLink) {
-    (
-        entry.account.remote_id.to_string(),
-        AccountLink {
-            url: entry.statement.clone(),
-            savings: protocol::is_savings_statement(&entry.statement),
-        },
-    )
+/// The cache key and statement coordinates of one parsed account.
+fn link_of(entry: &ParsedAccount) -> (String, StatementRef) {
+    (entry.account.remote_id.to_string(), entry.statement.clone())
 }
 
 fn is_redirect(status: u16) -> bool {

@@ -231,6 +231,9 @@ services:
     build: services/browser-helper
     image: solde-browser-helper
     network_mode: "service:solde-server"   # shares the server's loopback
+    # Recreate the helper whenever the server container is recreated: it keeps
+    # the removed container's namespace and stops being reachable.
+    #   docker compose --profile browser up -d --force-recreate --no-deps browser-helper
     # Narrow grant for the sandbox: the profile shipped as
     # services/browser-helper/seccomp_profile.json (path relative to this file).
     security_opt:

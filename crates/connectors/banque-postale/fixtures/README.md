@@ -42,17 +42,18 @@ captures these fixtures were modelled on are kept off-repo.
 Amounts use the bank's real formatting: a narrow no-break space (U+202F) as
 the thousand separator and before the euro sign, a comma decimal, and a
 `€` or `EUR` marker in the visible cell only — the `col-montant-brut` cell
-carries the machine value with a dot decimal (protocol §10). The grouped
-account number on the checking card (`N°`, U+00A0, `000`, U+202F,
-`00000001`) exercises the whitespace normalization that §9 makes the stable
-identity, and that card's balance is negative so the overdraft sign path is
-covered.
+carries the machine value with a dot decimal (protocol §10). The connector
+also accepts a typographic minus (`&minus;`, U+2212) as the sign of a
+negative amount, which the live pages sometimes serve. The grouped account
+number on the checking card (`N°`, U+00A0, `000`, U+202F, `00000001`)
+exercises the whitespace normalization that §9 makes the stable identity, and
+that card's balance is negative so the overdraft sign path is covered.
 
 ## Scenarios
 
 | Directory | How to load | Scenario |
 |---|---|---|
-| `login-ok/` | standalone | Trusted-device login (no push): entry redirect → login form → auth POST → `302` to `identif.ea` → home `302` to the checking synthesis. Two synthesis copies, for the landing page and the later `accounts()` read. Three accounts (checking, Livret A, LEP), the checking statement with two identical `CARD PAYMENT BAKERY` rows on 13/10, a second statement page, both savings statements. |
+| `login-ok/` | standalone | Trusted-device login (no push): entry redirect → login form → auth POST → `302` to `identif.ea` → home `302` to the checking synthesis. Two synthesis copies, for the landing page and the later `accounts()` read. Three accounts (checking, Livret A, LEP), the checking statement with two identical `CARD PAYMENT BAKERY` rows on 13/10, a second statement page, both savings statements. The cards carry the live link shapes (11 Dec 2026): the checking one links to `menuReleve-releve_ccp.ea`, the savings ones to `frame-releve_cne.ea`; the connector rebuilds the `init` page from their coordinates (the `frame` stays the `404` fallback). |
 | `challenge/` | overlay | Untrusted-device login, approved: auth POST → notice page (`message.html?param=AuthentInfoAF`, Continuer target in a script variable) → waiting page with `PPH`/`URL_AF_POLLING` → the poll answers `200` (keep waiting), then `302` to the synthesis. Two synthesis copies, for the landing page and the later `accounts()` read. |
 | `refused/` | overlay | Same prelude, then the poll answers `302` to `message.html?param=AuthentAppRejected`, which is **answered** so the connector classifies the page → `ChallengeTimeout`. The same page reached from the auth POST (§3) would be an upstream refusal (`Network`, see `auth-param-other/`); reached while polling the approval (§4) it means not approved. |
 | `relogin/` | standalone | Trusted-device **re-login** after an expired session: the probe `302`s to the login form, then entry → form → auth `302` → home `302` → synthesis (two copies). This is the unattended re-login the maintainer decision in §3 is about. |
@@ -119,8 +120,10 @@ plausibly so a connector can be written and tested against them. Each is marked
 - The `Older operations` link and the `&page=2` statement (`login-ok/06`,
   `login-ok/07`): the pagination shape is illustrative — no pagination was
   observed.
-- `typeRecherche=15` on the savings cards (`login-ok/05`): checking uses `"5"`;
-  the savings values are modelled, not captured.
+- `typeRecherche=5` on the checking card and `typeRecherche=15` on the savings
+  cards (`login-ok/04`, `login-ok/05`) were observed on the live card links
+  (11 Dec 2026); only the endpoints they lead to are rebuilt by the connector
+  (§ 8), never used as they are.
 
 ## Tests
 

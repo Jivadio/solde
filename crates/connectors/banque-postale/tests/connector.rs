@@ -212,6 +212,17 @@ fn full_replay() {
         ],
         "the browser does the login; only data pages go over HTTP"
     );
+    // The cards link to the checking menu and to the savings `frame` page
+    // (measured live, 11 Dec 2026); only the coordinates are reused, so the
+    // operations are always read from the `init` pages.
+    assert!(
+        http.requests()
+            .iter()
+            .all(|request| !request.path.contains("menuReleve")
+                && !request.path.contains("frame-releve")),
+        "{:?}",
+        http.requests()
+    );
 }
 
 #[test]
@@ -578,11 +589,20 @@ fn the_savings_statement_falls_back_to_its_frame() {
     let (env, _) = replay_env(&[fixture("login-ok"), fixture("savings-fallback")], day());
     let bank = BanquePostale::new(env);
     let session = saved_session();
-    block_on(bank.accounts(&session)).expect("accounts");
-    let savings = block_on(bank.transactions(&session, &account("00000000002"), since()))
-        .expect("statements");
+    let (savings, logs) = capture_logs(|| {
+        block_on(async {
+            bank.accounts(&session).await.expect("accounts");
+            bank.transactions(&session, &account("00000000002"), since())
+                .await
+        })
+    });
+    let savings = savings.expect("statements");
     assert_eq!(savings.len(), 2);
     assert_eq!(savings[0].label, "INTEREST PAYMENT");
+    assert!(
+        logs.contains("trying its frame page"),
+        "the fallback must be visible in the log: {logs}"
+    );
 }
 
 #[test]
@@ -600,10 +620,17 @@ fn an_explicit_empty_message_reads_as_no_transactions() {
 fn a_cardless_synthesis_is_never_an_empty_account_list() {
     let (env, _) = replay_env(&[fixture("login-ok"), fixture("cardless-synthesis")], day());
     let bank = BanquePostale::new(env);
-    let error = block_on(bank.accounts(&saved_session())).expect_err("a maintenance page");
+    // The saved session has no browser handle: the shell is parsed as served,
+    // and the log says so.
+    let (result, logs) = capture_logs(|| block_on(bank.accounts(&saved_session())));
+    let error = result.expect_err("a maintenance page");
     assert!(
         matches!(error, ConnectorError::Broken { .. }),
         "never a snapshot that reads as `closed`: {error:?}"
+    );
+    assert!(
+        logs.contains(r#"source="http_without_card""#),
+        "the HTTP-only shell is named as such: {logs}"
     );
 }
 
@@ -715,6 +742,97 @@ fn login_secrets_never_reach_the_logs_or_the_session() {
     let outcome = result.expect("the scripted login succeeds");
     assert_session_has_no_credentials(&outcome.session, &manifest());
     assert_no_canary(&logs, "logs");
+}
+
+#[test]
+fn a_rejected_synthesis_logs_its_shape_without_account_data() {
+    let (env, _) = replay_env(&[fixture("login-ok"), fixture("unknown-product")], day());
+    let bank = BanquePostale::new(env);
+    let (result, logs) = capture_logs(|| block_on(bank.accounts(&saved_session())));
+    assert!(
+        matches!(result, Err(ConnectorError::Broken { .. })),
+        "an unknown product is a format change"
+    );
+    assert!(logs.contains("synthesis page rejected"), "{logs}");
+    // Counts and class names only: the card's number and label stay out.
+    assert!(logs.contains("synthesis page shape"), "{logs}");
+    assert!(!logs.contains("00000000004"), "{logs}");
+    assert_no_canary(&logs, "logs");
+}
+
+#[test]
+fn every_read_is_logged_without_account_data() {
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6])); // the six keypad clicks
+        runs.push(done()); // Se connecter
+        runs
+    };
+    let (bank, _) = connector_with(&["login-ok"], browser(runs, SYNTHESIS_URL));
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    let (result, logs) = capture_logs(|| {
+        block_on(full_sync(
+            &bank,
+            &interactive(&io, credentials()),
+            None,
+            since(),
+        ))
+    });
+    result.expect("sync succeeds");
+    // Each step names itself, so a failed sync points at the page that broke.
+    assert!(logs.contains("starting an interactive login"), "{logs}");
+    assert!(logs.contains("synthesis read"), "{logs}");
+    assert!(
+        logs.contains(r#"source="http""#),
+        "a synthesis the bank serves over HTTP is named as such: {logs}"
+    );
+    assert!(logs.contains("reading a statement"), "{logs}");
+    assert!(logs.contains("statement page read"), "{logs}");
+    assert!(logs.contains("statement read complete"), "{logs}");
+    // Structural facts only: no account number, session UUID or cookie.
+    assert!(!logs.contains("00000000001"), "{logs}");
+    assert!(
+        !logs.contains("11111111-1111-1111-1111-111111111111"),
+        "{logs}"
+    );
+    assert_no_canary(&logs, "logs");
+}
+
+#[test]
+fn a_render_timeout_is_retryable_and_never_a_format_change() {
+    // The HTTP synthesis is a shell and the browser render times out: a slow
+    // helper is a `Network` failure the engine retries, not a `Broken`
+    // connector (which would be marked broken and offered a switch). The
+    // failure is logged with the page it stopped on.
+    let runs = {
+        let mut runs = opening_runs();
+        runs.push(ScriptedRun::Ok(vec![None; 6])); // the keypad clicks
+        runs.push(done()); // Se connecter
+        runs.push(timeout()); // goto the synthesis, in the browser
+        runs
+    };
+    let (bank, _) = connector_with(
+        &["login-ok", "cardless-synthesis"],
+        browser(runs, SYNTHESIS_URL),
+    );
+    let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
+    let (result, logs) = capture_logs(|| {
+        block_on(async {
+            let outcome = bank
+                .login(&interactive(&io, credentials()), None)
+                .await
+                .expect("login");
+            bank.accounts(&outcome.session).await
+        })
+    });
+    assert!(
+        matches!(result, Err(ConnectorError::Network(_))),
+        "a render timeout is retried, never a format change: {result:?}"
+    );
+    assert!(logs.contains("browser render failed"), "{logs}");
+    assert!(!logs.contains("synthesis page rejected"), "{logs}");
+    // The shell's own shape is logged before the render, too.
+    assert!(logs.contains("synthesis page shape"), "{logs}");
 }
 
 /// Run against a real account, on your machine only:
