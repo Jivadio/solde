@@ -241,7 +241,10 @@ fn a_continu_button_reveals_the_keypad() {
     let (client, script) = browser_script(runs, SYNTHESIS_URL);
     let (bank, _) = connector_with(&["login-ok"], client);
     let io = ScriptedInteraction::new(vec![Scripted::Positions(positions())]);
-    block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+    let outcome = block_on(bank.login(&interactive(&io, credentials()), None)).expect("login");
+    // The bank announces no expiry: claiming one would surface as a consent
+    // renewal notice for a consent that does not exist.
+    assert_eq!(outcome.valid_until, None);
 
     // The identifier step is submitted before the keypad is read: the keypad
     // the page mounts behind it is hidden, and a hidden label is empty.
