@@ -720,6 +720,18 @@
       "connectedBody": "Your accounts are up to date. You can close this dialog.",
       "failedBody": "The first sync failed. Try again, or close and sync from the Banks screen.",
       "waiting": "Trade Republic is signing in. This can take a few seconds."
+    },
+    "banquePostale": {
+      "checkTitle": "La Banque Postale security check",
+      "syncing": "Signing in to La Banque Postale…",
+      "waiting": "The bank may ask for your six-digit code on its keypad, then for an approval in its app.",
+      "syncFailed": "The first sync didn’t finish",
+      "failedBody": "No account was imported. Sync again; if it keeps failing, the bank may have changed a page this connector reads.",
+      "retry": "Sync again",
+      "actionTitle": "La Banque Postale needs you",
+      "actionBody": "The bank ended this sign-in. Sync again from the Banks screen to start a new one.",
+      "connectedTitle": "La Banque Postale connected",
+      "connectedBody": "Your accounts are up to date. You can close this dialog."
     }
   },
   "challenge": {

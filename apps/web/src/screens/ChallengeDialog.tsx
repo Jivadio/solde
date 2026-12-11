@@ -5,7 +5,7 @@
 // Banks screen offers to open it again until the bank gives up (five
 // minutes), after which the connection asks for action.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type CSSProperties } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, call, type Challenge, type Connection } from '../api/client';
 import { errorMessage } from '../api/errors';
@@ -15,6 +15,7 @@ import { Dialog, DialogFooter } from '../components/Dialog';
 import { Notice } from '../components/Display';
 import { TextField } from '../components/Fields';
 import { Icon } from '../components/Icon';
+import { KEYPAD_LENGTH, KeypadField } from '../components/KeypadField';
 import { useToast } from '../components/Toast';
 import { useConnectorName } from '../sync/connections';
 import { useSyncEvents } from '../sync/SyncEvents';
@@ -58,13 +59,10 @@ function ChallengeDialog({
   const { hideChallenge } = useSyncEvents();
   const bank = bankName(connection.connector_id);
   const keypad = challenge.kind === 'keypad' ? challenge.keypad : null;
-  // The bank decides the layout of its own keypad; five columns is what the
-  // connectors seen so far send.
-  const keypadColumns = Math.max(1, keypad?.columns ?? 5);
   // The keypad sends clicked positions, never digits: six of them, one per
   // code digit. Positions are indexes into the key list the bank sent.
   const [positions, setPositions] = useState<number[]>([]);
-  const keypadReady = positions.length === 6;
+  const keypadReady = positions.length === KEYPAD_LENGTH;
   const needsText =
     challenge.kind !== 'app_approval' && challenge.kind !== 'keypad';
 
@@ -167,46 +165,12 @@ function ChallengeDialog({
           />
         )}
         {keypad && (
-          <fieldset className="sd-keypad-field">
-            <legend className="heading">{t('challenge.keypadLabel')}</legend>
-            <p className="caption sd-muted">
-              {t('challenge.keypadHint', { bank })}
-            </p>
-            <div
-              className="sd-keypad"
-              style={{ '--sd-keypad-columns': keypadColumns } as CSSProperties}
-            >
-              {keypad.keys.map((key, index) => (
-                <button
-                  key={`${index}-${key}`}
-                  type="button"
-                  className="sd-keypad__key heading"
-                  disabled={positions.length >= 6}
-                  onClick={() =>
-                    setPositions((current) =>
-                      current.length < 6 ? [...current, index] : current,
-                    )
-                  }
-                >
-                  {key}
-                </button>
-              ))}
-            </div>
-            <div className="sd-keypad__progress" aria-live="polite">
-              <span className="caption sd-muted">
-                {t('challenge.keypadProgress', { count: positions.length })}
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                disabled={positions.length === 0}
-                onClick={() => setPositions([])}
-              >
-                {t('challenge.keypadClear')}
-              </Button>
-            </div>
-          </fieldset>
+          <KeypadField
+            keypad={keypad}
+            bank={bank}
+            positions={positions}
+            onChange={setPositions}
+          />
         )}
         <p className="caption sd-muted">{t('challenge.timeout')}</p>
         <DialogFooter>

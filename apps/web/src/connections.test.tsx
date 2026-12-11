@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Challenge } from './api/client';
 import {
+  BANQUE_POSTALE,
   JANE,
   fakeConnection,
   householdState,
@@ -191,6 +192,66 @@ describe('banks screen', () => {
     expect(
       await screen.findByRole('button', { name: 'Syncing…' }),
     ).toBeDisabled();
+  });
+
+  it('keeps the La Banque Postale setup open while its keypad is answered', async () => {
+    const user = userEvent.setup();
+    const stream = installFakeEventSource();
+    const { state } = installFakeApi(signedIn({ connectors: [BANQUE_POSTALE] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'La Banque Postale' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Username'),
+      'demo-customer',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+
+    await waitFor(() => expect(state.connections).toHaveLength(1));
+    // The setup does not close when the connection is created: it owns the
+    // first sync, whose keypad is answered below, inside this same dialog.
+    expect(
+      screen.getByRole('dialog', { name: 'Connect a bank' }),
+    ).toBeInTheDocument();
+    await within(dialog).findByText('Signing in to La Banque Postale…');
+
+    const connection = state.connections[0]!;
+    const keypad: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e3',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: keypad };
+    act(() => {
+      stream.current().emit({ type: 'ready' });
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: keypad,
+      });
+    });
+
+    // The keypad is asked here, not in the shared 2FA dialog.
+    await within(dialog).findByRole('group', { name: 'Keypad' });
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(state.answers).toEqual(['508379']));
+    // The setup stays open while the job runs to its end.
+    expect(
+      screen.getByRole('dialog', { name: 'Connect a bank' }),
+    ).toBeInTheDocument();
   });
 
   it('walks back from the bank flow to the list', async () => {

@@ -141,7 +141,7 @@ Each line is the connector `id`, its name, its stability and its capabilities, t
 Then, in the web app:
 
 1. Open **Banks**, choose **La Banque Postale**, and enter the customer identifier. The six-digit code is **not** stored: the connector asks for it on the bank's own shuffled keypad during the first sync.
-2. Start **Sync now**. Solde shows the keypad the bank sent; tap your six digits there. The positions are sent to the bank page the browser helper is driving — never the digits — and the page submits itself. On an untrusted device the bank then pushes an approval to its mobile app; Solde closes the dialog once the bank reports it.
+2. Start **Sync now**. Solde shows the keypad the bank sent; tap your six digits there. The positions are sent to the bank page the browser helper is driving - never the digits - and the page submits itself. On an untrusted device the bank then pushes an approval to its mobile app; Solde closes the check once the bank reports it. When the connection was just created, that keypad and approval stay inside the setup dialog, which closes only once the first sync ends.
 3. The accounts and their statements arrive. The bank's session is short-lived and idle-based, so a later sync usually needs **Sync now** again: a scheduled sync stops as *action required* instead of logging in by itself, and never sends a push.
 
 The login needs the **browser helper**: the bank's anti-fraud scripts set a device fingerprint no plain HTTP client can reproduce. Start it with the `browser` profile and a token (32 characters or more):

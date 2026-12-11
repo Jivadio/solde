@@ -11,6 +11,8 @@ publish = false
 serde.workspace = true
 serde_json.workspace = true
 solde-connector-sdk = { path = "../connector-sdk" }
+# Structural diagnostics only: counts of markers, never page content.
+tracing.workspace = true
 
 [dev-dependencies]
 solde-connector-sdk = { path = "../connector-sdk", features = ["testkit"] }

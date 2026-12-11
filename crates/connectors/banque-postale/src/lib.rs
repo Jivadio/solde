@@ -146,6 +146,28 @@ struct AccountLink {
     savings: bool,
 }
 
+/// Logs what a synthesis page looked like, in counts only.
+///
+/// A page with no card is either a format change or a session that landed
+/// somewhere else; these markers tell the two apart without putting a single
+/// label, amount or account number in a log line.
+fn log_page_shape(endpoint: &str, page: &str) {
+    let lower = page.to_lowercase();
+    tracing::debug!(
+        endpoint,
+        bytes = page.len(),
+        cards = page.matches("account-resume").count(),
+        tables = page.matches("<table").count(),
+        forms = page.matches("<form").count(),
+        scripts = page.matches("<script").count(),
+        modules = page.matches("type=\"module\"").count(),
+        app_roots = page.matches("id=\"root\"").count() + page.matches("id=\"app\"").count(),
+        compte = lower.matches("compte").count(),
+        solde = lower.matches("solde").count(),
+        "synthesis page shape"
+    );
+}
+
 /// What La Banque Postale needs from the user, and what it can fetch.
 pub fn manifest() -> ConnectorManifest {
     ConnectorManifest {
@@ -618,7 +640,13 @@ impl BanquePostale {
                     return Err(ConnectorError::broken("a synthesis page is missing"));
                 }
             };
-            parsed.extend(data::parse_synthesis(&page)?);
+            match data::parse_synthesis(&page) {
+                Ok(accounts) => parsed.extend(accounts),
+                Err(error) => {
+                    log_page_shape(endpoint, &page);
+                    return Err(error);
+                }
+            }
         }
         let mut seen = BTreeSet::new();
         for entry in &parsed {

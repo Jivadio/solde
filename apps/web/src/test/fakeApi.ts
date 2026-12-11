@@ -126,6 +126,19 @@ export const TRADE_REPUBLIC: Connector = {
   ],
 };
 
+/**
+ * La Banque Postale's declared field: the identifier alone. Its six-digit code
+ * is asked on the bank's keypad during the first sync, inside the same setup
+ * dialog.
+ */
+export const BANQUE_POSTALE: Connector = {
+  id: 'banque-postale',
+  display_name: 'La Banque Postale',
+  setup_flow: 'banque-postale',
+  stability: 'experimental',
+  credential_fields: [declared('username', 'Customer identifier', 'text')],
+};
+
 /** What the fake Enable Banking application can connect. */
 export const ASPSPS = [
   { name: 'Fake National Bank', country: 'FR' },

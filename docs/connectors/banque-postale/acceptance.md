@@ -57,6 +57,9 @@ is in [Trying an experimental direct connector](../self-hosting.md#trying-an-exp
 - [ ] Login: the customer identifier, then the six digits tapped on the keypad
       the bank shows; the digits are never typed into a password field, and the
       positions never reach the logs or the session.
+- [ ] The setup dialog stays open from the identifier to the end of the first
+      sync: the keypad and the app approval are answered inside it, with no
+      second dialog and no trip back to the Banks screen.
 - [ ] The browser helper is running and configured (`SOLDE_BROWSER_HELPER_TOKEN`);
       its page loads the bank's anti-fraud scripts without a login refusal.
 - [ ] An untrusted device shows exactly one `AppValidation` and the bank's push
