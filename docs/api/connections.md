@@ -70,7 +70,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
   "active_job": { "id": "…", "connection_id": "…", "status": "needs_user_action",
                   "trigger": "scheduled", "attempts": 1, "created_at": "…", "finished_at": null },
   "latest_job": { "…": "the most recent job, whatever its status" },
-  "challenge": { "id": "…", "connection_id": "…", "kind": "one_time_code", "url": null, "keypad": null },
+  "challenge": { "challenge_id": "…", "connection": "…", "kind": "one_time_code", "url": null, "keypad": null },
   "needs_user_action": true,
   "proposal": { "offer": "switch", "broken_since": "…" },
   "consent_valid_until": "…"
@@ -90,9 +90,8 @@ connector, connection and event routes answer `503 sync_unavailable`.
   `{"keys": ["2", "7", …], "columns": 5}` — the labels in the order the bank's
   page shows them, and how many columns to lay them out in. The answer is the
   six positions the member tapped, as indexes into `keys`: send `"501983"` for
-  the sixth, first, second, tenth, ninth and fourth keys. It is `null` for
-  every other kind. The bank re-shuffles the keypad on each load, so never
-  reuse a previous one.
+  the sixth, first, second, tenth, ninth and fourth keys. The bank re-shuffles
+  the keypad on each load, so never reuse a previous one.
 - `consent_valid_until`: when the bank announced its consent or session stops
   working, in RFC 3339 UTC, or `null` when it announced nothing. Only the
   connection's owner sees it. The web app derives its renewal notices from it
@@ -110,7 +109,7 @@ connector, connection and event routes answer `503 sync_unavailable`.
 
 ```text
 event: challenge_raised
-data: {"type":"challenge_raised","connection_id":"…","challenge":{"id":"…","connection_id":"…","kind":"one_time_code","url":null}}
+data: {"type":"challenge_raised","connection_id":"…","challenge":{"challenge_id":"…","connection":"…","kind":"one_time_code","url":null,"keypad":null}}
 ```
 
 | `type` | Fields | When |
