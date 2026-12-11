@@ -148,6 +148,38 @@ struct AccountLink {
     savings: bool,
 }
 
+/// The `src` paths of up to eight `tag` elements, query dropped and
+/// identifiers masked: a shell page names the assets or frames it loads.
+fn sources(page: &str, tag: &str, attribute: &str) -> String {
+    let mut found: Vec<String> = Vec::new();
+    let open = format!("<{tag}");
+    for (index, _) in page.match_indices(&open) {
+        let Some(end) = page[index..].find('>') else {
+            break;
+        };
+        let element = &page[index..index + end];
+        let marker = format!("{attribute}=\"");
+        let Some((_, rest)) = element.split_once(&marker) else {
+            continue;
+        };
+        let Some((value, _)) = rest.split_once('"') else {
+            continue;
+        };
+        if value.is_empty() {
+            continue;
+        }
+        let path = value.split(['?', '#']).next().unwrap_or(value);
+        if !path.starts_with('/') {
+            continue;
+        }
+        let path = solde_connector_sdk::http::redact_path(path);
+        if !found.contains(&path) && found.len() < 8 {
+            found.push(path);
+        }
+    }
+    found.join(",")
+}
+
 /// Logs what a synthesis page looked like, in counts and class names only.
 ///
 /// A page with no card is either a format change, a retired page or a session
@@ -198,12 +230,15 @@ fn log_page_shape(endpoint: &str, page: &str) {
         forms = page.matches("<form").count(),
         scripts = page.matches("<script").count(),
         modules = page.matches("type=\"module\"").count(),
+        iframes = page.matches("<iframe").count(),
         app_roots = page.matches("hj9-root").count() + page.matches("app-root").count(),
         compte = lower.matches("compte").count(),
         solde = lower.matches("solde").count(),
         logged_in = lower.matches("se déconnecter").count() + lower.matches("mon profil").count(),
         top_classes = top,
         top_links = links.join(","),
+        script_sources = sources(page, "script", "src"),
+        frame_sources = sources(page, "iframe", "src"),
         "synthesis page shape"
     );
 }
