@@ -908,13 +908,23 @@ fn checking_rows(dirs: &[&str]) -> Vec<solde_connector_sdk::RemoteTransaction> {
 fn a_statement_beyond_the_page_cap_is_broken_not_truncated() {
     // Eleven pages, ten read: the oldest rows would be dropped on every sync,
     // so the snapshot is refused instead of silently cut.
-    let (env, _) = replay_env(&[fixture("login-ok"), fixture("too-many-pages")], day());
+    let (env, http) = replay_env(&[fixture("login-ok"), fixture("too-many-pages")], day());
     let bank = BanquePostale::new(env);
     let session = saved_session();
     block_on(bank.accounts(&session)).expect("accounts");
     let error = block_on(bank.transactions(&session, &account("00000000001"), since()))
         .expect_err("a page follows the cap");
     assert!(matches!(error, ConnectorError::Broken { .. }), "{error:?}");
+    // The cap is a cap: the eleventh page is never fetched, so its fixture is
+    // only the link target that proves a page is missing.
+    assert_eq!(
+        http.requests()
+            .iter()
+            .filter(|request| request.path == CHECKING_STATEMENT)
+            .count(),
+        10,
+        "ten statement pages, never the eleventh"
+    );
 }
 
 #[test]

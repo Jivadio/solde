@@ -331,6 +331,77 @@ describe('banks screen', () => {
     // wrong code on the new layout, and the bank would count a failed attempt.
     expect(await within(dialog).findByText('0 of 6 tapped')).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
+
+    // The taps sent now are the new layout's: 9,8,7,6,5,4 are indexes 0..5.
+    for (const digit of ['9', '8', '7', '6', '5', '4']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(state.answers).toEqual(['012345']));
+  });
+
+  it('starts a directly replaced keypad with no taps either', async () => {
+    const user = userEvent.setup();
+    const stream = installFakeEventSource();
+    const { state } = installFakeApi(signedIn({ connectors: [BANQUE_POSTALE] }));
+    renderApp('/connections');
+    await user.click(
+      await screen.findByRole('button', { name: 'Connect a bank' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Connect a bank',
+    });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'La Banque Postale' }),
+    );
+    await user.type(
+      within(dialog).getByLabelText('Username'),
+      'demo-customer',
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Connect' }));
+    await waitFor(() => expect(state.connections).toHaveLength(1));
+
+    const connection = state.connections[0]!;
+    const first: Challenge = {
+      id: '00000000-0000-7000-8000-0000000000e3',
+      connection_id: connection.id,
+      kind: 'keypad',
+      url: null,
+      keypad: { keys: ['2', '7', '0', '4', '9', '1', '8', '5', '3', '6'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: first };
+    act(() => {
+      stream.current().emit({ type: 'ready' });
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: first,
+      });
+    });
+    await within(dialog).findByRole('group', { name: 'Keypad' });
+    for (const digit of ['1', '2', '3', '4', '5', '6']) {
+      await user.click(within(dialog).getByRole('button', { name: digit }));
+    }
+    expect(within(dialog).getByText('6 of 6 tapped')).toBeInTheDocument();
+
+    // The next check replaces this one in the cache, with no intermediate
+    // render where no challenge waits: the state must still start empty.
+    const second: Challenge = {
+      ...first,
+      id: '00000000-0000-7000-8000-0000000000e4',
+      keypad: { keys: ['9', '8', '7', '6', '5', '4', '3', '2', '1', '0'], columns: 5 },
+    };
+    state.connections[0] = { ...connection, challenge: second };
+    act(() => {
+      stream.current().emit({
+        type: 'challenge_raised',
+        connection_id: connection.id,
+        challenge: second,
+      });
+    });
+
+    expect(await within(dialog).findByText('0 of 6 tapped')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Send' })).toBeDisabled();
   });
 
   it('walks back from the bank flow to the list', async () => {
